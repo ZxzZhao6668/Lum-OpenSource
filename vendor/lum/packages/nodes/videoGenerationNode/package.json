@@ -1,8 +1,11 @@
 {
   "name": "@lum/node-video-generation",
-  "version": "2.2.0",
+  "version": "2.3.2",
   "private": true,
   "type": "module",
+  "exports": {
+    "./styleTemplates": "./src/shotDesign/styleTemplates.ts"
+  },
   "scripts": {
     "build": "vite build",
     "dev": "vite build --watch",

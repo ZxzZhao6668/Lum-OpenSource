@@ -37,7 +37,7 @@ export async function createToolConfig(config: Omit<ToolMetadata, "components" |
   });
   const metadataJson = JSON.stringify(metadata).replaceAll("/", "\\u002f");
   const fileName = `${metadata.name}.tool.js`;
-  const outDir = fileURLToPath(new URL("../../build/tools", import.meta.url));
+  const outDir = process.env.LUM_DESKTOP_BUILD_ROOT ? resolve(process.env.LUM_DESKTOP_BUILD_ROOT, "tools") : fileURLToPath(new URL("../../build/tools", import.meta.url));
   const dataDir = fileURLToPath(new URL("../../data/tools", import.meta.url));
   let clientBanner = "";
   const componentEntries = Object.entries(components ?? {});

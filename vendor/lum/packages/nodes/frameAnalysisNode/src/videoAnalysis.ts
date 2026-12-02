@@ -47,6 +47,7 @@ export type AnalysisOptions = {
   frames: boolean;
   clips: boolean;
   audio: boolean;
+  shotLimits?: { shots: number; shotMs: number };
   signal: AbortSignal;
   onProgress: (percent: number, label: string) => void;
 };
@@ -203,6 +204,20 @@ async function detectScenes(options: AnalysisOptions, videoIndex: number, estima
   return { cuts, duration, timestamps };
 }
 
+function limitShotBoundaries(boundaries: number[], limits: NonNullable<AnalysisOptions["shotLimits"]>) {
+  const milliseconds = [0];
+  for (const boundary of boundaries.slice(1)) {
+    const target = Math.max(1, Math.round(boundary * 1000));
+    let previous = milliseconds.at(-1)!;
+    while (target > previous) {
+      if (milliseconds.length > limits.shots) throw new Error(`短剧拆解最多保留 ${limits.shots} 个镜头，请调高切镜阈值或将视频分段`);
+      previous = Math.min(target, previous + limits.shotMs);
+      milliseconds.push(previous);
+    }
+  }
+  return milliseconds.map(value => value / 1000);
+}
+
 /** 文件创建在调用方的独立目录中；未提交时由调用方清理整次操作。 */
 export async function analyzeVideo(options: AnalysisOptions): Promise<AnalysisResult> {
   const { ffmpeg, workspace, signal, onProgress } = options;
@@ -235,6 +250,7 @@ export async function analyzeVideo(options: AnalysisOptions): Promise<AnalysisRe
     frameTimes = detected.timestamps;
     boundaries = [0, ...[...new Set(detected.cuts)].filter(time => time > 0 && time < duration).sort((a, b) => a - b), duration];
   }
+  if (options.shotLimits) boundaries = limitShotBoundaries(boundaries, options.shotLimits);
   const rotationData = video as typeof video & { side_data_list?: { rotation?: number }[] };
   const rotation = Number(rotationData.side_data_list?.find(data => data.rotation !== undefined)?.rotation ?? video.tags?.rotate ?? 0);
   const swapped = Math.abs(rotation % 180) === 90;
@@ -253,7 +269,7 @@ export async function analyzeVideo(options: AnalysisOptions): Promise<AnalysisRe
       const first = frameIndex;
       while (frameIndex < frameTimes.length && frameTimes[frameIndex] < scene.end) frameIndex++;
       const count = frameIndex - first;
-      scene.sampleTimes = [...new Set([0.1, 0.5, 0.9].map(position => frameTimes[first + Math.round((count - 1) * position)]))];
+      if (count) scene.sampleTimes = [...new Set([0.1, 0.5, 0.9].map(position => frameTimes[first + Math.round((count - 1) * position)]))];
     }
   }
   if (options.audio && !audioPresent) result.warning = "视频没有音轨，已跳过原音轨提取";

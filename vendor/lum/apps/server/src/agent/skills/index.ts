@@ -47,11 +47,13 @@ export function createSkillContext(cwd: string): SkillContext {
     const targetScope = scope ?? skillScope(skill!.filePath);
     const lumSkill = !!skill && isLumSkill(skill.filePath);
     if (lumSkill && writing) throw new Error("此 Skill 由 Lum 技能库同步，请在技能页面编辑后重新发送");
-    const root = await realpath(targetScope === "workspace" ? cwd : dirname(conf.path));
-    const { path: scopeDirectory } = await resolveWorkspacePath(root, lumSkill ? ".agent/lumSkills" : targetScope === "workspace" ? "skill" : "skills", true);
-    const baseDirectory = skill?.baseDir ?? join(scopeDirectory, request.name);
-    if (!isWithin(scopeDirectory, baseDirectory)) throw new Error("技能目录超出指定范围");
-    const { path: skillDirectory } = await resolveWorkspacePath(scopeDirectory, relative(scopeDirectory, baseDirectory), true);
+    const root = targetScope === "workspace" ? cwd : dirname(conf.path);
+    const folder = lumSkill ? ".agent/lumSkills" : targetScope === "workspace" ? "skill" : "skills";
+    const scanDirectory = join(root, folder);
+    const { path: scopeDirectory } = await resolveWorkspacePath(await realpath(root), folder, true);
+    const baseDirectory = skill?.baseDir ?? join(scanDirectory, request.name);
+    if (!isWithin(scanDirectory, baseDirectory)) throw new Error("技能目录超出指定范围");
+    const { path: skillDirectory } = await resolveWorkspacePath(scopeDirectory, relative(scanDirectory, baseDirectory), true);
     const path = lumSkill && (!request.path || request.path === "SKILL.md") ? basename(skill!.filePath) : request.path ?? (skill ? basename(skill.filePath) : "SKILL.md");
     const { path: target } = await resolveWorkspacePath(skillDirectory, path, true);
     const filePath = relative(skillDirectory, target).split(sep).join("/");

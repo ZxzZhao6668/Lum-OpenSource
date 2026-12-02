@@ -77,10 +77,17 @@ watch([() => data.value.previsLastVideo, () => editing.value], async ([file, ope
 async function publishFrame(image:Blob) {
   ensureTarget();if(!publishStageOutput)throw new Error("请从虚拟片场入口把输出加入画布");
   if(image.type!=="image/png" || !image.size || image.size>20*1024*1024)throw new Error("截图文件无效或超过 20MB");
-  const folder=`assets/${node.id}/stageFrames`;
-  for(const path of ["assets",`assets/${node.id}`,folder])await workspaceFiles.mkdir(path).catch((cause:any)=>{if(cause.response?.data?.data?.code!=="EEXIST")throw cause;});
-  ensureTarget();const url=`${folder}/${crypto.randomUUID()}.png`;await workspaceFiles.write(url,image,true);ensureTarget();
-  const result=await publishStageOutput({sourceId:node.id,kind:"image",url,mimeType:"image/png",label:`${currentSnapshot().plan.name.slice(0,100)} · 预演画面`});
+  const folder = `assets/${node.id}/stageFrames`;
+  const url = `${folder}/${crypto.randomUUID()}.png`;
+  const result = await publishStageOutput({sourceId:node.id,kind:"image",url,mimeType:"image/png",label:`${currentSnapshot().plan.name.slice(0,100)} · 预演画面`}, async () => {
+    for (const path of ["assets", `assets/${node.id}`, folder]) {
+      await workspaceFiles.mkdir(path).catch((cause: { response?: { data?: { data?: { code?: string } } } }) => {
+        if (cause.response?.data?.data?.code !== "EEXIST") throw cause;
+      });
+    }
+    ensureTarget();
+    await workspaceFiles.write(url, image, true);
+  });
   return result.canvasId;
 }
 async function publishVideo() {

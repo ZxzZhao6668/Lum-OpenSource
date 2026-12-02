@@ -74,7 +74,7 @@ import { getTargetValues, isTypeCompatible, nodeSkeleton, nodeTools, useNode, z,
 import { groupNodeModels } from "@lum/node-shared/groupNodeModels";
 import modelLabel from "@lum/node-shared/modelLabel";
 import { showNodeError } from "@lum/node-shared/showNodeError";
-import { useNodeGeneration } from "@lum/node-shared/useNodeGeneration";
+import { registerGenerationPreview, useNodeGeneration } from "@lum/node-shared/useNodeGeneration";
 import { useAudioTranscription } from "@lum/node-shared/useAudioTranscription";
 import { getMediaMimeType } from "@lum/node-shared/mediaTypes";
 import type { PcmOptions } from "@lum/node-shared/pcmPreview";
@@ -280,6 +280,8 @@ nodeEvent.on("delete", async () => {
   }
 });
 
+registerGenerationPreview(ai, () => generationInput.value && { ...generationInput.value, mediaType: "audio" }, () => selectedModel.value?.supportsPrice === true);
+
 function getConfig() {
   return {
     config: { providerId: selectedModel.value?.providerId ?? "", modelId: selectedModel.value?.modelId ?? "", language: data.value.language, sampleRate: data.value.sampleRate, format: data.value.format, other: { ...data.value.other } },
@@ -333,8 +335,9 @@ nodeTools.register({
 nodeTools.register({
   name: "setPrompt",
   description: "修改此节点的音频生成提示词或待朗读文本，仅接收 prompt，支持 {{ref 1}} 等参考标记；语种 language、采样率 sampleRate、格式 format 等配置须先用 node:getConfig 查询能力，再单独调用 node:setConfig；不启动生成",
-  parameters: z.strictObject({ prompt: z.string() }),
-  execute({ prompt }) {
+  parameters: z.strictObject({ prompt: z.string(), expectedText: z.string().optional() }),
+  execute({ prompt, expectedText }) {
+    if (expectedText !== undefined && expectedText !== data.value.prompt) throw new Error("提示词已变化，请重新预览修改");
     if (deleting.value || disposed) throw new Error("节点正在删除或已关闭，请稍后修改");
     data.value.prompt = prompt;
     data.value.promptModel = prompt.split("\n").map(text => [{ type: "Write", text }]);

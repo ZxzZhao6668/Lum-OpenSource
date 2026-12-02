@@ -2,7 +2,7 @@ import { computed, onScopeDispose, ref, watch, type Ref } from "vue";
 import { useNode, useVueFlow } from "@vue-flow/core";
 import { nodeTools, z } from "@lum/nodes-scaffold/nodeTools";
 import { useNodePersistence, type NodePersistenceContext } from "@lum/nodes-scaffold/nodeDocument";
-import type { NodeAudioRequest, NodeImageRequest, NodeMediaResult, NodeMediaTaskStatus, NodeVideoRequest, useNodeAi } from "@lum/nodes-scaffold/nodeAi";
+import type { NodeAudioRequest, NodeImageRequest, NodeMediaPriceRequest, NodeMediaResult, NodeMediaTaskStatus, NodeVideoRequest, useNodeAi } from "@lum/nodes-scaffold/nodeAi";
 import type { NodeOutputs } from "@lum/nodes-scaffold/values";
 import { showNodeError } from "./showNodeError";
 
@@ -27,6 +27,28 @@ type GenerationOptions = {
   assertTask?: (task: NodeGenerationTask) => void;
   stageOutput?: (task: NodeGenerationTask) => (() => void) | undefined;
 };
+
+export function registerGenerationPreview(ai: ReturnType<typeof useNodeAi>, request: () => Omit<NodeMediaPriceRequest, "directory"> | undefined, supportsPrice: () => boolean) {
+  const persistence = useNodePersistence();
+  nodeTools.register({
+    name: "getGenerationPreview", description: "读取当前生成将引用的素材，并按当前参数查询供应商估价。",
+    parameters: z.strictObject({ quote: z.boolean().default(false) }),
+    async execute({ quote }, { signal }) {
+      const input = request();
+      const directory = persistence?.()?.directory;
+      if (!input || !directory) return { available: false };
+      const full = { ...input, directory } as NodeMediaPriceRequest;
+      const video = full.mediaType === "video" ? full : undefined;
+      const files = [...(full.images ?? []), ...(video?.videos ?? []), ...(full.mediaType === "image" ? [] : full.audios ?? []), video?.firstFrame, video?.lastFrame];
+      let price: string | undefined;
+      if (quote && supportsPrice()) {
+        try { price = (await ai.getMediaPrice(full, signal))?.price; }
+        catch { signal?.throwIfAborted(); }
+      }
+      return { available: true, modelId: full.modelId, references: files.flatMap(file => file?.path ? [file.path] : []), price };
+    },
+  });
+}
 
 export function useNodeGeneration(outputs: Readonly<Ref<NodeOutputs>>, cancel: () => void, options?: GenerationOptions) {
   const { id, node } = useNode();

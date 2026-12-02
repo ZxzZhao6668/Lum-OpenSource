@@ -1,7 +1,12 @@
 {
   "name": "@lum/node-shot-script",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "private": true,
+  "exports": {
+    "./shotData": "./src/shotData.ts",
+    "./shotBlocking": "./src/shotBlocking.ts",
+    "./storyboardGrid": "./src/storyboardGrid.ts"
+  },
   "type": "module",
   "scripts": {
     "build": "vite build",

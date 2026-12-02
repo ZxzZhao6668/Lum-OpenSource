@@ -45,6 +45,6 @@ export function frameLayout(mode: unknown, images: Frame[], continuationFirst: b
   const firstFrame = connectedStart ?? (sameFrameChosen || blocking.start?.path !== connectedEnd?.path ? blocking.start : undefined);
   const lastFrame = connectedEnd ?? (sameFrameChosen || blocking.end?.path !== firstFrame?.path ? blocking.end : undefined);
   const fits = mode === "startEndRequired" ? !!firstFrame && !!lastFrame
-    : mode === "endFrameOptional" ? !!firstFrame : !!lastFrame || (!!connectedStart && continuationFirst);
+    : mode === "endFrameOptional" ? !!firstFrame : !!firstFrame || !!lastFrame;
   return { firstFrame, lastFrame, onlyLast, fits: images.length <= 2 && fits };
 }

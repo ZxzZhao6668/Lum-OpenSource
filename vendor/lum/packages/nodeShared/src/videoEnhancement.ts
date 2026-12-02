@@ -69,6 +69,7 @@ export function enhancementOptionsIssue(source: EnhancementVideoSource, options:
   if (options.interpolation === "none" && (options.slowMotion !== 1 || Math.abs(fps - (metadata.fps ?? 0)) > 0.001)) return "不补帧时须保持原帧率与速度";
   if (options.slowMotion !== 1 && options.audio !== "mute") return "慢放须明确选择静音";
   const { width, height } = options, multiple = cap.dimensionMultiple ?? 1;
+  if (cap.outputSize === "provider") return width === metadata.width && height === metadata.height ? "" : "平台决定输出尺寸，请按源视频准备";
   if (![width, height].every(Number.isSafeInteger) || width < metadata.width || height < metadata.height
     || width === metadata.width && height === metadata.height
     || width > cap.maxWidth || height > cap.maxHeight || width * height > cap.maxPixels

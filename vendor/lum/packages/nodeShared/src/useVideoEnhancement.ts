@@ -98,7 +98,7 @@ export function useVideoEnhancement() {
         } else {
           const prepared = data.videoEnhancementSnapshot;
           const quote = prepared?.preparation;
-          if (prepared?.state !== "prepared" || !quote?.cost || !quote.seconds || !quote.validUntil || quote.validUntil <= Date.now()
+          if (prepared?.state !== "prepared" || !quote?.cost || (!quote.seconds && quote.outputSize !== "provider") || !quote.validUntil || quote.validUntil <= Date.now()
             || data.videoEnhancementIntent || !view.queried || view.missing || view.error) throw Error("原报价待核对、不可用或已过期");
           data.videoEnhancementIntent = "submit";
           try {

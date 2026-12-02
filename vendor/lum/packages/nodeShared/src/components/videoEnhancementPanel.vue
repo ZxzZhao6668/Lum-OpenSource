@@ -57,6 +57,7 @@
           </label>
         </fieldset>
         <p v-if="model?.enhancementConfigured === false" class="error">此模型缺少 API Key，请在媒体模型设置中配置后刷新。</p>
+        <p v-else-if="model?.enhancementCapabilities?.outputSize === 'provider'" class="quiet">由平台决定输出尺寸，完成后显示实际宽高。确认提交后会将原视频上传到 A7W 临时文件服务。</p>
         <p v-else-if="model" class="quiet">保留原始画面比例。供应商以所选实际宽 × 高处理视频。</p>
         <div class="sampleRow">
           <el-button disabled>短样</el-button>
@@ -78,7 +79,7 @@
             </p>
             <p v-else-if="row.error" class="error">{{ row.error }}</p>
             <p v-else class="quiet" role="status">{{ row.selected ? '正在探测原始视频…' : '勾选后读取尺寸、帧率和时长。' }}</p>
-            <label v-if="rowSizes(row).length" class="dimensionControl">
+            <label v-if="rowSizes(row).length && model?.enhancementCapabilities?.outputSize !== 'provider'" class="dimensionControl">
               实际输出尺寸
               <select v-model="row.size" :disabled="editingLocked">
                   <option v-for="size in row.choices" :key="sizeKey(size)" :value="sizeKey(size)">{{ sizeKey(size) }}</option>
@@ -107,14 +108,15 @@
               </label>
               <span role="status">{{ enhancementStatus(job.node) }}</span>
             </div>
-            <p class="quiet">{{ job.attempt.modelLabel }} · {{ sizeKey(job.attempt.request.enhancement.options) }}
+            <p class="quiet">{{ job.attempt.modelLabel }} · {{ resultSize(job.snapshot) || (job.snapshot?.preparation?.outputSize === 'provider' ? '平台决定尺寸' : sizeKey(job.attempt.request.enhancement.options)) }}
               · {{ job.attempt.request.enhancement.options.audio === 'preserve' ? '保留原声' : '静音' }}
               · {{ job.attempt.request.enhancement.options.interpolation === 'none' ? '原帧率、原速' : `${job.attempt.request.enhancement.options.fps ?? job.attempt.source.metadata.fps} fps · ${job.attempt.request.enhancement.options.slowMotion}× 慢放` }}
             </p>
-            <p v-if="job.snapshot?.preparation?.cost && job.snapshot.preparation.seconds" class="quote">
+            <p v-if="job.snapshot?.preparation?.cost" class="quote">
               {{ quoteText(job.snapshot.preparation) }}
               <span v-if="job.snapshot.preparation.validUntil"> · 提交期限 {{ new Date(job.snapshot.preparation.validUntil).toLocaleTimeString() }}</span>
             </p>
+            <p v-if="job.snapshot?.externalTaskId" class="quiet">A7W 任务 ID {{ job.snapshot.externalTaskId }}</p>
             <progress v-if="job.snapshot?.state === 'running' && job.view.progress?.percent !== undefined" :value="job.view.progress.percent" max="100" :aria-label="`${job.attempt.label} 供应商进度`" />
             <p v-if="jobIssue(job)" class="error" role="status">{{ jobIssue(job) }}</p>
             <div class="buttonRow">
@@ -243,7 +245,9 @@ async function loadModels() {
 
 function setSizes(row: SourceRow) {
   const cap = model.value?.enhancementCapabilities;
-  row.choices = row.metadata && cap ? enhancementSizes(row.metadata, cap) : [];
+  const source = row.metadata?.metadata;
+  row.choices = !row.metadata || !cap ? [] : cap.outputSize === "provider" && source
+    ? [{ width: source.width, height: source.height }] : enhancementSizes(row.metadata, cap);
   if (!row.choices.some(size => sizeKey(size) === row.size)) row.size = row.choices[0] ? sizeKey(row.choices[0]) : "";
 }
 function setModelOptions() {
@@ -416,7 +420,7 @@ function submitIssue(job: Job, timestamp: number) {
   if (job.view.missing) return "未找到原任务记录";
   if (job.view.error) return job.view.error;
   if (!job.view.queried) return "原任务状态待核对";
-  if (snapshot?.state !== "prepared" || !quote?.cost || !quote.seconds || !quote.validUntil) return "原报价已不可提交";
+  if (snapshot?.state !== "prepared" || !quote?.cost || (!quote.seconds && quote.outputSize !== "provider") || !quote.validUntil) return "原报价已不可提交";
   if (quote.validUntil <= timestamp) return "原报价已过期";
   try { tasks.capture(job.node); assertSource(job.attempt); } catch (cause) { return enhancementError(cause); }
   return "";
@@ -441,7 +445,12 @@ function jobIssue(job: Job) {
 }
 function quoteText(quote: NonNullable<EnhancementTaskSnapshot["preparation"]>) {
   const range = (item: { min: number; max: number }) => item.min === item.max ? String(item.min) : `${item.min}–${item.max}`;
-  return quote.cost && quote.seconds ? `预计 ${range(quote.cost)} ${quote.cost.unit} · ${range(quote.seconds)} 秒` : "";
+  if (!quote.cost) return "";
+  return `${quote.outputSize === "provider" ? "平台参考价" : "预计"} ${range(quote.cost)} ${quote.cost.unit}${quote.seconds ? ` · ${range(quote.seconds)} 秒` : ""}`;
+}
+function resultSize(snapshot?: EnhancementTaskSnapshot) {
+  const output = snapshot?.state === "succeeded" ? snapshot.result?.data?.[0] : undefined;
+  return output?.width && output.height ? sizeKey({ width: output.width, height: output.height }) : "";
 }
 const usedSlots = computed(() => flow.getNodes.value.filter(node => enhancementOccupiesSlot(node, opened)).length);
 
@@ -460,7 +469,11 @@ async function confirmQueue() {
   const existing = frozen.selected;
   const id = batchId.value;
   const title = existing ? "继续派发已确认的超分任务？" : "确认按这些报价提交？";
-  const message = chosen.map(({ job }) => `${job.attempt.label} · ${sizeKey(job.attempt.request.enhancement.options)} · ${quoteText(job.snapshot!.preparation!)}`).join("\n");
+  const message = chosen.map(({ job }) => {
+    const quote = job.snapshot!.preparation!;
+    const size = quote.outputSize === "provider" ? "平台决定尺寸" : sizeKey(job.attempt.request.enhancement.options);
+    return `${job.attempt.label} · ${size} · ${quoteText(quote)}`;
+  }).join("\n");
   const epoch = ++confirmEpoch;
   let controller: AbortController | undefined;
   confirming.value = true;

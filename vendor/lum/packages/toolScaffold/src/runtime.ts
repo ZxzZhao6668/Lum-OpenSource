@@ -96,6 +96,7 @@ export interface MediaModel {
   mode?: unknown;
   imageSizes?: string[];
   imageRatios?: string[];
+  mcpImageInputs?: { size: boolean; aspectRatio: boolean };
   durationResolutionMap?: { duration: number[]; resolution: string[] }[];
   audio?: boolean | "optional";
   voices?: { title: string; voice: string }[];
@@ -130,6 +131,8 @@ export interface MediaGenerationRequest {
   audios?: MediaReference[];
   firstFrame?: MediaReference;
   lastFrame?: MediaReference;
+  /** 画布视频提交时，将图片参考转换为 JPEG 副本。 */
+  prepareJpegReferences?: boolean;
   /** 原引用顺序，媒体 index 为分类数组的零基下标。 */
   referenceOrder?: VideoReference[];
   ratio?: string;
@@ -149,6 +152,8 @@ export interface MediaGenerationRequest {
 }
 
 export interface GeneratedMedia {
+  width?: number;
+  height?: number;
   path: string;
   mimeType: string;
   mediaType: "image" | "video" | "audio";
@@ -165,8 +170,9 @@ export type EnhancementTaskSnapshot = {
   taskId: string; state: "preparing" | "prepared" | "preparationUnknown" | "running" | "interrupted" | "succeeded" | "failed" | "cancelled";
   resumable: boolean; nodeId?: string; canvasPath?: string;
   progress?: EnhancementTaskProgress;
+  externalTaskId?: string;
   preparation?: { preparationId: string; metadata: import("@lum/providers").EnhancementMetadata;
-    cost?: { min: number; max: number; unit: string }; seconds?: { min: number; max: number }; validUntil?: number };
+    outputSize?: "provider"; cost?: { min: number; max: number; unit: string }; seconds?: { min: number; max: number }; validUntil?: number };
   result?: { code: number; data: GeneratedMedia[] | null; message: string };
 };
 

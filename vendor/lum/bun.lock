@@ -434,7 +434,7 @@
     },
     "packages/nodes/audioGenerationNode": {
       "name": "@lum/node-audio-generation",
-      "version": "2.0.0",
+      "version": "2.0.1",
       "dependencies": {
         "@tabler/icons-vue": "^3.46.0",
       },
@@ -474,7 +474,7 @@
     },
     "packages/nodes/director3dNode": {
       "name": "@lum/node-director3d",
-      "version": "2.0.0",
+      "version": "2.0.1",
       "dependencies": {
         "@tabler/icons-vue": "^3.46.0",
         "@tweenjs/tween.js": "25.0.0",
@@ -499,7 +499,7 @@
     },
     "packages/nodes/frameAnalysisNode": {
       "name": "@lum/node-frame-analysis",
-      "version": "1.3.0",
+      "version": "1.3.1",
       "dependencies": {
         "@tabler/icons-vue": "^3.46.0",
       },
@@ -520,7 +520,7 @@
     },
     "packages/nodes/imageGenerationNode": {
       "name": "@lum/node-image-generation",
-      "version": "2.1.0",
+      "version": "2.1.2",
       "dependencies": {
         "@tabler/icons-vue": "^3.46.0",
       },
@@ -549,6 +549,24 @@
         "@lum/node-shared": "workspace:*",
         "@lum/nodes-scaffold": "workspace:*",
         "@types/three": "0.184.0",
+        "typescript": "~6.0.3",
+        "vite": "^8.2.2",
+        "vue-tsc": "^3.3.11",
+      },
+      "peerDependencies": {
+        "@vue-flow/core": "^1.48.2",
+        "element-plus": "^2.14.5",
+        "vue": "^3.5.42",
+      },
+    },
+    "packages/nodes/libtvImportNode": {
+      "name": "@lum/node-libtv-import",
+      "version": "1.0.1",
+      "dependencies": {
+        "@tabler/icons-vue": "^3.46.0",
+      },
+      "devDependencies": {
+        "@lum/nodes-scaffold": "workspace:*",
         "typescript": "~6.0.3",
         "vite": "^8.2.2",
         "vue-tsc": "^3.3.11",
@@ -614,7 +632,7 @@
     },
     "packages/nodes/shotScriptNode": {
       "name": "@lum/node-shot-script",
-      "version": "1.3.0",
+      "version": "1.3.1",
       "dependencies": {
         "@tabler/icons-vue": "^3.46.0",
       },
@@ -633,7 +651,7 @@
     },
     "packages/nodes/textNode": {
       "name": "@lum/node-text",
-      "version": "2.0.0",
+      "version": "2.0.1",
       "dependencies": {
         "@tabler/icons-vue": "^3.46.0",
       },
@@ -667,7 +685,7 @@
     },
     "packages/nodes/trumanMap": {
       "name": "@lum/node-truman-map",
-      "version": "0.16.47",
+      "version": "0.16.48",
       "dependencies": {
         "@tabler/icons-vue": "3.46.0",
         "fzstd": "0.1.1",
@@ -706,7 +724,7 @@
     },
     "packages/nodes/videoGenerationNode": {
       "name": "@lum/node-video-generation",
-      "version": "2.2.0",
+      "version": "2.3.2",
       "dependencies": {
         "@tabler/icons-vue": "^3.46.0",
       },
@@ -726,7 +744,7 @@
     },
     "packages/nodes/videoNode": {
       "name": "@lum/node-video",
-      "version": "2.0.0",
+      "version": "2.0.1",
       "dependencies": {
         "@tabler/icons-vue": "^3.46.0",
       },
@@ -853,7 +871,7 @@
     },
     "packages/tools/canvas": {
       "name": "@lum/tool-canvas",
-      "version": "3.0.0",
+      "version": "3.1.0",
       "dependencies": {
         "@tabler/icons-vue": "^3.46.0",
         "zod": "^4.6.2",
@@ -902,7 +920,7 @@
     },
     "packages/tools/trumanMap": {
       "name": "@lum/tool-truman-map",
-      "version": "0.4.1",
+      "version": "0.4.2",
       "dependencies": {
         "@lum/file": "workspace:*",
         "acorn": "8.15.0",
@@ -1385,6 +1403,8 @@
     "@lum/node-image": ["@lum/node-image@workspace:packages/nodes/imageNode"],
 
     "@lum/node-image-generation": ["@lum/node-image-generation@workspace:packages/nodes/imageGenerationNode"],
+
+    "@lum/node-libtv-import": ["@lum/node-libtv-import@workspace:packages/nodes/libtvImportNode"],
 
     "@lum/node-media-result-recovery": ["@lum/node-media-result-recovery@workspace:packages/nodes/mediaResultRecovery"],
 
@@ -3251,6 +3271,8 @@
     "@lum/node-image/typescript": ["typescript@6.0.3", "https://registry.npmmirror.com/typescript/-/typescript-6.0.3.tgz", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=="],
 
     "@lum/node-image-generation/typescript": ["typescript@6.0.3", "https://registry.npmmirror.com/typescript/-/typescript-6.0.3.tgz", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=="],
+
+    "@lum/node-libtv-import/typescript": ["typescript@6.0.3", "https://registry.npmmirror.com/typescript/-/typescript-6.0.3.tgz", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=="],
 
     "@lum/node-media-result-recovery/typescript": ["typescript@6.0.3", "https://registry.npmmirror.com/typescript/-/typescript-6.0.3.tgz", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=="],
 

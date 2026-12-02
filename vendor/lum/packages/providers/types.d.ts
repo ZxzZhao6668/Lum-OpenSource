@@ -65,6 +65,7 @@ interface MediaRequest {
 
 /** 数值均为实际可执行边界；宿主再施加 500 MB 输入、2 GB 输出上限。 */
 interface EnhancementCapabilities {
+  outputSize?: "provider";
   maxInputBytes: number;
   maxOutputBytes: number;
   maxWidth: number;
@@ -103,6 +104,7 @@ interface EnhancementMetadata {
 /** 宿主绑定的精确源；不暴露文件路径或任意文件访问能力。range 为 [start,end)。 */
 interface EnhancementSource {
   readonly metadata: Readonly<EnhancementMetadata>;
+  uploadTemporary?: () => Promise<string>;
   upload(url: string, range?: { start: number; end: number }): Promise<{ eTag: string | null }>;
 }
 interface VideoUpscalePreparationRequest { operation: "upscale"; model: string; source: EnhancementSource; options: EnhancementOptions }
@@ -110,7 +112,7 @@ interface VideoUpscaleRequest extends VideoUpscalePreparationRequest { preparati
 interface ProviderEnhancementQuote {
   requestId: string;
   cost: { min: number; max: number; unit: string };
-  seconds: { min: number; max: number };
+  seconds?: { min: number; max: number };
   expiresAt?: number;
 }
 

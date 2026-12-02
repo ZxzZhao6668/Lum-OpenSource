@@ -915,7 +915,7 @@ nodeTools.register({
   parameters: z.strictObject({}),
   execute() {
     if (!file.ready.value) throw new Error("脚本尚未加载");
-    return { episodeTitle: shots.value.episodeTitle, style: shots.value.style, steps: stepItems.value.map(({ label, done, detail }) => ({ label, done, detail })), shots: shots.value.shots.map((shot, index) => ({ index: index + 1, ...shot, id: undefined })), assets: shots.value.assets.map(({ kind, name, description, image }) => ({ kind, name, description, hasImage: !!image })) };
+    return { episodeTitle: shots.value.episodeTitle, style: shots.value.style, steps: stepItems.value.map(({ label, done, detail }) => ({ label, done, detail })), shots: shots.value.shots.map((shot, index) => ({ index: index + 1, ...shot })), assets: shots.value.assets.map(({ kind, name, description, image }) => ({ kind, name, description, hasImage: !!image })) };
   },
 });
 nodeTools.register({
@@ -923,12 +923,16 @@ nodeTools.register({
   description: "修改某一镜（index 从 1 开始）的字段；description 中用 @资产名 引用角色、场景、道具",
   parameters: z.strictObject({
     index: z.number().int().positive(),
+    expectedShotId: z.string().min(1).optional(),
+    expectedFields: z.record(z.string(), z.union([z.string(), z.number()])).optional(),
     duration: z.number().positive().max(60).optional(), description: z.string().optional(), shotSize: z.string().optional(), lighting: z.string().optional(),
     sound: z.string().optional(), camera: z.string().optional(), imagePrompt: z.string().optional(), videoPrompt: z.string().optional(),
   }),
-  async execute({ index, ...fields }) {
+  async execute({ index, expectedShotId, expectedFields, ...fields }) {
     const shot = shots.value.shots[index - 1];
     if (!shot) throw new Error(`第 ${index} 镜不存在`);
+    if (expectedShotId && shot.id !== expectedShotId) throw new Error("镜头顺序已变化，请重新预览");
+    if (expectedFields && Object.entries(expectedFields).some(([key, value]) => !Object.hasOwn(fields, key) || Reflect.get(shot, key) !== value)) throw new Error("镜头字段已变化，请重新预览");
     Object.assign(shot, Object.fromEntries(Object.entries(fields).filter(([, value]) => value !== undefined)));
     await file.touch(true);
     return { index, updated: Object.keys(fields) };

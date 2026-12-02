@@ -94,7 +94,6 @@
         <el-button v-if="canReadProjectSetup()" text :disabled="generating || choosingStyle" @click="adoptProjectStyle">采用最新项目设定</el-button>
         <promptInput v-model="data.promptModel" v-model:text="data.prompt" :references="referenceMentions" :materials="materialMentions" :selectMaterial="selectMaterialReference" :selectAsset="selectAssetReference" placeholder="描述本镜头的动作、运镜和衔接要求，输入 @ 选择人物、场景或道具资产" expandable />
         <p v-if="referenceSelection.error || previousModeError" class="referenceHint" role="status">{{ referenceSelection.error || previousModeError }}</p>
-        <videoPromptAnalysis v-model="data.promptAnalysis" :input="analysisContext.input" :error="analysisContext.error" :disabled="generating || deleting || uploading" @apply="applyAnalyzedPrompt" />
         <label class="defaultModelFollow"><input type="checkbox" :checked="data.followDefaultModel !== false" :disabled="generating || deleting" @change="data.followDefaultModel = ($event.target as HTMLInputElement).checked" />使用全局默认模型</label>
         <div class="promptFooter">
           <el-select
@@ -164,7 +163,7 @@ import { groupNodeModels } from "@lum/node-shared/groupNodeModels";
 import modelLabel from "@lum/node-shared/modelLabel";
 import { showNodeError } from "@lum/node-shared/showNodeError";
 import { useDefaultModel } from "@lum/node-shared/useDefaultModel";
-import { useNodeGeneration } from "@lum/node-shared/useNodeGeneration";
+import { registerGenerationPreview, useNodeGeneration } from "@lum/node-shared/useNodeGeneration";
 import { useModelForm } from "@lum/node-shared/useModelForm";
 import { useNodeReferences } from "@lum/node-shared/useNodeReferences";
 import { canReadProjectSetup, previewProjectStyle, type NodeProjectAppearance } from "@lum/node-shared/projectSetupBridge";
@@ -185,8 +184,7 @@ import mediaHistory from "@lum/node-shared/mediaHistory";
 import mediaPrice from "@lum/node-shared/mediaPrice";
 import generationSettings from "./components/generationSettings.vue";
 import previousShot from "./components/previousShot.vue";
-import videoPromptAnalysis from "@lum/node-shared/mediaPromptEditor";
-import { readVideoPrompt, readVideoPromptContext, isVideoAssetReference, selectVideoReferences, type VideoPromptAnalysisState } from "./videoPromptContext";
+import { readVideoPrompt, isVideoAssetReference, selectVideoReferences } from "./videoPromptContext";
 import shotDesignBar from "./shotDesign/shotDesignBar.vue";
 import { shotDesignPrompt, type ShotDesign } from "./shotDesign/catalog";
 import { availableBlockingFrames, frameLayout, isFrameMode, readBlockingFrame, type BlockingFrames } from "./blockingFrames";
@@ -204,7 +202,7 @@ const { id, node, nodeProps, nodeEvent, outputs, files, ai, updateNodeInternals 
   label: "视频生成",
 });
 type PromptModel = NonNullable<InstanceType<typeof promptInput>["$props"]["modelValue"]>;
-const data = computed(() => node.data as { shotBlocking?: { video?: unknown; startFrame?: unknown; endFrame?: unknown; storyboardNodeId?: string }; shotSource?: { ownerId: string; shotId: string }; prompt: string; promptModel: PromptModel; model: string; followDefaultModel?: boolean; duration?: number; resolution: string; ratio: string; mode: string; generateAudio: boolean; other: Record<string, unknown>; identityReferences: string[]; promptReferenceSelection?: boolean; promptAnalysis: VideoPromptAnalysisState; shotDesign: ShotDesign; continuation?: VideoContinuationLink; writingProduction?: Partial<NodeProjectAppearance> & {clipId?: string; setupSnapshots?: WritingSetupSnapshot[]; styleOverride?: string; referenceEdges?: {source: string}[]; referenceNodeId?: string} });
+const data = computed(() => node.data as { shotBlocking?: { video?: unknown; startFrame?: unknown; endFrame?: unknown; storyboardNodeId?: string }; shotSource?: { ownerId: string; shotId: string }; prompt: string; promptModel: PromptModel; model: string; followDefaultModel?: boolean; duration?: number; resolution: string; ratio: string; mode: string; generateAudio: boolean; other: Record<string, unknown>; identityReferences: string[]; promptReferenceSelection?: boolean; shotDesign: ShotDesign; continuation?: VideoContinuationLink; writingProduction?: Partial<NodeProjectAppearance> & {clipId?: string; setupSnapshots?: WritingSetupSnapshot[]; styleOverride?: string; referenceEdges?: {source: string}[]; referenceNodeId?: string} });
 data.value.prompt ??= "";
 data.value.promptModel ??= [];
 data.value.model ??= "";
@@ -214,7 +212,6 @@ data.value.generateAudio ??= true;
 data.value.ratio ??= "9:16";
 data.value.other ??= {};
 data.value.identityReferences ??= [];
-data.value.promptAnalysis ??= {model: ""};
 data.value.shotDesign ??= {};
 const { refList, referenceMentions, materialMentions, selectMaterialReference: connectMaterial, selectAssetReference: connectAsset, setReferencePreview, removeReference } = useNodeReferences();
 const referenceFlow = useVueFlow();
@@ -287,16 +284,6 @@ const referenceSelection = computed(() => {
 const selectedReferences = computed(() => referenceSelection.value.selected && referencesForMode(referenceSelection.value.selected, selectedMode.value));
 const assetReferences = computed(() => (selectedReferences.value?.references ?? []).filter(item => !item.projectStyle && !item.previousShot && isVideoAssetReference(item, referenceFlow.getNodes.value, data.value.identityReferences)));
 const requiresImageReferenceMode = computed(() => assetReferences.value.length > 0 || selectedReferences.value?.references.some(item => item.projectStyle) === true);
-const analysisContext = computed(() => {
-  try {return {input: readVideoPromptContext(node, referenceFlow.getNodes.value, refList.value, referenceMentions.value, data.value.identityReferences), error: ""};}
-  catch (error) {return {input: undefined, error: error instanceof Error ? error.message : "镜头资料读取失败"};}
-});
-function applyAnalyzedPrompt(prompt: string) {
-  if (generating.value || deleting.value || uploading.value) return;
-  data.value.promptModel = referencePromptModel(prompt, referenceMentions.value);
-  data.value.prompt = prompt;
-  data.value.promptReferenceSelection = true;
-}
 async function selectAssetReference() {
   const reference = await connectAsset();
   if (reference?.dataType === "IMAGE" && !data.value.identityReferences.includes(reference.id)) data.value.identityReferences.push(reference.id);
@@ -310,10 +297,12 @@ async function selectMaterialReference(referenceId: string) {
 }
 async function addAssetPromptReference() {
   const reference = await selectAssetReference();
-  if (!reference || disposed || generating.value || deleting.value) return;
-  const context = analysisContext.value;
-  if (context.error || !context.input) throw Error(context.error);
-  applyAnalyzedPrompt(`${context.input.prompt}\n保持资产外观：${reference.value}（${reference.label || reference.name}）`);
+  if (!reference || disposed || generating.value || deleting.value || uploading.value) return;
+  const prompt = readVideoPrompt(node, referenceMentions.value);
+  const nextPrompt = `${prompt}\n保持资产外观：${reference.value}（${reference.label || reference.name}）`;
+  data.value.promptModel = referencePromptModel(nextPrompt, referenceMentions.value);
+  data.value.prompt = nextPrompt;
+  data.value.promptReferenceSelection = true;
 }
 watch(refList, values => {
   const production = data.value.writingProduction;
@@ -820,8 +809,16 @@ function loadModels() {
 function retakeEditorIdentity() {
   return JSON.stringify([data.value.prompt, data.value.model, data.value.duration, data.value.resolution, data.value.ratio, data.value.mode, data.value.generateAudio, data.value.other]);
 }
+function assertGenerationReady() {
+  if (disposed || referenceFlow.findNode(id) !== node) throw new Error("视频节点已关闭或变化");
+  if (cancelling.value) throw new Error("任务正在取消，请稍后重试");
+  if (generating.value) throw new Error("视频正在生成，请等待完成");
+  if (uploading.value) throw new Error("视频正在替换，请等待完成");
+  if (deleting.value) throw new Error("节点正在删除");
+  if (previousShotPanel.value?.busy) throw new Error("正在准备上一镜衔接素材，请等待完成");
+}
 async function startRetake(expected: VideoRetakeSubmission, signal?: AbortSignal) {
-  if (cancelling.value || uploading.value || deleting.value) throw Error("视频节点正在处理其他操作");
+  assertGenerationReady();
   await loadModels();
   signal?.throwIfAborted();
   const frozen = videoRetakeSubmissionSchema.parse(JSON.parse(JSON.stringify(expected)));
@@ -844,8 +841,11 @@ async function startRetake(expected: VideoRetakeSubmission, signal?: AbortSignal
   signal?.throwIfAborted();
   guard();
   if (identity.sha256 !== frozen.sourceHash) throw Error("源视频版本已变化");
+  assertGenerationReady();
+  if (retakeData.value.mediaTask) throw Error("候选子节点已有关联任务，请查询同一任务");
   retakeData.value.videoRetakeEditor = editorIdentity;
-  const controller = new AbortController(); generationController = controller;
+  const controller = new AbortController();
+  generationController = controller;
   generation = generationState.run(async () => {
     const beforeSubmit = () => {
       // 画布保存结束后、发送请求前再检查发起信号；发送后由子节点独立处理。
@@ -853,11 +853,13 @@ async function startRetake(expected: VideoRetakeSubmission, signal?: AbortSignal
       guard();
     };
     beforeSubmit();
-    const [result] = await generationState.generate("video", input, controller.signal, { videoRetake: frozen }, { taskId: frozen.taskId, beforeSubmit });
+    const [result] = await generationState.generate("video", { ...input, prepareJpegReferences: true }, controller.signal, { videoRetake: frozen }, { taskId: frozen.taskId, beforeSubmit });
     guard(); controller.signal.throwIfAborted();
     if (!result) throw Error("供应商未返回视频");
     outputs.value.video = { dataType: "VIDEO", value: { url: result.path, mimeType: result.mimeType } };
-  }).catch(error => showNodeError(error, "片段重拍失败")).finally(() => { generationController = undefined; });
+  }).catch(error => showNodeError(error, "片段重拍失败")).finally(() => {
+    if (generationController === controller) generationController = undefined;
+  });
   return { status: "generating", taskId: frozen.taskId };
 }
 
@@ -867,11 +869,7 @@ async function startGeneration(expectedTaskId?: string, retake?: VideoRetakeSubm
   if (retake && (retakeData.value.mediaTask || generating.value || pendingRecovery.value)) throw Error("候选子节点已有关联任务，请查询同一任务");
   if (retake) return startRetake(retake, signal);
   if (expectedTaskId && !pendingRecovery.value) return { status: generating.value ? "generating" : "settled", taskId: expectedTaskId };
-  if (cancelling.value) throw new Error("任务正在取消，请稍后重试");
-  if (generating.value) throw new Error("视频正在生成，请等待完成");
-  if (uploading.value) throw new Error("视频正在替换，请等待完成");
-  if (previousShotPanel.value?.busy) throw new Error("正在准备上一镜衔接素材，请等待完成");
-  if (deleting.value) throw new Error("节点正在删除");
+  assertGenerationReady();
   if (pendingRecovery.value) {
     generation = generationState.resume().catch(error => showNodeError(error, "视频任务复查失败"));
     return { status: "generating" };
@@ -881,8 +879,12 @@ async function startGeneration(expectedTaskId?: string, retake?: VideoRetakeSubm
     if (choosingStyle.value) throw Error('请先完成画风确认');
     choosingStyle.value=true;
     try {
-      const context=retakePersistence?.(), appearance=await previewProjectStyle();
-      if (disposed || !context || retakePersistence?.()?.canvasPath!==context.canvasPath || referenceFlow.findNode(id)!==node) throw Error('画布或节点已变化');
+      const context = retakePersistence?.();
+      const appearance = await previewProjectStyle();
+      signal?.throwIfAborted();
+      const current = retakePersistence?.();
+      if (disposed || !context || current?.directory !== context.directory || current.canvasPath !== context.canvasPath
+        || referenceFlow.findNode(id) !== node) throw Error('画布或节点已变化');
       data.value.writingProduction={...data.value.writingProduction,...appearance};await context.save();
     } finally {choosingStyle.value=false;}
   }
@@ -898,6 +900,9 @@ async function startGeneration(expectedTaskId?: string, retake?: VideoRetakeSubm
         || context?.directory !== retakePersistence?.()?.directory || context?.canvasPath !== retakePersistence?.()?.canvasPath) throw Error("画布或走位分镜帧已变化，请重试");
     } finally { preparingFrames = false; }
   }
+  signal?.throwIfAborted();
+  assertGenerationReady();
+  if (pendingRecovery.value) throw new Error("当前节点有待确认的生成任务，请先复查");
   const choice = selectedModel.value;
   // ACT: 提交时按稳定 ID 解析，避免依赖编辑器挂载及异步重排同步。
   const selected = referencesForMode(readGenerationReferences(), selectedMode.value);
@@ -919,7 +924,7 @@ async function startGeneration(expectedTaskId?: string, retake?: VideoRetakeSubm
     .list()
     .then(({ directory }) => {
       controller.signal.throwIfAborted();
-      return generationState.generate("video", { ...input, directory }, controller.signal, recovery);
+      return generationState.generate("video", { ...input, directory, prepareJpegReferences: true }, controller.signal, recovery);
     })
     .then(([result]) => {
       controller.signal.throwIfAborted();
@@ -928,7 +933,7 @@ async function startGeneration(expectedTaskId?: string, retake?: VideoRetakeSubm
     }))
     .catch((error) => showNodeError(error, "视频生成失败"))
     .finally(() => {
-      generationController = undefined;
+      if (generationController === controller) generationController = undefined;
     });
   return { status: "generating" };
 }
@@ -955,6 +960,8 @@ async function resizeVideo(event: Event) {
   await nextTick();
   updateNodeInternals();
 }
+
+registerGenerationPreview(ai, () => generationInput.value && { ...generationInput.value, mediaType: "video" }, () => selectedModel.value?.supportsPrice === true);
 
 function getConfig() {
   return {
@@ -1029,8 +1036,9 @@ nodeTools.register({
 nodeTools.register({
   name: "setPrompt",
   description: "修改此节点的视频生成提示词，仅接收 prompt，支持 {{ref 1}} 等参考标记；时长 duration、分辨率等配置须先用 node:getConfig 查询能力，再单独调用 node:setConfig；不启动生成",
-  parameters: z.strictObject({ prompt: z.string() }),
-  execute({ prompt: value }) {
+  parameters: z.strictObject({ prompt: z.string(), expectedText: z.string().optional() }),
+  execute({ prompt: value, expectedText }) {
+    if (expectedText !== undefined && expectedText !== data.value.prompt) throw new Error("提示词已变化，请重新预览修改");
     if (deleting.value) throw new Error("节点正在删除，请稍后修改");
     data.value.prompt = value;
     data.value.promptModel = referencePromptModel(value, referenceMentions.value);

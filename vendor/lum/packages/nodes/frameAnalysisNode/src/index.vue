@@ -10,7 +10,8 @@
       <el-card class="mediaToolbar" shadow="never" :bodyStyle="{ padding: '6px', display: 'flex', alignItems: 'center' }">
         <el-button :icon="IconTransfer" text :disabled="busy || connected" @click="fileInput?.click()">替换视频</el-button>
         <el-button :icon="IconMaximize" text :disabled="!player?.ready" @click="player?.enterFullscreen()">全屏</el-button>
-        <el-button :icon="IconFileText" text :disabled="!lastResultMatches" @click="openReport">查看结果</el-button>
+        <el-button v-if="isShortDrama" :icon="IconFileText" text :loading="readingDrama" :disabled="busy || (!dramaDraft && !savedDramaMatches)" @click="openDramaReview">核对拆解</el-button>
+        <el-button v-else :icon="IconFileText" text :disabled="!lastResultMatches" @click="reportVisible = true">查看结果</el-button>
       </el-card>
     </template>
     <div class="analysisContent">
@@ -31,17 +32,31 @@
         <el-progress :percentage="progress" :strokeWidth="4" :showText="false" />
         <p class="statusText">{{ cancelling ? '正在取消…' : progressLabel }} · {{ progress }}%</p>
       </div>
-      <div v-else-if="lastResultMatches" class="resultSummary">
+      <div v-else-if="isShortDrama && (dramaDraft || savedDramaMatches)" class="resultSummary">
+        <span v-if="dramaDraft">{{ dramaDraft.scenes.reduce((count, scene) => count + scene.shots.length, 0) }} 个镜头</span>
+        <span v-if="savedDramaMatches">已有保存记录</span>
+      </div>
+      <div v-else-if="!isShortDrama && lastResultMatches" class="resultSummary">
         <span>{{ lastResult!.scenes.length }} 个镜头<span v-if="lastResult!.audio"> · 原音轨</span></span>
       </div>
       <p v-if="errorMessage" class="errorMessage nodrag nopan nowheel" role="alert">{{ errorMessage }}</p>
-      <p v-else-if="lastResultMatches && lastResult?.ai?.overviewError" class="warningMessage">逐镜头分析已保存，整段归纳未完成：{{ lastResult.ai.overviewError }}</p>
-      <p v-else-if="lastResultMatches && lastResult?.warning" class="warningMessage">{{ lastResult.warning }}</p>
+      <p v-else-if="!isShortDrama && lastResultMatches && lastResult?.ai?.overviewError" class="warningMessage">逐镜头分析已保存，整段归纳未完成：{{ lastResult.ai.overviewError }}</p>
+      <p v-else-if="!isShortDrama && lastResultMatches && lastResult?.warning" class="warningMessage">{{ lastResult.warning }}</p>
     </div>
     <template #bottom>
       <el-card class="promptCard nodrag nopan nowheel" shadow="never" :bodyStyle="{ padding: '14px 16px 12px' }" @pointerdown.stop @dblclick.stop>
+        <el-radio-group v-model="settings.mode" class="modeSelector" size="small" :disabled="busy" aria-label="拉片模式">
+          <el-radio-button value="standard">常规拉片</el-radio-button>
+          <el-radio-button value="shortDrama">短剧拆解</el-radio-button>
+        </el-radio-group>
         <div class="promptHeader">
-          <div class="dimensionOptions">
+          <div v-if="isShortDrama" class="subtitleSelection">
+            <el-button :icon="IconUpload" size="small" :disabled="busy" @click="subtitleInput?.click()">{{ subtitleSource ? '替换字幕' : '导入字幕' }}</el-button>
+            <span v-if="subtitleSource" class="subtitleFileName" :title="subtitleSource.name">{{ subtitleSource.name }}</span>
+            <span v-else>SRT / VTT</span>
+            <input ref="subtitleInput" hidden type="file" accept=".srt,.vtt" aria-label="导入字幕" :disabled="busy" @change="uploadSubtitle" />
+          </div>
+          <div v-else class="dimensionOptions">
             <el-checkbox v-model="settings.frames" :disabled="busy" title="每个镜头提取一张关键帧"><icon-photo :size="15" />分镜</el-checkbox>
             <el-checkbox v-model="settings.clips" :disabled="busy" title="按镜头边界切割视频片段"><icon-movie :size="15" />动态</el-checkbox>
             <el-checkbox v-model="settings.audio" :disabled="busy" title="保留完整原声，包含人声、音乐和环境声"><icon-wave-sine :size="15" />原音轨</el-checkbox>
@@ -52,17 +67,18 @@
               <label class="settingRow"><span>检测算法</span><el-select v-model="settings.method" :disabled="busy" aria-label="检测算法"><el-option value="adaptive" label="自适应变化" /><el-option value="content" label="固定变化阈值" /></el-select></label>
               <label class="settingRow"><span>切镜阈值</span><el-input-number v-model="settings.threshold" :min="0.1" :max="255" :step="settings.method === 'adaptive' ? 0.1 : 1" controlsPosition="right" :disabled="busy" aria-label="切镜阈值" /></label>
               <label class="settingRow"><span>最短镜头（秒）</span><el-input-number v-model="settings.minSceneSeconds" :min="0" :max="60" :step="0.1" controlsPosition="right" :disabled="busy" aria-label="最短镜头秒数" /></label>
-              <p class="settingHint">阈值越低，检测越敏感。分镜提取关键帧，动态导出视频片段。</p>
+              <p class="settingHint">阈值越低，检测越敏感。<template v-if="!isShortDrama">分镜提取关键帧，动态导出视频片段。</template></p>
             </div>
           </el-popover>
         </div>
-        <template v-if="settings.aiEnabled">
+        <p v-if="isShortDrama" class="localHint">按视频切镜对齐原字幕，核对关键帧、场次和对白后保存到工作区。</p>
+        <template v-else-if="settings.aiEnabled">
           <promptInput v-model="focusModel" v-model:text="settings.focus" :references="[]" placeholder="填写分析重点，例如：镜头如何推动叙事、节奏如何变化…" />
           <div class="promptHint"><span>逐镜头观察，再归纳叙事、节奏与剪辑 · 模型需支持图片理解</span><span :class="{ overLimit: settings.focus.length > 2000 }">{{ settings.focus.length }}/2000</span></div>
         </template>
         <p v-else class="localHint">本地检测分镜、提取关键帧与原音轨，结果直接生成到画布。</p>
         <div class="promptFooter">
-          <el-select v-if="settings.aiEnabled" :modelValue="selectedModel ? settings.aiModel : ''" class="modelSelect" :loading="modelsLoading" :disabled="busy" filterable placeholder="选择语言模型" aria-label="拉片语言模型" noDataText="请先在设置中添加模型" placement="top-start" @update:modelValue="settings.aiModel = $event" @visible-change="visible => visible && loadModels()">
+          <el-select v-if="!isShortDrama && settings.aiEnabled" :modelValue="selectedModel ? settings.aiModel : ''" class="modelSelect" :loading="modelsLoading" :disabled="busy" filterable placeholder="选择语言模型" aria-label="拉片语言模型" noDataText="请先在设置中添加模型" placement="top-start" @update:modelValue="settings.aiModel = $event" @visible-change="visible => visible && loadModels()">
             <template v-if="!selectedModel" #prefix><icon-sparkles :size="17" /></template>
             <template #label="{ label }"><modelLabel :label="label" :providerId="selectedModel?.providerId" :modelId="selectedModel?.modelId" /></template>
             <el-option-group v-for="provider in modelGroups" :key="provider.id" :label="provider.label">
@@ -73,33 +89,40 @@
           </el-select>
           <span v-else class="localLabel"><icon-scissors :size="17" />本地分析</span>
           <div class="promptActions">
-            <el-switch v-model="settings.aiEnabled" :disabled="busy" activeText="AI 辅助" aria-label="AI 辅助拉片" />
+            <el-switch v-if="!isShortDrama" v-model="settings.aiEnabled" :disabled="busy" activeText="AI 辅助" aria-label="AI 辅助拉片" />
             <el-button v-if="processing" :icon="IconPlayerStop" :disabled="cancelling" @click="cancel">{{ cancelling ? '正在取消' : '取消' }}</el-button>
+            <el-button v-else-if="isShortDrama" class="sendButton" :icon="IconArrowUp" :disabled="busy || !source || !subtitleSource" @click="run">生成拆解草稿</el-button>
             <template v-else>
               <el-button v-if="settings.aiEnabled && lastResultMatches" :icon="IconSparkles" text :disabled="busy || !selectedModel || settings.focus.length > 2000" @click="runAi">{{ retryOverview ? '重试归纳' : lastResult?.ai ? '重新分析' : '补充分析' }}</el-button>
               <el-button class="sendButton" :icon="IconArrowUp" :disabled="busy || !source || !hasDimensions || (settings.aiEnabled && (!selectedModel || settings.focus.length > 2000))" @click="run">{{ lastResultMatches ? '重新拉片' : '开始拉片' }}</el-button>
             </template>
           </div>
         </div>
-        <p v-if="settings.aiEnabled && modelError" class="errorMessage" role="alert">{{ modelError }}</p>
+        <p v-if="!isShortDrama && settings.aiEnabled && modelError" class="errorMessage" role="alert">{{ modelError }}</p>
       </el-card>
     </template>
   </nodeSkeleton>
   <analysisReport v-if="lastResultMatches && lastResult" v-model="reportVisible" :result="lastResult" />
+  <shortDramaReview v-if="dramaDraft" v-model="dramaVisible" :draft="dramaDraft" :saving="savingDrama" :error="dramaError" :downloadUrl="dramaDownloadUrl" @save="saveDrama" />
 </template>
 
 <script setup lang="ts">
 import { computed, inject, nextTick, onScopeDispose, reactive, ref, shallowRef, watch } from "vue";
 import { IconMovie, IconPhoto, IconUpload, IconWaveSine, IconScissors, IconAdjustmentsHorizontal, IconSparkles, IconTransfer, IconMaximize, IconFileText, IconArrowUp, IconPlayerStop } from "@tabler/icons-vue";
-import { ElMessage, ElSelect, ElOption, ElOptionGroup, ElButton, ElCard, ElCheckbox, ElPopover, ElInputNumber, ElSwitch, ElProgress } from "element-plus";
+import { ElMessage, ElSelect, ElOption, ElOptionGroup, ElButton, ElCard, ElCheckbox, ElPopover, ElInputNumber, ElSwitch, ElProgress, ElRadioButton, ElRadioGroup } from "element-plus";
 import {
   getTargetValues, isNodeOutput, nodeSkeleton, useNode, useNodeInputs, uploadNodeFile,
   type NodeHandle, type NodeMediaValue, type WorkspaceFiles, type NodeAiModel, type BrowserFfmpegFactory,
 } from "@lum/nodes-scaffold/runtime";
-import { analyzeVideo, type AnalysisResult } from "./videoAnalysis";
+import { analysisPath, analyzeVideo, type AnalysisResult } from "./videoAnalysis";
 import { useResultNodes } from "./resultNodes";
 import { analyzeSceneDescriptions } from "./aiAnalysis";
 import analysisReport from "./analysisReport.vue";
+import shortDramaReview from "./shortDramaReview.vue";
+import {
+  makeShortDramaDraft, parseSubtitles, shortDramaArtifactPath, shortDramaLimits, subtitleFormat, validateShortDramaDraft,
+  type ShortDramaDraft, type SubtitleSource,
+} from "./shortDrama";
 import videoPlayer from "@lum/node-video/videoPlayer";
 import promptInput from "@lum/node-shared/promptInput";
 import { groupNodeModels } from "@lum/node-shared/groupNodeModels";
@@ -114,6 +137,7 @@ defineOptions({
 });
 
 type AnalysisSettings = {
+  mode: "standard" | "shortDrama";
   method: "adaptive" | "content";
   threshold: number;
   minSceneSeconds: number;
@@ -125,7 +149,16 @@ type AnalysisSettings = {
   focus: string;
 };
 type PromptModel = NonNullable<InstanceType<typeof promptInput>["$props"]["modelValue"]>;
-type AnalysisState = AnalysisSettings & { source?: NodeMediaValue; lastResult?: AnalysisResult; resultSource?: string };
+type SavedDrama = Pick<ShortDramaDraft, "sourcePath" | "subtitlePath">;
+type AnalysisState = AnalysisSettings & {
+  source?: NodeMediaValue;
+  sourceName?: string;
+  lastResult?: AnalysisResult;
+  resultSource?: string;
+  subtitleSource?: SubtitleSource;
+  shortDramaArtifact?: SavedDrama;
+  availableShortDramaArtifact?: SavedDrama;
+};
 
 const { id, node, nodeProps, outputs, ai, nodeEvent, files, ffmpeg: loadFfmpeg, updateNodeInternals } = useNode({ label: "逐帧拉片" });
 // ACT: 拉片结果由独立素材节点承载，本节点仅保留视频输入；迁移旧版遗留输出。
@@ -134,6 +167,7 @@ node.data.outputs = outputs.value;
 const nodeData = node.data as typeof node.data & { frameAnalysis?: AnalysisState };
 const saved = nodeData.frameAnalysis;
 const settings = reactive<AnalysisSettings>({
+  mode: saved?.mode === "shortDrama" ? "shortDrama" : "standard",
   method: saved?.method === "content" ? "content" : "adaptive",
   threshold: typeof saved?.threshold === "number" && saved.threshold > 0 && saved.threshold <= 255 ? saved.threshold : saved?.method === "content" ? 27 : 3,
   minSceneSeconds: typeof saved?.minSceneSeconds === "number" && saved.minSceneSeconds >= 0 && saved.minSceneSeconds <= 60 ? saved.minSceneSeconds : 0.6,
@@ -146,6 +180,7 @@ const settings = reactive<AnalysisSettings>({
 });
 const focusModel = ref<PromptModel>([[{ type: "Write", text: settings.focus }]]);
 const uploadedSource = shallowRef<NodeMediaValue | undefined>(isNodeOutput({ dataType: "VIDEO", value: saved?.source }) ? saved?.source : undefined);
+const uploadedSourceName = ref(typeof saved?.sourceName === "string" ? saved.sourceName : "");
 const lastResult = shallowRef<AnalysisResult | undefined>(saved?.lastResult && Array.isArray(saved.lastResult.scenes) ? saved.lastResult : undefined);
 const resultSource = ref(typeof saved?.resultSource === "string" ? saved.resultSource : "");
 const inputs = useNodeInputs();
@@ -159,6 +194,34 @@ const source = computed<NodeMediaValue | undefined>(() => {
 const player = ref<InstanceType<typeof videoPlayer>>();
 let preview: HTMLVideoElement | undefined;
 const fileInput = ref<HTMLInputElement>();
+const subtitleInput = ref<HTMLInputElement>();
+const savedSubtitle = saved?.subtitleSource;
+const savedSubtitleFormat = typeof savedSubtitle?.name === "string" ? subtitleFormat(savedSubtitle.name) : undefined;
+const subtitleSource = shallowRef<SubtitleSource | undefined>(savedSubtitle && typeof savedSubtitle.path === "string"
+  && savedSubtitleFormat && savedSubtitleFormat === savedSubtitle.format ? savedSubtitle : undefined);
+const savedDrama = shallowRef<SavedDrama | undefined>(saved?.shortDramaArtifact
+  && typeof saved.shortDramaArtifact.sourcePath === "string"
+  && typeof saved.shortDramaArtifact.subtitlePath === "string" ? saved.shortDramaArtifact : undefined);
+const dramaDraft = ref<ShortDramaDraft>();
+const dramaVisible = ref(false);
+const readingDrama = ref(false);
+const savingDrama = ref(false);
+const dramaError = ref("");
+const dramaArtifactPath = shortDramaArtifactPath(id);
+const isShortDrama = computed(() => settings.mode === "shortDrama");
+const savedDramaMatches = computed(() => {
+  if (!dramaArtifactPath || !savedDrama.value || !source.value || !subtitleSource.value) return false;
+  try {
+    return savedDrama.value.sourcePath === analysisPath(source.value.url) && savedDrama.value.subtitlePath === subtitleSource.value.path;
+  } catch {
+    return false;
+  }
+});
+const dramaDownloadUrl = files.useFileUrl(
+  () => dramaArtifactPath && dramaVisible.value && savedDramaMatches.value && !savingDrama.value
+    ? { url: dramaArtifactPath, mimeType: "application/json" } : undefined,
+  error => { dramaError.value = readError(error, "无法下载已保存的拆解"); },
+);
 const previewFailed = ref(false);
 const metadata = reactive({ duration: 0, width: 0, height: 0 });
 const processing = ref(false);
@@ -168,7 +231,7 @@ const progress = ref(0);
 const progressLabel = ref("");
 const errorMessage = ref("");
 const previewUrl = files.useFileUrl(source, error => { previewFailed.value = true; errorMessage.value = readError(error, "视频读取失败"); });
-const busy = computed(() => processing.value || uploading.value || !!player.value?.capturing);
+const busy = computed(() => processing.value || uploading.value || readingDrama.value || savingDrama.value || !!player.value?.capturing);
 const hasDimensions = computed(() => settings.frames || settings.clips || settings.audio);
 const lastResultMatches = computed(() => !!lastResult.value && resultSource.value === source.value?.url);
 const nodeWidth = computed(() => metadata.width && metadata.height ? Math.max(180, 240 * metadata.width / metadata.height) + 18 : 240);
@@ -190,28 +253,39 @@ const batchHistory = inject<(action: () => Promise<void>) => Promise<void>>("bat
 let controller: AbortController | undefined;
 let job: Promise<void> | undefined;
 let uploadJob: Promise<void> | undefined;
+let dramaSaveJob: Promise<void> | undefined;
+let dramaScratch: { workspace: WorkspaceFiles; directory: string; saved: boolean } | undefined;
+let contextRevision = 0;
 let disposed = false;
 
 function persist() {
-  nodeData.frameAnalysis = { ...settings, source: uploadedSource.value, lastResult: lastResult.value, resultSource: resultSource.value };
+  nodeData.frameAnalysis = {
+    ...settings, source: uploadedSource.value, sourceName: uploadedSourceName.value, lastResult: lastResult.value, resultSource: resultSource.value,
+    subtitleSource: subtitleSource.value, shortDramaArtifact: savedDrama.value,
+    availableShortDramaArtifact: isShortDrama.value && savedDramaMatches.value ? savedDrama.value : undefined,
+  };
 }
-watch([settings, uploadedSource, lastResult, resultSource], persist, { deep: true, flush: "sync", immediate: true });
+watch([settings, uploadedSource, uploadedSourceName, lastResult, resultSource, subtitleSource, savedDrama, savedDramaMatches], persist, { deep: true, flush: "sync", immediate: true });
 watch(() => settings.method, method => { settings.threshold = method === "adaptive" ? 3 : 27; });
-watch(() => settings.aiEnabled, enabled => {
-  if (!enabled) return;
+watch([() => settings.aiEnabled, isShortDrama], ([enabled, shortDrama]) => {
+  if (!enabled || shortDrama) return;
   if (!settings.frames && !settings.clips) settings.frames = true;
   void loadModels();
 }, { immediate: true });
 watch([() => source.value?.url, () => getCanvas?.()?.id, readDirectory], () => {
+  contextRevision++;
   cancel();
   preview?.pause();
   preview = undefined;
   reportVisible.value = false;
+  resetDramaReview();
   metadata.duration = metadata.width = metadata.height = 0;
   previewFailed.value = false;
   errorMessage.value = "";
 }, { flush: "sync" });
-onScopeDispose(() => { disposed = true; cancel(); preview?.pause(); });
+watch(subtitleSource, resetDramaReview, { flush: "sync" });
+watch(isShortDrama, () => { reportVisible.value = dramaVisible.value = false; errorMessage.value = ""; });
+onScopeDispose(() => { disposed = true; cancel(); preview?.pause(); void releaseDramaScratch(); });
 
 nodeEvent.on("canConnect", (connection, context) => {
   const edges = context.edges.filter(edge => edge.source !== connection.source || edge.sourceHandle !== connection.sourceHandle
@@ -220,13 +294,19 @@ nodeEvent.on("canConnect", (connection, context) => {
 });
 nodeEvent.on("save", async reason => {
   if (reason === "reload" && busy.value) throw new Error("拉片处理中，请完成或取消后再刷新节点");
-  if (uploading.value) throw new Error("视频上传中，请稍后切换画布或删除节点");
+  if (uploading.value) throw new Error("素材上传中，请稍后切换画布或删除节点");
   if (player.value?.capturing) throw new Error("截图保存中，请稍后切换画布或删除节点");
   await cancelAndWait();
 });
 // ACT: 结果文件由多个生成节点及撤销历史引用，删除本节点仅停止任务，保留已提交素材。
-nodeEvent.on("delete", cancelAndWait);
-nodeEvent.on("copy", () => ({ frameAnalysis: { ...settings, source: uploadedSource.value, lastResult: lastResult.value, resultSource: resultSource.value } }));
+nodeEvent.on("delete", async () => {
+  await cancelAndWait();
+  await releaseDramaScratch();
+});
+nodeEvent.on("copy", () => ({ frameAnalysis: {
+  ...settings, source: uploadedSource.value, sourceName: uploadedSourceName.value, lastResult: lastResult.value,
+  resultSource: resultSource.value, subtitleSource: subtitleSource.value,
+} }));
 
 function readDirectory() {
   try { return getDirectory?.(); } catch { return undefined; }
@@ -269,8 +349,87 @@ function formatDuration(value: number) {
   return `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
-function openReport() {
-  reportVisible.value = true;
+function resetDramaReview() {
+  dramaVisible.value = false;
+  dramaDraft.value = undefined;
+  dramaError.value = "";
+  void releaseDramaScratch();
+}
+
+async function releaseDramaScratch() {
+  const scratch = dramaScratch;
+  dramaScratch = undefined;
+  if (!scratch || scratch.saved) return;
+  await dramaSaveJob;
+  if (scratch.saved) return;
+  try {
+    await scratch.workspace.remove(scratch.directory, true);
+  } catch (error) {
+    if ((error as { response?: { data?: { data?: { code?: string } } } })?.response?.data?.data?.code !== "ENOENT") {
+      ElMessage.warning(readError(error, "未保存的拆解素材清理失败"));
+    }
+  }
+}
+
+async function openDramaReview() {
+  if (busy.value || disposed) return;
+  dramaError.value = "";
+  if (dramaDraft.value) {
+    dramaVisible.value = true;
+    return;
+  }
+  if (!dramaArtifactPath || !savedDramaMatches.value) return;
+  const revision = contextRevision;
+  const expected = savedDrama.value!;
+  readingDrama.value = true;
+  errorMessage.value = "";
+  try {
+    const workspace = files.getWorkspaceFiles();
+    const draft = await workspace.readJson(dramaArtifactPath);
+    if (disposed || revision !== contextRevision || !savedDramaMatches.value) return;
+    validateShortDramaDraft(draft);
+    if (draft.sourcePath !== expected.sourcePath || draft.subtitlePath !== expected.subtitlePath) {
+      throw new Error("上一次保存使用了不同的视频或字幕，请重新生成拆解草稿");
+    }
+    dramaDraft.value = draft;
+    dramaVisible.value = true;
+  } catch (error) {
+    if (!disposed && revision === contextRevision) errorMessage.value = readError(error, "无法打开已保存的短剧拆解");
+  } finally {
+    readingDrama.value = false;
+  }
+}
+
+function saveDrama() {
+  if (busy.value || disposed || !source.value || !subtitleSource.value || !dramaDraft.value) return;
+  dramaSaveJob = writeDramaDraft(dramaDraft.value, source.value.url, subtitleSource.value.path);
+}
+
+async function writeDramaDraft(draft: ShortDramaDraft, videoPath: string, subtitlePath: string) {
+  const revision = contextRevision;
+  const canvasId = getCanvas?.()?.id;
+  const directory = readDirectory();
+  const scratch = dramaScratch;
+  savingDrama.value = true;
+  dramaError.value = "";
+  try {
+    validateShortDramaDraft(draft);
+    if (draft.sourcePath !== analysisPath(videoPath) || draft.subtitlePath !== subtitlePath) throw new Error("素材已变化，请重新生成拆解草稿");
+    if (!dramaArtifactPath) throw new Error("无效的拉片节点 ID");
+    const workspace = files.getWorkspaceFiles();
+    const content = `${JSON.stringify(draft)}\n`;
+    // ACT: 分镜板最多读取 8 MB 的拆解文档，保存前按实际 UTF-8 大小检查。
+    if (new TextEncoder().encode(content).byteLength > shortDramaLimits.artifactBytes) throw new Error("拆解超过分镜板的 8 MB 导入上限，请将视频与字幕分段");
+    await workspace.write(dramaArtifactPath, content);
+    if (scratch) scratch.saved = true;
+    if (disposed || canvasId !== getCanvas?.()?.id || directory !== readDirectory()) return;
+    savedDrama.value = { sourcePath: draft.sourcePath, subtitlePath: draft.subtitlePath };
+    if (revision === contextRevision) ElMessage.success("短剧拆解已保存");
+  } catch (error) {
+    if (!disposed && revision === contextRevision) dramaError.value = readError(error, "短剧拆解保存失败");
+  } finally {
+    savingDrama.value = false;
+  }
 }
 
 function uploadVideo(event: Event) {
@@ -297,6 +456,7 @@ async function importVideo(file: File) {
     if (disposed || directory !== readDirectory() || canvasId !== getCanvas?.()?.id || connected.value) return;
     const extension = file.name.split(".").at(-1)?.toLowerCase();
     const types: Record<string, string> = { mp4: "video/mp4", m4v: "video/mp4", mov: "video/quicktime", mkv: "video/x-matroska", webm: "video/webm", avi: "video/x-msvideo", ts: "video/mp2t" };
+    uploadedSourceName.value = file.name;
     uploadedSource.value = { url: path, mimeType: file.type || types[extension ?? ""] || "video/mp4" };
     committed = true;
   } catch (error) {
@@ -310,6 +470,42 @@ async function importVideo(file: File) {
   }
 }
 
+function uploadSubtitle(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = "";
+  if (!file || busy.value || !isShortDrama.value) return;
+  const format = subtitleFormat(file.name);
+  if (!format) return void ElMessage.error("请选择 SRT 或 VTT 字幕");
+  uploadJob = importSubtitle(file, format);
+}
+
+async function importSubtitle(file: File, format: SubtitleSource["format"]) {
+  uploading.value = true;
+  errorMessage.value = "";
+  const revision = contextRevision;
+  let workspace: WorkspaceFiles | undefined;
+  let path: string | undefined;
+  let applied = false;
+  try {
+    workspace = files.getWorkspaceFiles();
+    if (!file.size || file.size > shortDramaLimits.subtitleBytes) throw new Error("字幕文件须大于 0 字节，且不能超过 2 MB");
+    parseSubtitles(await file.arrayBuffer(), format);
+    if (disposed || revision !== contextRevision) return;
+    path = await uploadNodeFile(workspace, id, file);
+    if (disposed || revision !== contextRevision) return;
+    subtitleSource.value = { path, name: file.name, format };
+    applied = true;
+  } catch (error) {
+    if (!disposed && revision === contextRevision) errorMessage.value = readError(error, "字幕导入失败");
+  } finally {
+    if (!applied && workspace && path) {
+      try { await workspace.remove(path); } catch (error) { ElMessage.error(readError(error, "未完成的字幕导入清理失败")); }
+    }
+    uploading.value = false;
+  }
+}
+
 function cancel() {
   if (!controller) return;
   cancelling.value = true;
@@ -320,15 +516,16 @@ async function cancelAndWait() {
   cancel();
   await job;
   await uploadJob;
+  await dramaSaveJob;
 }
 
 function run() {
-  if (busy.value || disposed || !source.value || !hasDimensions.value) return;
+  if (busy.value || disposed || !source.value || (isShortDrama.value ? !subtitleSource.value : !hasDimensions.value)) return;
   job = processVideo();
 }
 
 function runAi() {
-  if (busy.value || disposed || !source.value || !lastResultMatches.value || !selectedModel.value) return;
+  if (isShortDrama.value || busy.value || disposed || !source.value || !lastResultMatches.value || !selectedModel.value) return;
   job = processAi();
 }
 
@@ -389,12 +586,16 @@ async function processAi() {
 async function processVideo() {
   const video = source.value!;
   const options = { ...settings };
+  const subtitle = options.mode === "shortDrama" ? subtitleSource.value : undefined;
+  const title = !connected.value && uploadedSourceName.value
+    ? uploadedSourceName.value.replace(/\.[^.]+$/, "") || "短剧拆解" : "短剧拆解";
+  const dimensions = subtitle ? { frames: true, clips: false, audio: false } : options;
   const model = selectedModel.value;
-  if (options.aiEnabled && (!model || (!options.frames && !options.clips))) {
+  if (!subtitle && options.aiEnabled && (!model || (!options.frames && !options.clips))) {
     errorMessage.value = !model ? "请选择支持图片理解的模型" : "AI 辅助拉片需要开启分镜或动态";
     return;
   }
-  if (options.aiEnabled && options.focus.trim().length > 2000) {
+  if (!subtitle && options.aiEnabled && options.focus.trim().length > 2000) {
     errorMessage.value = "分析重点最多填写 2000 字";
     return;
   }
@@ -418,8 +619,11 @@ async function processVideo() {
   const previousResult = lastResult.value;
   const previousSource = resultSource.value;
   try {
-    resultNodes.verify(options);
+    if (subtitle && !dramaArtifactPath) throw new Error("无效的拉片节点 ID");
+    if (!subtitle) resultNodes.verify(dimensions);
     workspace = files.getWorkspaceFiles();
+    const cues = subtitle ? parseSubtitles(await workspace.read(analysisPath(subtitle.path)), subtitle.format) : undefined;
+    current.signal.throwIfAborted();
     const ffmpeg = await loadFfmpeg(current.signal);
     current.signal.throwIfAborted();
     for (const parent of ["assets", `assets/${id}`]) {
@@ -429,7 +633,8 @@ async function processVideo() {
     await workspace.mkdir(directory);
     directoryCreated = true;
     const result = await analyzeVideo({
-      ffmpeg, workspace, source: video.url, directory, ...options, signal: current.signal,
+      ffmpeg, workspace, source: video.url, directory, ...options, ...dimensions, signal: current.signal,
+      shotLimits: subtitle ? shortDramaLimits : undefined,
       onProgress: (value, label) => {
         if (current.signal.aborted) return;
         progress.value = Math.max(0, Math.min(99, Math.round(value)));
@@ -437,6 +642,23 @@ async function processVideo() {
       },
     });
     current.signal.throwIfAborted();
+    if (subtitle && cues) {
+      const visualNotes = previousSource === video.url ? previousResult : undefined;
+      const draft = makeShortDramaDraft(result, video.url, title, subtitle, cues, visualNotes);
+      validateShortDramaDraft(draft);
+      await releaseDramaScratch();
+      current.signal.throwIfAborted();
+      dramaScratch = { workspace, directory, saved: false };
+      metadata.duration = result.duration;
+      metadata.width = result.width;
+      metadata.height = result.height;
+      dramaDraft.value = draft;
+      dramaError.value = "";
+      dramaVisible.value = true;
+      committed = true;
+      progress.value = 100;
+      return;
+    }
     await batchHistory(async () => {
       current.signal.throwIfAborted();
       try {
@@ -465,7 +687,7 @@ async function processVideo() {
     if (lastResult.value?.ai?.overviewError) ElMessage.warning("本地拉片及逐镜头分析已完成，整段归纳未完成");
     else ElMessage.success(`拉片完成，已识别 ${result.scenes.length} 个镜头`);
   } catch (error) {
-    if (!current.signal.aborted) errorMessage.value = `${committed ? "本地结果已保留；" : ""}${readError(error, "逐帧拉片失败")}`;
+    if (!current.signal.aborted) errorMessage.value = `${committed ? "本地结果已保留；" : ""}${readError(error, subtitle ? "短剧拆解失败" : "逐帧拉片失败")}`;
   } finally {
     if (!committed && workspace && directoryCreated) {
       try { await workspace.remove(directory, true); }
@@ -524,12 +746,17 @@ async function processVideo() {
   .warningMessage { margin: 6px 0 2px; color: var(--el-color-warning); font-size: 12px; line-height: 1.6; }
 }
 .promptCard {
+  .modeSelector { margin-bottom: 10px; }
   .promptHeader {
     display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 6px;
     .dimensionOptions {
       display: flex; align-items: center; gap: 20px;
       .el-checkbox { margin-right: 0; }
       :deep(.el-checkbox__label) { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; }
+    }
+    .subtitleSelection {
+      display: flex; align-items: center; min-width: 0; gap: 10px; color: var(--el-text-color-secondary); font-size: 12px;
+      .subtitleFileName { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     }
   }
   .promptHint { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--el-text-color-placeholder); font-size: 11px; line-height: 1.6; margin: 6px 0 10px; }

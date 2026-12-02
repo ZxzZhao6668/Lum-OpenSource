@@ -51,7 +51,7 @@ export function createNodeConfig(config: NodeConfig, configUrl: string) {
   const root = fileURLToPath(new URL(".", configUrl));
   if (!/^[a-z][a-zA-Z0-9]*$/.test(nodeName)) throw new Error(`节点名必须使用小驼峰：${nodeName}`);
   const fileName = `${nodeName}.umd.js`;
-  const outDir = fileURLToPath(new URL("../../build/nodes", import.meta.url));
+  const outDir = process.env.LUM_DESKTOP_BUILD_ROOT ? resolve(process.env.LUM_DESKTOP_BUILD_ROOT, "nodes") : fileURLToPath(new URL("../../build/nodes", import.meta.url));
   const dataDir = fileURLToPath(new URL("../../data/nodes", import.meta.url));
   let syncToData = process.env.NODE_ENV === "dev";
 

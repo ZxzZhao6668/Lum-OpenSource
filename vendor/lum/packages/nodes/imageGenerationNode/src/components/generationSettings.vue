@@ -2,12 +2,23 @@
   <el-popover v-model:visible="settingsVisible" trigger="click" placement="top-start" width="min(340px, calc(100vw - 24px))" :disabled="disabled" :showArrow="false" :popperStyle="{ padding: '14px' }">
     <template #reference>
       <el-button class="settingsButton" text size="small" :disabled="disabled" :aria-expanded="settingsVisible" aria-label="图片生成设置">
-        <span class="ratioShape" :style="ratioStyle(ratio)" aria-hidden="true" />
-        <span>{{ ratio }} · {{ size }} · 1张</span>
+        <span v-if="/^\d+:\d+$/.test(ratio)" class="ratioShape" :style="ratioStyle(ratio)" aria-hidden="true" />
+        <span>{{ [ratio, size, model?.mcpImageInputs ? "" : "1张"].filter(Boolean).join(" · ") || "图片参数" }}</span>
         <component :is="settingsVisible ? IconChevronDown : IconChevronUp" :size="14" aria-hidden="true" />
       </el-button>
     </template>
     <div class="generationSettings nodrag nopan nowheel" @pointerdown.stop @mousedown.stop @dblclick.stop @keydown.stop @wheel.stop>
+      <template v-if="model?.mcpImageInputs">
+        <label v-if="model.mcpImageInputs.size" class="mcpOption">分辨率
+          <el-select v-if="sizes.length" v-model="size" clearable valueOnClear="" :disabled="disabled" aria-label="图片分辨率"><el-option v-for="item in sizes" :key="item" :label="item" :value="item" /></el-select>
+          <el-input v-else v-model.trim="size" :maxlength="64" :disabled="disabled" aria-label="图片分辨率" />
+        </label>
+        <label v-if="model.mcpImageInputs.aspectRatio" class="mcpOption">比例
+          <el-select v-if="ratios.length" v-model="ratio" clearable valueOnClear="" :disabled="disabled" aria-label="图片比例"><el-option v-for="item in ratios" :key="item" :label="item" :value="item" /></el-select>
+          <el-input v-else v-model.trim="ratio" :maxlength="64" :disabled="disabled" aria-label="图片比例" />
+        </label>
+      </template>
+      <template v-else>
       <div class="sectionLabel">分辨率</div>
       <el-radio-group v-model="size" class="sizeOptions" :disabled="disabled" aria-label="图片分辨率">
         <el-radio-button v-for="item in sizes" :key="item" :value="item">{{ item }}</el-radio-button>
@@ -28,6 +39,7 @@
           </span>
         </el-button>
       </div>
+      </template>
       <modelForm v-model="other" :rules="model?.rules" :disabled="disabled" />
     </div>
   </el-popover>
@@ -35,7 +47,7 @@
 
 <script setup lang="ts">
 import { ref } from "vue";
-import { ElButton, ElPopover, ElRadioGroup, ElRadioButton } from "element-plus";
+import { ElButton, ElPopover, ElRadioGroup, ElRadioButton, ElInput, ElSelect, ElOption } from "element-plus";
 import { IconChevronDown, IconChevronUp } from "@tabler/icons-vue";
 import type { NodeMediaModel } from "@lum/nodes-scaffold/runtime";
 import modelForm from "@lum/node-shared/modelForm";
@@ -68,6 +80,7 @@ function ratioStyle(value: string) {
 
 .generationSettings {
   text-align: left;
+  .mcpOption { display: grid; gap: 6px; margin-bottom: 10px; }
   .sectionLabel {
     margin-bottom: 8px;
     color: var(--el-text-color-secondary);

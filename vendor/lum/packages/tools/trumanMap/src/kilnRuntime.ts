@@ -104,7 +104,8 @@ export async function prepareKiln(signal?: AbortSignal) {
     if (!prepared) {
       const controller = new AbortController();
       const prepareSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
-      const child = Bun.spawn([process.execPath, "install", "--production", "--ignore-scripts", "--no-progress"], { cwd: resourceDirectory, stdout: "ignore", stderr: "pipe", windowsHide: true });
+      const bunPath = process.env.LUM_BUN_PATH || process.env.TOONFLOW_BUN_PATH || process.execPath;
+      const child = Bun.spawn([bunPath, "install", "--production", "--ignore-scripts", "--no-progress"], { cwd: resourceDirectory, stdout: "ignore", stderr: "pipe", windowsHide: true });
       const cancel = () => child.kill();
       prepareSignal.addEventListener("abort", cancel, { once: true });
       if (prepareSignal.aborted) cancel();

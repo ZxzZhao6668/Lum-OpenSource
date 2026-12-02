@@ -304,10 +304,11 @@ const promptModel = computed({ get: () => data.value.promptModel ?? [], set: (va
 nodeTools.register({
   name: "setText",
   description: "修改此节点的文本输出",
-  parameters: z.strictObject({ text: z.string() }),
-  async execute({ text }) {
+  parameters: z.strictObject({ text: z.string(), expectedText: z.string().optional() }),
+  async execute({ text, expectedText }) {
     if (!textReady.value) throw new Error("文本尚未加载");
     if (generating.value) throw new Error("文本生成中，请稍后修改");
+    if (expectedText !== undefined && expectedText !== outputs.value.text.value) throw new Error("正文已变化，请重新预览修改");
     if (outputs.value.text.value === text) await saveText(text);
     else { outputs.value.text.value = text; await textSaving; }
     return { text };

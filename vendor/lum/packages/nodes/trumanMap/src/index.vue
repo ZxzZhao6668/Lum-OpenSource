@@ -6,7 +6,7 @@
     </button>
     <p v-if="errorMessage && !editing" class="nodeError" role="alert">{{ errorMessage }}</p>
   </nodeSkeleton>
-  <el-dialog v-if="editing || closing" :modelValue="editing" class="trumanMapDialog" fullscreen appendToBody :destroyOnClose="true" :showClose="false" :closeOnClickModal="false" :closeOnPressEscape="false" :beforeClose="closeEditor" @closed="closing = false">
+  <el-dialog v-if="stagePresented" :modelValue="editing" class="trumanMapDialog" fullscreen appendToBody :destroyOnClose="true" :showClose="false" :closeOnClickModal="false" :closeOnPressEscape="false" :beforeClose="closeEditor" @closed="closing = false">
     <sceneStudio ref="editor" v-model="document" :loadModel="loadModel" :prepareAsset="prepareAsset" :importModel="importModel" :saving="saving" :statusMessage="statusMessage" :error="errorMessage" :aiModels="aiModels" :modelsLoading="modelsLoading" :generateAi="generateAi" :saveAi="saveAi" :generateText="generateText" :listSkills="listSkills" :conversationStore="conversationStore" :canSnapshotRuntime="canSnapshotRuntime" :exportCanvas="flow.findNode(id) || !project ? exportCanvas : undefined" :exportAssets="project?.saveAssets" :chooseAssetFolder="project?.chooseAssetFolder" :upstreamText="upstreamText" @loadModels="loadModels" @save="saveScene" @close="project ? closeProject() : closeEditor()" />
   </el-dialog>
 </template>
@@ -114,6 +114,7 @@ function findCanvasSpot(width: number, height: number, gap: number) {
 }
 const editing = ref(false);
 const closing = ref(false);
+const stagePresented = computed(() => editing.value || closing.value);
 const saving = ref(false);
 const statusMessage = ref("");
 const errorMessage = ref("");
@@ -938,6 +939,16 @@ onMounted(async () => {
   if (!editing.value && !disposed) project.close(new Error(errorMessage.value || "无法打开场景编辑器"));
 });
 
+function notifyStagePresentation(open: boolean) {
+  if (window.parent === window) return;
+  const referrer = window.document.referrer;
+  if (!URL.canParse(referrer)) return;
+  const origin = new URL(referrer).origin;
+  if (["http://127.0.0.1:5178", "http://localhost:5178", "http://127.0.0.1:6178"].includes(origin)) {
+    window.parent.postMessage({ type: "lum:stagePresentation", open }, origin);
+  }
+}
+watch(stagePresented, notifyStagePresentation);
 watch(saving, value => { if (!value && saveAfterClose && !disposed) void saveScene(); });
 
 // 宿主保存画布、删除节点前都会等这里：把还在防抖里的场景写进文件，写失败就让宿主的保存也报错。
@@ -957,6 +968,7 @@ nodeEvent.on("input:in", (values: { dataType: string | string[]; value: unknown 
 });
 nodeEvent.on("delete", () => { if (saving.value || agentRunning || publicBusy) throw new Error("场景正在保存或执行Agent任务，请稍后删除节点"); });
 onBeforeUnmount(() => {
+  if (stagePresented.value) notifyStagePresentation(false);
   disposed = true;
   clearPublicDraft();
   controller.abort();

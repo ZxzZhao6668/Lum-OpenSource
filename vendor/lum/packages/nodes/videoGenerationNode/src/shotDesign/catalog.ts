@@ -22,37 +22,39 @@ export type PresetKind = "style" | "palette" | "composition" | "rhythm";
 
 export const styles: StylePreset[] = [
   { id: "guzhuangXianxia", label: "古装仙侠", scene: "peaks", colors: ["#cfe3e6", "#f3ead2", "#9fbcc0", "#6f9499", "#3f5a60", "#fff3c9"], treatment: "glow",
-    prompt: "古装仙侠影视质感：云雾缭绕的山门与殿宇，衣袂飘逸，丝绸与轻纱材质细腻，柔和逆光勾出发丝与衣缘，清透的青白与淡金色调，浅景深，画面干净空灵" },
+    prompt: "轻盈空灵的古装仙侠影像。柔和逆光勾勒轮廓，明处透亮、暗部干净，高光轻微扩散，空间层次由清晰前景过渡到柔和远景" },
   { id: "wuxiaJianghu", label: "武侠江湖", scene: "peaks", colors: ["#8fa3a6", "#c9c2ad", "#6d7f80", "#4b5a58", "#262e2c", "#e9e2c8"], treatment: "grain",
-    prompt: "写实武侠电影质感：苍茫山水与风沙客栈，粗布麻衣与斗笠，侧逆光与硬朗阴影，低饱和青灰与土褐色调，衣摆与尘土随动作扬起，带轻微胶片颗粒" },
+    prompt: "写实武侠电影质感。硬侧逆光勾出利落轮廓，明暗过渡清晰，面部暗侧仍可见细节，材质粗粝自然，颗粒细微，肤色与物体反光保持真实" },
+  { id: "shaoshiWuxia", label: "邵氏武侠", scene: "room", colors: ["#262932", "#677388", "#b08564", "#68251f", "#1b1a26", "#e9a848"], treatment: "grain",
+    prompt: "20 世纪 70 年代邵氏武侠片的真人棚拍质感。硬侧主光刻出面部明暗，暖色轮廓光分离人物，阴影深而有层次；实景布景材质清楚，边缘略柔，细密的模拟胶片颗粒和轻微高光晕染贯穿全镜。默认可用朱红与靛蓝做少量色块对比" },
   { id: "xinZhongshi", label: "新中式美学", scene: "sea", colors: ["#dfe7e2", "#f2efe6", "#9eb3ad", "#5e7d79", "#2f4644", "#c8553d"],
-    prompt: "新中式美学：对称与留白的构图，园林、屏风、漆器与瓷器等东方元素，低饱和黛青、月白并点缀朱红，柔和漫射光，质感克制雅致" },
+    prompt: "克制的新中式美学。宽而柔的漫射光，明暗层次清润，保留材质肌理和色彩留白，边缘线条干净，亮部细腻、暗部不发灰" },
   { id: "minguoDiezhan", label: "民国谍战", scene: "room", colors: ["#2b2620", "#3d342a", "#57493a", "#3a3128", "#1b1713", "#e0b46a"], treatment: "grain",
-    prompt: "民国谍战剧质感：洋楼、弄堂与旧式办公室，呢子大衣与礼帽，百叶窗切割出的硬光与浓重阴影，暗棕、墨绿与昏黄钨丝灯色调，烟雾弥漫，气氛紧张克制" },
+    prompt: "复古谍战电影质感。用有方向的硬光切分亮区与暗区，局部高光收紧，暗部深且保留轮廓，细颗粒与轻微高光晕染，氛围紧张克制" },
   { id: "gangfengFugu", label: "港风复古", scene: "city", colors: ["#2a1830", "#5a2238", "#3b2a4a", "#221a33", "#120d1c", "#ff6a5a"], treatment: "neon",
-    prompt: "港风复古电影质感：霓虹招牌与潮湿街巷，高对比的浓郁色彩，红绿撞色与暖黄灯光，轻微柔焦与光晕，胶片颗粒，带有旧港片的怀旧情绪" },
+    prompt: "复古港片质感。饱和色块之间有清晰分界，点状高光带轻微光晕，亮暗对比鲜明，边缘略柔，细颗粒均匀" },
   { id: "niandaiHuaijiu", label: "年代怀旧", scene: "room", colors: ["#cdb590", "#e6d3ad", "#b0946a", "#8a6f4b", "#4f3d28", "#fff0c2"],
-    prompt: "年代怀旧剧质感：旧院落、厂区与老家具，棉布服装，温暖泛黄的自然光，低对比、略微褪色的暖棕色调，生活气息浓厚" },
+    prompt: "褪色年代胶片质感。自然漫射光，低反差，黑位轻微抬起，颜色柔和褪饱和，亮部平缓收束，保留自然肤色和轻微颗粒" },
   { id: "dushiJingying", label: "都市精英", scene: "city", colors: ["#b9c7d3", "#e3e8ec", "#8c9cab", "#5d6c7b", "#2b343f", "#ffffff"],
-    prompt: "都市精英剧质感：玻璃幕墙写字楼与现代室内，剪裁利落的正装，冷静的中性灰蓝色调，干净的高调布光与柔和反射，画面锐利通透" },
+    prompt: "精致的现代商业电影质感。大面积柔光加窄轮廓光，反射干净、直线和边缘清楚，暗部通透，肤色自然，亮面有层次" },
   { id: "minsuGuaitan", label: "中式民俗怪谈", scene: "forest", colors: ["#0d1a17", "#16302a", "#1f4038", "#12261f", "#070f0c", "#d8362a"],
-    prompt: "中式民俗怪谈氛围：老宅、祠堂、纸扎与红灯笼，幽暗环境里以浓烈朱红和惨绿点缀，低照度，局部顶光或烛光，薄雾与缓慢推进的镜头，诡谲而克制" },
+    prompt: "压低曝光的中式民俗悬疑质感。局部定向亮区勾勒主体，大片暗部保留可辨轮廓，亮处微微泛光，阴影深且有层次，气氛静谧诡谲" },
   { id: "gaojiRenxiang", label: "高级质感人像", scene: "room", colors: ["#6b5a4a", "#a08a72", "#c9b79d", "#8b7560", "#3d3128", "#ffe9c4"], treatment: "glow",
-    prompt: "高级质感人像：棚拍级柔光与细腻肤质，窗边逆光勾边，奶油色与香槟金的低饱和暖调，浅景深与柔美的焦外光斑，优雅精致" },
+    prompt: "电影人像质感。柔和主光和微弱轮廓光塑出五官起伏，保留自然肤色与细微纹理，高光柔和过渡，暗部有细节" },
   { id: "moriFeitu", label: "末日废土", scene: "dunes", colors: ["#8d8a78", "#c7bf9f", "#8f8566", "#6a6149", "#35301f", "#f1e6b8"], treatment: "grain",
-    prompt: "末日废土电影质感：荒芜的沙尘与废墟，破损的装备与金属锈迹，灰黄色调与漂白效果，强风扬尘与体积光，手持跟拍的紧迫感" },
+    prompt: "干燥而粗粝的末世电影质感。压低饱和度，亮部略带漂白，硬光刻画表面磨损和纹理，暗部保留结构，远近层次有干燥的空气透视" },
   { id: "guomanSanwei", label: "3D 国漫", scene: "peaks", colors: ["#3b4f8a", "#a56fa8", "#5a6fb0", "#3c4a85", "#1e2550", "#ffd9a0"], treatment: "glow",
-    prompt: "3D 国漫动画风格：精致的三维角色与场景建模，东方幻想建筑，通透的体积光与粒子特效，色彩饱满，材质带有次表面散射与细腻高光" },
+    prompt: "精细的三维国漫渲染。角色轮廓稳定，表面材质区分清楚，体积光通透，边缘高光和柔和接触阴影交代体积，动作连续" },
   { id: "guofengErwei", label: "2D 国风动画", scene: "forest", colors: ["#0e1e3a", "#173a5c", "#1f4d6b", "#123148", "#08182a", "#ffe27a"], treatment: "cel",
-    prompt: "2D 国风动画风格：手绘质感的线条与平涂色块，水墨晕染的背景，以青绿与靛蓝为主的夜色，点缀暖色光点，画面富有诗意" },
+    prompt: "二维国风手绘动画。清晰而有笔触变化的轮廓线，平涂色块与少量层染，阴影边界明确，相邻帧的线条与配色一致" },
   { id: "saiboNihong", label: "赛博朋克", scene: "city", colors: ["#0c1030", "#2b1150", "#1a2a66", "#101a44", "#060918", "#ff3fa4"], treatment: "neon",
-    prompt: "赛博朋克风格：雨夜的高密度都市，全息广告与霓虹灯牌，青蓝与品红的强烈对比，潮湿路面反光，金属与玻璃质感，体积雾" },
+    prompt: "高反差的赛博朋克成像。饱和色光集中在亮边，高光略溢出，暗部深而有层次，反射带出清晰的亮色边界，空气光只在亮区可见" },
   { id: "rixiQingxin", label: "日系清新", scene: "sea", colors: ["#bfe0ee", "#f4f8f2", "#a8d2d8", "#7fb8b0", "#4d8a7e", "#ffffff"],
-    prompt: "日系清新影像：明亮通透的自然光，略微过曝的高调画面，低对比的浅蓝与嫩绿，干净的生活场景，轻微胶片感，安静温柔" },
+    prompt: "通透的日系影像。自然柔光，清亮的高调曝光，低反差、低饱和，肤色和白平衡自然，亮部轻微扩散，细颗粒均匀" },
   { id: "heiseDianying", label: "黑色电影", scene: "corridor", colors: ["#1a1a1a", "#3a3a3a", "#555555", "#2a2a2a", "#0a0a0a", "#f2f2f2"], treatment: "grain",
-    prompt: "黑色电影风格：高反差的黑白影像，硬侧光与百叶窗阴影，剪影与烟雾，湿漉的夜街，构图倾斜，氛围冷峻" },
+    prompt: "黑色电影质感，默认采用高反差单色。硬侧光切出明暗边界，大片深阴影保留主体轮廓，局部高光集中，层次紧张克制" },
   { id: "shuimoXieyi", label: "水墨写意", scene: "peaks", colors: ["#efece3", "#e2ded2", "#b9b8b0", "#7d7f7b", "#2c2e2d", "#c9553d"], treatment: "ink",
-    prompt: "水墨写意风格：宣纸质感与墨色浓淡晕染，大面积留白，山石与人物以简练笔触勾勒，以黑白灰为主，偶有淡赭与花青" },
+    prompt: "水墨写意成像。保留主体可辨的形态，用墨色浓淡、干湿笔触和纸张肌理塑造远近，边缘局部晕开，保留呼吸感与留白" },
 ];
 
 export const palettes: ScenePreset[] = [
@@ -222,7 +224,7 @@ export function cameraSummary(camera?: CameraDesign) {
   return cameraFields.flatMap(field => field.options.find(item => item.id === camera?.[field.key])?.label ?? []).join(" · ");
 }
 
-/** 生成时附加到提示词末尾的镜头设定；未选择任何一项时返回空字符串。 */
+/** 生成时附加的镜头设定；未选择任何一项时返回空字符串。 */
 export function shotDesignPrompt(design?: ShotDesign) {
   const lines = presetKinds.flatMap(({ kind, label }) => {
     const preset = findPreset(kind, design?.[kind]);
@@ -230,5 +232,11 @@ export function shotDesignPrompt(design?: ShotDesign) {
   });
   const camera = cameraFields.flatMap(field => field.options.find(item => item.id === design?.camera?.[field.key])?.prompt ?? []);
   if (camera.length) lines.push(`相机：${camera.join("；")}`);
+  if (findPreset("style", design?.style)) {
+    lines.push("风格只调整拍摄与呈现方式。保留分镜和参考素材中的人物、服装、道具与场景，按原定动作与运镜拍摄。");
+  }
+  if (findPreset("palette", design?.palette)) {
+    lines.push("全镜整体调色以本段选定配色优先。保留人物、服装和道具的识别色；已指定的场景灯光可作为局部色彩。");
+  }
   return lines.length ? `镜头设定（本次生效）：\n${lines.join("\n")}` : "";
 }

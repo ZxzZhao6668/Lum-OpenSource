@@ -61,7 +61,6 @@
         </details>
         <promptInput v-if="editor?.mode === 'inpaint'" v-model="data.inpaintPromptModel" v-model:text="data.inpaintPrompt" :references="referenceMentions" :materials="materialMentions" :selectMaterial="selectMaterialReference" :selectAsset="selectAssetReference" expandable />
         <promptInput v-else v-model="data.promptModel" v-model:text="data.prompt" :references="referenceMentions" :materials="materialMentions" :selectMaterial="selectMaterialReference" :selectAsset="selectAssetReference" expandable />
-        <mediaPromptEditor v-if="editor?.mode !== 'inpaint'" v-model="data.promptAnalysis" kind="image" :input="analysisContext.input" :error="analysisContext.error" :disabled="generating || deleting || uploading" @apply="applyAnalyzedPrompt" />
         <label class="defaultModelFollow"><input type="checkbox" :checked="data.followDefaultModel !== false" :disabled="generating || deleting" @change="data.followDefaultModel = ($event.target as HTMLInputElement).checked" />使用全局默认模型</label>
         <div class="promptFooter">
           <el-select
@@ -90,7 +89,7 @@
             </el-option-group>
           </el-select>
           <generationSettings
-            v-if="editor?.mode !== 'inpaint'"
+            v-if="editor?.mode !== 'inpaint' && (!selectedModel?.mcpImageInputs || selectedModel.mcpImageInputs.size || selectedModel.mcpImageInputs.aspectRatio)"
             v-model:size="data.size"
             v-model:ratio="data.ratio"
             v-model:other="data.other"
@@ -137,13 +136,11 @@ import { getMediaMimeType } from "@lum/node-shared/mediaTypes";
 import modelLabel from "@lum/node-shared/modelLabel";
 import { showNodeError } from "@lum/node-shared/showNodeError";
 import { useDefaultModel } from "@lum/node-shared/useDefaultModel";
-import mediaPromptEditor from "@lum/node-shared/mediaPromptEditor";
-import type {MediaPromptAnalysisState,MediaPromptContext} from "@lum/node-shared/mediaPromptEditing";
 import { canReadProjectSetup, previewProjectStyle, type NodeProjectAppearance } from "@lum/node-shared/projectSetupBridge";
 import { applyWritingSetupStyle, removeWritingSetupStyle, writingSetupStyle, type WritingSetupSnapshot } from "@lum/node-shared/writingSetup";
 import {getPromptText,referencePromptModel} from "@lum/node-shared/promptText";
 import {useVueFlow} from "@vue-flow/core";
-import { useNodeGeneration, type NodeGenerationTask } from "@lum/node-shared/useNodeGeneration";
+import { registerGenerationPreview, useNodeGeneration, type NodeGenerationTask } from "@lum/node-shared/useNodeGeneration";
 import { useNodePersistence } from "@lum/nodes-scaffold/nodeDocument";
 import { isNodeOutput } from "@lum/nodes-scaffold/values";
 import { useNodeReferences } from "@lum/node-shared/useNodeReferences";
@@ -174,7 +171,7 @@ const { id, node, nodeProps, nodeEvent, outputs, files, ai, updateNodeInternals 
   label: "图片生成",
 });
 type PromptModel = NonNullable<InstanceType<typeof promptInput>["$props"]["modelValue"]>;
-const data = computed(() => node.data as { shotBlocking?: { image?: unknown }; prompt: string; promptModel: PromptModel; promptAnalysis: MediaPromptAnalysisState; promptReferenceSelection?: boolean; inpaintPrompt: string; inpaintPromptModel: PromptModel; model: string; followDefaultModel?: boolean; size: string; ratio: string; other: Record<string, unknown>; inpaint?: ImageInpaint; writingProduction?: Partial<NodeProjectAppearance> & {setupSnapshots?: WritingSetupSnapshot[]; styleOverride?: string} });
+const data = computed(() => node.data as { shotBlocking?: { image?: unknown }; prompt: string; promptModel: PromptModel; promptReferenceSelection?: boolean; inpaintPrompt: string; inpaintPromptModel: PromptModel; model: string; followDefaultModel?: boolean; size: string; ratio: string; other: Record<string, unknown>; inpaint?: ImageInpaint; writingProduction?: Partial<NodeProjectAppearance> & {setupSnapshots?: WritingSetupSnapshot[]; styleOverride?: string} });
 const taskData = computed(() => node.data as {
   mediaTask?: NodeGenerationTask;
   imageWorkbenchAttempt?: { sourceNodeId: string; candidateId: string };
@@ -182,12 +179,11 @@ const taskData = computed(() => node.data as {
 });
 data.value.prompt ??= "";
 data.value.promptModel ??= [];
-data.value.promptAnalysis ??= {model:""};
 data.value.inpaintPrompt ??= "";
 data.value.inpaintPromptModel ??= [];
 data.value.model ??= "";
 data.value.size ??= "";
-data.value.ratio ??= "16:9";
+data.value.ratio ??= "";
 data.value.other ??= {};
 const { refList, referenceMentions, materialMentions, selectMaterialReference, selectAssetReference, setReferencePreview, removeReference } = useNodeReferences();
 const referenceFlow=useVueFlow();
@@ -216,13 +212,6 @@ async function adoptProjectStyle() {
   } catch(error) {showNodeError(error,'采用项目画风失败');} finally {choosingStyle.value=false;}
 }
 function readImagePrompt(){const prompt=data.value.promptModel.length?getPromptText(data.value.promptModel,id=>{const ref=referenceMentions.value.find(item=>item.id===id);if(!ref)throw Error("提示词引用已失效，请重新 @ 选择素材");return ref.value;}):data.value.prompt;return applyWritingSetupStyle(prompt,data.value.writingProduction);}
-const analysisContext=computed<{input?:MediaPromptContext;error:string}>(()=>{
-  try{return {error:"",input:{prompt:readImagePrompt(),storyboard:[],warnings:[],settings:{ratio:data.value.ratio,model:data.value.model},references:refList.value.map((input,index)=>{
-    const source=referenceFlow.findNode(input.source),text=input.dataType==="STRING"?String(input.value??""):String(source?.data.writingSource?.content??"");
-    return {id:referenceMentions.value[index]?.id??input.source,token:`{{ref ${index+1}}}`,name:String(source?.data.label??input.source),type:String(input.dataType),role:"候选参考",description:text||"未提供外观文字描述",available:input.value!==undefined};
-  })}};}catch(error){return {error:error instanceof Error?error.message:"图片提示词读取失败"};}
-});
-function applyAnalyzedPrompt(prompt:string){if(generating.value||deleting.value||uploading.value)return;data.value.promptModel=referencePromptModel(prompt,referenceMentions.value);data.value.prompt=prompt;data.value.promptReferenceSelection=true;}
 function selectedImageReferences(){
   if(!data.value.promptReferenceSelection||editor.value?.mode==="inpaint")return refList.value;
   const indexes=new Set([...readImagePrompt().matchAll(/\{\{ref\s+(\d+)\}\}/g)].map(match=>Number(match[1])-1));
@@ -282,12 +271,18 @@ let modelsRequest: Promise<void> | undefined;
 watch(generating, value => { if (!value && !disposed && !deleting.value && !models.value.length) void loadModels().catch(error => showNodeError(error, "模型读取失败")); });
 const selectedModel = computed(() => models.value.find((item) => JSON.stringify([item.providerId, item.modelId]) === data.value.model));
 useModelForm(data, selectedModel);
-const sizeOptions = computed(() => (selectedModel.value?.imageSizes?.length ? selectedModel.value.imageSizes : ["2K"]));
-const ratioOptions = computed(() => (selectedModel.value?.imageRatios?.length ? selectedModel.value.imageRatios : ["16:9"]));
+const sizeOptions = computed(() => selectedModel.value?.imageSizes?.length ? selectedModel.value.imageSizes : selectedModel.value?.mcpImageInputs ? [] : ["2K"]);
+const ratioOptions = computed(() => selectedModel.value?.imageRatios?.length ? selectedModel.value.imageRatios : selectedModel.value?.mcpImageInputs ? [] : ["16:9"]);
 watch(
   selectedModel,
-  (choice) => {
+  (choice, previous) => {
     if (!choice) return;
+    if (choice.mcpImageInputs) {
+      const switched = previous && (previous.providerId !== choice.providerId || previous.modelId !== choice.modelId);
+      if (switched || !choice.mcpImageInputs.size || sizeOptions.value.length && !sizeOptions.value.includes(data.value.size)) data.value.size = "";
+      if (switched || !choice.mcpImageInputs.aspectRatio || ratioOptions.value.length && !ratioOptions.value.includes(data.value.ratio)) data.value.ratio = "";
+      return;
+    }
     // ACT: 现有分辨率使用 K 单位；出现其他单位时再统一换算，未知名称排在数值选项之后。
     if (!sizeOptions.value.includes(data.value.size)) data.value.size = sizeOptions.value.toSorted((left, right) =>
       (Number.parseFloat(left) || Infinity) - (Number.parseFloat(right) || Infinity)
@@ -327,8 +322,8 @@ const generationInput = computed<Omit<NodeImageRequest, "directory"> | undefined
     providerId: choice.providerId,
     modelId: choice.modelId,
     prompt: data.value.promptReferenceSelection ? generationPrompt.value : styleReferencePrompt(applyWritingSetupStyle(generationPrompt.value,data.value.writingProduction),references.filter(item=>item.dataType==='IMAGE')),
-    size: data.value.size,
-    ratio: data.value.ratio,
+    size: data.value.size || undefined,
+    ratio: data.value.ratio || undefined,
     other: Object.keys(data.value.other).length ? { ...data.value.other } : undefined,
     outputDirectory: `assets/${id}`,
     images: [...references.flatMap(item => item.dataType === "IMAGE" && item.value ? [{ path: item.value.url, mimeType: item.value.mimeType }] : []), ...(!inpaint && projectAppearance()?.projectStyleImage ? [projectAppearance()!.projectStyleImage!] : [])],
@@ -628,6 +623,8 @@ function startEditor(mode: "inpaint" | "mark") {
   editor.value?.start(mode);
 }
 
+registerGenerationPreview(ai, () => priceInput.value && { ...priceInput.value, mediaType: "image" }, () => selectedModel.value?.supportsPrice === true);
+
 function getConfig() {
   return {
     config: {
@@ -643,7 +640,7 @@ function getConfig() {
 
 nodeTools.register({
   name: "getConfig",
-  description: "读取此图片生成节点的当前模型、分辨率、比例及可选图片模型能力，不含密钥；未声明分辨率或比例时分别使用 2K、16:9",
+  description: "读取图片生成节点的当前模型、分辨率、比例及可选模型能力。MCP 模型根据 mcpImageInputs 提供参数，留空时使用服务端默认设置。",
   parameters: z.strictObject({}),
   async execute(_args, { signal }) {
     signal?.throwIfAborted();
@@ -671,10 +668,11 @@ nodeTools.register({
     const choice = args.modelId === undefined ? selectedModel.value
       : models.value.find((item) => item.providerId === args.providerId && item.modelId === args.modelId);
     if (!choice) throw new Error("请选择 getConfig 返回的有效图片模型");
-    const sizes = choice.imageSizes?.length ? choice.imageSizes : ["2K"];
-    const ratios = choice.imageRatios?.length ? choice.imageRatios : ["16:9"];
-    if (args.size !== undefined && !sizes.includes(args.size)) throw new Error(`当前模型不支持分辨率 ${args.size}，可选：${sizes.join("、")}`);
-    if (args.ratio !== undefined && !ratios.includes(args.ratio)) throw new Error(`当前模型不支持比例 ${args.ratio}，可选：${ratios.join("、")}`);
+    const sizes = choice.imageSizes?.length ? choice.imageSizes : choice.mcpImageInputs ? [] : ["2K"];
+    const ratios = choice.imageRatios?.length ? choice.imageRatios : choice.mcpImageInputs ? [] : ["16:9"];
+    if (args.size !== undefined && (choice.mcpImageInputs?.size === false || sizes.length && !sizes.includes(args.size))) throw new Error(`当前模型不支持分辨率 ${args.size}`);
+    if (args.ratio !== undefined && (choice.mcpImageInputs?.aspectRatio === false || ratios.length && !ratios.includes(args.ratio))) throw new Error(`当前模型不支持比例 ${args.ratio}`);
+    if (args.modelId !== undefined) data.value.followDefaultModel = false;
     data.value.model = JSON.stringify([choice.providerId, choice.modelId]);
     if (args.size !== undefined) data.value.size = args.size;
     if (args.ratio !== undefined) data.value.ratio = args.ratio;
@@ -685,8 +683,9 @@ nodeTools.register({
 nodeTools.register({
   name: "setPrompt",
   description: "修改此节点的普通图片生成提示词，仅接收 prompt，支持 {{ref 1}} 等参考标记；分辨率 size、比例 ratio 等配置须先用 node:getConfig 查询能力，再单独调用 node:setConfig；不修改局部重绘提示词，不启动生成",
-  parameters: z.strictObject({ prompt: z.string() }),
-  execute({ prompt: value }) {
+  parameters: z.strictObject({ prompt: z.string(), expectedText: z.string().optional() }),
+  execute({ prompt: value, expectedText }) {
+    if (expectedText !== undefined && expectedText !== data.value.prompt) throw new Error("提示词已变化，请重新预览修改");
     if (deleting.value) throw new Error("节点正在删除，请稍后修改");
     data.value.prompt = value;
     data.value.promptModel = value.split("\n").map((text) => [{ type: "Write", text }]);

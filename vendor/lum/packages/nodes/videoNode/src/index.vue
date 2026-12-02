@@ -60,7 +60,8 @@
         @dblclick.stop
         @click.stop="fileInput?.click()">上传</el-button>
       <div v-if="enhancementAttempt" class="enhancementCard nodrag nopan" @pointerdown.stop @keydown.stop>
-        <p>{{ enhancementAttempt.modelLabel }} · {{ sizeKey(enhancementAttempt.request.enhancement.options) }}</p>
+        <p>{{ enhancementAttempt.modelLabel }} · {{ enhancementSize }}</p>
+        <p v-if="enhancementSnapshot?.externalTaskId">A7W 任务 ID {{ enhancementSnapshot.externalTaskId }}</p>
         <p role="status">{{ !enhancementOwned && !enhancementReady ? '此节点不拥有原超分任务' : enhancementStatus(node) }}</p>
         <p v-if="enhancementMessage" class="enhancementError" role="status">{{ enhancementMessage }}</p>
         <progress v-if="enhancementView.progress?.percent !== undefined && enhancementSnapshot?.state === 'running'" :value="enhancementView.progress.percent" max="100" aria-label="供应商超分进度" />
@@ -138,6 +139,14 @@ const videoWidth = ref(0);
 const outputFile = computed(() => outputs.value.video?.dataType === "VIDEO" ? outputs.value.video.value : undefined);
 const enhancementData = computed(() => node.data as VideoEnhancementData);
 const enhancementSnapshot = computed(() => enhancementData.value.videoEnhancementSnapshot);
+const enhancementSize = computed(() => {
+  const snapshot = enhancementSnapshot.value;
+  const result = snapshot?.state === "succeeded" ? snapshot.result?.data?.[0] : undefined;
+  if (result?.width && result.height) return sizeKey({ width: result.width, height: result.height });
+  if (snapshot?.preparation?.outputSize === "provider" || enhancementAttempt.value?.request.providerId === "a7w") return "平台决定尺寸";
+  const options = enhancementAttempt.value?.request.enhancement.options;
+  return options ? sizeKey(options) : "";
+});
 const { attempt: enhancementAttempt, ready: enhancementReady, owned: enhancementOwned, view: enhancementView, action: enhancementAction } = useVideoEnhancementChild(node, output => {
   outputs.value.video = output ? { dataType: "VIDEO", value: output } : undefined;
 });

@@ -15,6 +15,7 @@
       @command="handleCommand">
       <template #dropdown>
         <el-dropdown-menu>
+          <el-dropdown-item v-if="mentionNodeInAgent && !documentTarget" command="mentionInAgent" :icon="IconAt">@ 提及到 Agent</el-dropdown-item>
           <el-dropdown-item v-if="assetOutputs.length && saveNodeToAssets" command="saveAsset" :icon="IconFolderPlus">保存到素材库</el-dropdown-item>
           <el-dropdown-item :divided="!!(assetOutputs.length && saveNodeToAssets)" command="copy" :icon="IconCopy">复制节点</el-dropdown-item>
           <el-dropdown-item command="duplicate" :icon="IconCopyPlus">创建副本</el-dropdown-item>
@@ -179,6 +180,7 @@
 import { computed, inject, nextTick, onScopeDispose, ref, shallowRef, watch, watchEffect, type Component, type ShallowRef } from "vue";
 import { Handle, Position, getTransformForBounds, pointToRendererPoint, useNode, useVueFlow, wheelDelta } from "@vue-flow/core";
 import {
+  IconAt,
   IconRefresh,
   IconTrash,
   IconCopy,
@@ -503,6 +505,7 @@ async function deleteNode() {
 }
 
 const copyNodeToClipboard = inject<((node: { type?: string; data: NodeData }) => Promise<void>) | undefined>("copyNodeToClipboard", undefined);
+const mentionNodeInAgent = inject<((nodeId: string) => Promise<void>) | undefined>("mentionNodeInAgent", undefined);
 const copyingToClipboard = ref(false);
 const saveNodeToAssets = inject<((label: string, outputs: { label: string; output: NodeOutput }[]) => void) | undefined>(
   "saveNodeToAssets",
@@ -518,6 +521,14 @@ const assetOutputs = computed(() =>
 
 async function handleCommand(command: string) {
   if (props.readOnly) return;
+  if (command === "mentionInAgent") {
+    try {
+      await mentionNodeInAgent?.(nodeId);
+    } catch (error) {
+      ElMessage.error(error instanceof Error ? error.message : "添加节点提及失败");
+    }
+    return;
+  }
   if (command === "saveAsset") saveNodeToAssets?.(props.label, assetOutputs.value);
   if (command === "clipboard" && copyNodeToClipboard && !copyingToClipboard.value) {
     copyingToClipboard.value = true;
