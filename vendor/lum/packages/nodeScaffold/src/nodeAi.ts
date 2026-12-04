@@ -103,6 +103,7 @@ const mediaPriceCache = mediaPriceCacheHost[mediaPriceCacheKey] ??= (() => {
 })();
 
 export type NodeMediaResult = NodeImageResult | NodeVideoResult | NodeAudioResult;
+export type NodeGenerationProgress = { stage: "uploading" | "submitting" | "accepted"; externalTaskId?: string };
 type MediaTaskResult = { code: number; data: NodeMediaResult[] | null; message: string };
 export type NodeMediaTaskStatus = {
   taskId: string;
@@ -110,6 +111,7 @@ export type NodeMediaTaskStatus = {
   preparation?: import("@lum/tools-scaffold/runtime").EnhancementTaskSnapshot["preparation"];
   resumable?: boolean;
   providerData?: unknown;
+  generationProgress?: NodeGenerationProgress;
   nodeId?: string;
   canvasPath?: string;
   result?: MediaTaskResult;
@@ -118,6 +120,8 @@ export type NodeMediaTaskOptions = {
   taskId?: string;
   nodeId?: string;
   canvasPath?: string;
+  /** Lum 已确认本地任务号；上游接单信息另由 onStatus 提供。 */
+  onSubmitted?: () => void;
   onStatus?: (status: NodeMediaTaskStatus) => void | Promise<void>;
   isCancelled?: () => boolean;
 };
@@ -401,6 +405,8 @@ export function useNodeAi() {
       })]);
       waitingSignal.throwIfAborted();
       if (started.taskId !== taskId) throw new Error("生成任务响应无效，无法确认任务状态，请确认 Lum 服务端已更新后重试。");
+      try { options.onSubmitted?.(); }
+      catch { /* 提示渲染失败不改变后台生成任务。 */ }
     } catch (error) {
       if (!waitingSignal.aborted) explicitCancel();
       waitingSignal.removeEventListener("abort", explicitCancel);
@@ -447,6 +453,10 @@ export function useNodeAi() {
       method: "POST", headers: { "Content-Type": "application/json", "x-lum-workspace": "1" },
       body: JSON.stringify(body), signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     }).then(readResult<T>);
+  }
+  function startEnhancement(mediaType: "video", input: NodeUpscaleRequest, owner: EnhancementTaskOwner) {
+    const { directory, ...request } = input;
+    return enhancementRequest("submit", { directory, mediaType, request, ...owner });
   }
   function prepareEnhancement(mediaType: "video", input: NodeUpscaleRequest, owner: EnhancementTaskOwner) {
     const { directory, ...request } = input;
@@ -516,5 +526,5 @@ export function useNodeAi() {
     return { text, ...(reasoning ? { reasoning } : {}) };
   }
 
-  return { prepareEnhancement, submitEnhancement, readEnhancement, inspectEnhancement, abandonEnhancement, getModels, getMediaModels, getMediaPrice, generateImage, generateVideo, generateAudio, resumeMedia, cancelMedia, generate };
+  return { startEnhancement, prepareEnhancement, submitEnhancement, readEnhancement, inspectEnhancement, abandonEnhancement, getModels, getMediaModels, getMediaPrice, generateImage, generateVideo, generateAudio, resumeMedia, cancelMedia, generate };
 }

@@ -1,20 +1,19 @@
 <template>
-  <el-dialog :modelValue="true" title="视频超分" width="min(980px, calc(100vw - 24px))" top="min(5vh, 40px)"
-    appendToBody :closeOnClickModal="false" :beforeClose="close">
-    <div class="enhancementPanel" @pointerdown.stop @keydown.stop @keydown.esc="close">
-      <div class="panelHeader">
-        <p>保留原片，超分结果会保存为画布上的子节点。</p>
+  <component :is="inline ? 'div' : ElDialog" v-bind="inline ? {} : { modelValue: true, title: '视频超分', width: 'min(980px, calc(100vw - 24px))', top: 'min(5vh, 40px)', appendToBody: true, closeOnClickModal: false, beforeClose: close }">
+    <div class="enhancementPanel nodrag nopan nowheel" :class="{ inlineSetup: inline }" @pointerdown.stop @keydown.stop>
+      <div v-if="!inline" class="panelHeader">
+        <p>超分结果保存在独立节点，可继续连接其他视频操作。</p>
         <el-button text :disabled="loadingModels || editingLocked" @click="loadModels">刷新模型</el-button>
       </div>
       <p v-if="error" class="error" role="alert">{{ error }}</p>
       <p v-if="notice" class="quiet" role="status">{{ notice }}</p>
-      <div class="modeRow" role="group" aria-label="超分模式">
+      <div v-if="!inline || !batchId" class="modeRow" role="group" aria-label="超分模式">
         <el-button :type="mode === 'single' ? 'primary' : 'default'" :aria-pressed="mode === 'single'" :disabled="editingLocked" @click="changeMode('single')">当前视频</el-button>
         <el-button :type="mode === 'batch' ? 'primary' : 'default'" :aria-pressed="mode === 'batch'" :disabled="editingLocked" @click="changeMode('batch')">批量超分</el-button>
-        <label v-if="batches.length">
-          已保存的报价
+        <label v-if="!inline && batches.length">
+          已保存的任务
           <select v-model="batchId" :disabled="editingLocked" @change="restoreBatch">
-            <option value="">新建报价</option>
+            <option value="">新建超分任务</option>
             <option v-for="batch in batches" :key="batch.id" :value="batch.id">{{ batch.label }}</option>
           </select>
         </label>
@@ -25,12 +24,23 @@
         <p v-else-if="!models.length" class="quiet">没有可用的视频超分模型。请先在媒体模型设置中安装并配置视频超分供应商。</p>
         <fieldset v-else class="settings" :disabled="editingLocked">
           <legend>输出设置</legend>
-          <label>视频超分模型
-            <select v-model="selectedModel" @change="setModelOptions">
+          <label>超分模型
+            <select v-model="selectedModel" aria-label="超分模型" @change="setModelOptions()">
               <option v-for="item in models" :key="modelKey(item)" :value="modelKey(item)">
-                {{ item.providerLabel }} · {{ item.label }}{{ item.isDefault ? '（默认）' : '' }}{{ item.enhancementConfigured === false ? ' · 未配置 API Key' : '' }}
+                {{ item.providerLabel }} · {{ item.label }}{{ item.enhancementConfigured === false ? ' · 未配置 API Key' : '' }}
               </option>
             </select>
+          </label>
+          <label v-if="cap?.outputPresets?.length">超分分辨率
+            <select v-model="selectedPreset" aria-label="超分分辨率" @change="applyPreset">
+              <option v-for="preset in cap.outputPresets" :key="preset.id" :value="preset.id">{{ preset.label }}</option>
+            </select>
+          </label>
+          <label v-else-if="model?.enhancementCapabilities?.outputSize === 'provider'">超分分辨率
+            <select disabled aria-label="超分分辨率"><option>由供应商决定</option></select>
+          </label>
+          <label v-if="cap?.bitRateRange">输出码率
+            <input v-model.number="bitRate" aria-label="输出码率" type="number" step="1" :min="cap.bitRateRange.min" :max="cap.bitRateRange.max" @change="saveSettings" />
           </label>
           <label v-if="model?.enhancementCapabilities?.audio.includes('mute')">音轨
             <select v-model="audio">
@@ -57,17 +67,18 @@
           </label>
         </fieldset>
         <p v-if="model?.enhancementConfigured === false" class="error">此模型缺少 API Key，请在媒体模型设置中配置后刷新。</p>
-        <p v-else-if="model?.enhancementCapabilities?.outputSize === 'provider'" class="quiet">由平台决定输出尺寸，完成后显示实际宽高。确认提交后会将原视频上传到 A7W 临时文件服务。</p>
+        <p v-if="unitPricing" class="quiet">{{ activePreset?.pointsPerSecond ?? unitPricing.pointsPerSecond }} 点/秒 · 最低按 {{ unitPricing.minimumSeconds }} 秒计费 · 供应商查询 {{ unitPricing.pointsPerQuery }} 点/次</p>
+        <p v-else-if="model?.enhancementCapabilities?.outputSize === 'provider'" class="quiet">输出尺寸由平台决定，完成后显示实际宽高。</p>
         <p v-else-if="model" class="quiet">保留原始画面比例。供应商以所选实际宽 × 高处理视频。</p>
-        <div class="sampleRow">
+        <div v-if="!inline && !unitPricing" class="sampleRow">
           <el-button disabled>短样</el-button>
           <span class="quiet">当前视频超分接口不支持独立短样和报价，仅可准备所选完整视频。</span>
         </div>
         <div class="rowList">
           <article v-for="row in sourceRows" :key="row.node.id" class="taskRow">
-            <div class="rowHeading">
+            <div v-if="!inline || mode === 'batch'" class="rowHeading">
               <label v-if="mode === 'batch'" class="checkLine">
-                <input v-model="row.selected" type="checkbox" :disabled="editingLocked" @change="loadSources(false)" />
+                <input v-model="row.selected" type="checkbox" :disabled="editingLocked || !!target.data.videoEnhancementDraft && row.node === node" @change="loadSources(false)" />
                 <strong>{{ row.label }}</strong>
               </label>
               <strong v-else>{{ row.label }}</strong>
@@ -79,9 +90,9 @@
             </p>
             <p v-else-if="row.error" class="error">{{ row.error }}</p>
             <p v-else class="quiet" role="status">{{ row.selected ? '正在探测原始视频…' : '勾选后读取尺寸、帧率和时长。' }}</p>
-            <label v-if="rowSizes(row).length && model?.enhancementCapabilities?.outputSize !== 'provider'" class="dimensionControl">
-              实际输出尺寸
-              <select v-model="row.size" :disabled="editingLocked">
+            <label v-if="!cap?.outputPresets?.length && rowSizes(row).length && cap?.outputSize !== 'provider'" class="dimensionControl">
+              超分分辨率
+              <select v-model="row.size" aria-label="超分分辨率" :disabled="editingLocked">
                   <option v-for="size in row.choices" :key="sizeKey(size)" :value="sizeKey(size)">{{ sizeKey(size) }}</option>
               </select>
             </label>
@@ -90,11 +101,11 @@
         </div>
         <div class="buttonRow">
           <el-button text :disabled="probing || editingLocked" @click="loadSources(true)">重新读取源视频</el-button>
-          <el-button type="primary" :disabled="!canPrepare" :loading="preparing" @click="prepare">准备报价（免费）</el-button>
+          <el-button type="primary" :disabled="!canPrepare" :loading="preparing" @click="prepare">{{ unitPricing ? '开始超分' : '准备报价（免费）' }}</el-button>
         </div>
       </section>
 
-      <section v-else aria-label="已保存的超分报价">
+      <section v-else-if="!directBatch" aria-label="已保存的超分报价">
         <p class="quiet">
           仅确认后才提交所选完整视频，可能消耗供应商额度。关闭面板或停止派发会暂停待处理项，已提交任务仍在子节点继续。
         </p>
@@ -116,7 +127,7 @@
               {{ quoteText(job.snapshot.preparation) }}
               <span v-if="job.snapshot.preparation.validUntil"> · 提交期限 {{ new Date(job.snapshot.preparation.validUntil).toLocaleTimeString() }}</span>
             </p>
-            <p v-if="job.snapshot?.externalTaskId" class="quiet">A7W 任务 ID {{ job.snapshot.externalTaskId }}</p>
+            <p v-if="job.snapshot?.externalTaskId" class="quiet">供应商任务号 {{ job.snapshot.externalTaskId }}</p>
             <progress v-if="job.snapshot?.state === 'running' && job.view.progress?.percent !== undefined" :value="job.view.progress.percent" max="100" :aria-label="`${job.attempt.label} 供应商进度`" />
             <p v-if="jobIssue(job)" class="error" role="status">{{ jobIssue(job) }}</p>
             <div class="buttonRow">
@@ -154,7 +165,7 @@
         <video v-if="previewUrl" :key="previewUrl" :src="previewUrl" controls preload="metadata" playsinline :aria-label="previewLabel" @error="decodeError = '当前浏览器不能播放该视频，可在本地播放器查看。'" />
       </section>
     </div>
-  </el-dialog>
+  </component>
 </template>
 
 <script setup lang="ts">
@@ -164,12 +175,12 @@ import type { GraphNode } from "@vue-flow/core";
 import type { NodeMediaValue } from "@lum/nodes-scaffold/runtime";
 import type { EnhancementTaskSnapshot, EnhancementVideoSource, NodeMediaModel } from "@lum/nodes-scaffold/nodeAi";
 import { useNodeFiles } from "@lum/nodes-scaffold/workspaceFiles";
-import { enhancementError, enhancementOccupiesSlot, enhancementOptionsIssue, enhancementReady, enhancementSizes, enhancementStatus, enhancementView, fileSize, modelKey,
+import { enhancementBounds, enhancementError, enhancementOccupiesSlot, enhancementOptionsIssue, enhancementReady, enhancementSizes, enhancementStatus, enhancementView, fileSize, modelKey, nextEnhancementPosition,
   sameSource, sizeKey, videoEnhancementNodeType, videoSource, type VideoEnhancementAttempt, type VideoEnhancementData, type VideoEnhancementOptions } from "../videoEnhancement";
 import { useVideoEnhancement } from "../useVideoEnhancement";
 import { useEnhancementPreview, type EnhancementPreviewFile } from "../useEnhancementPreview";
 
-const props = defineProps<{ node: GraphNode; file: NodeMediaValue }>();
+const props = defineProps<{ node: GraphNode; file?: NodeMediaValue; target: GraphNode; inline?: boolean }>();
 const emit = defineEmits<{ close: [] }>();
 const tasks = useVideoEnhancement();
 const { ai, flow, getPersistence } = tasks;
@@ -186,7 +197,9 @@ let confirmationOpen = false;
 const sourceFile = props.file;
 const mode = ref<"single" | "batch">("single"), batchId = ref("");
 const error = ref(""), notice = ref("");
-const models = shallowRef<NodeMediaModel[]>([]), selectedModel = ref(""), loadingModels = ref(false);
+const initialSettings = (props.target.data as VideoEnhancementData).videoEnhancementSettings;
+const models = shallowRef<NodeMediaModel[]>([]), selectedModel = ref(initialSettings?.model ?? ""), loadingModels = ref(false);
+const selectedPreset = ref(initialSettings?.preset ?? ""), bitRate = ref<number | undefined>(initialSettings?.bitRate);
 const audio = ref<VideoEnhancementOptions["audio"]>("preserve"), interpolation = ref<VideoEnhancementOptions["interpolation"]>("none");
 const fps = ref<number>(), slowMotion = ref(1), concurrency = ref(4);
 const preparing = ref(false), runningQueue = ref(false), probing = ref(false), confirming = ref(false);
@@ -208,7 +221,7 @@ function checkPanel() {
   local.signal.throwIfAborted();
   const current = getPersistence?.();
   if (!opened || current?.directory !== opened.directory || current.canvasPath !== opened.canvasPath
-    || !getCanvasActive() || flow.findNode(props.node.id) !== props.node || props.file !== sourceFile) throw Error("原片、画布或工作区已切换");
+    || !getCanvasActive() || flow.findNode(props.node.id) !== props.node || flow.findNode(props.target.id) !== props.target || props.file !== sourceFile) throw Error("原片、画布或工作区已切换");
   return current;
 }
 
@@ -233,37 +246,56 @@ async function loadModels() {
     checkPanel();
     const catalog = await ai.getMediaModels(local.signal, "upscale");
     checkPanel();
-    models.value = catalog.filter(item => item.type === "video" && item.operation === "upscale" && item.supportsEnhancementPreparation && item.enhancementCapabilities);
+    models.value = catalog.filter(item => item.type === "video" && item.operation === "upscale" && (item.supportsEnhancementPreparation || item.enhancementCapabilities?.unitPricing) && item.enhancementCapabilities);
     if (!model.value) {
-      const picked = models.value.find(item => item.isDefault) ?? models.value.find(item => item.enhancementConfigured) ?? models.value[0];
+      const picked = models.value.find(item => item.isDefault) ?? models.value.find(item => item.enhancementConfigured && item.enhancementCapabilities?.outputPresets?.length) ?? models.value.find(item => item.enhancementConfigured) ?? models.value.find(item => item.enhancementCapabilities?.outputPresets?.length) ?? models.value[0];
       selectedModel.value = picked ? modelKey(picked) : "";
       setModelOptions();
-    } else for (const row of sourceRows.value) setSizes(row);
+    } else setModelOptions(true);
   } catch (cause) { if (!local.signal.aborted) error.value = enhancementError(cause); }
   finally { loadingModels.value = false; }
+}
+
+const cap = computed(() => model.value?.enhancementCapabilities);
+const unitPricing = computed(() => cap.value?.unitPricing);
+const activePreset = computed(() => cap.value?.outputPresets?.find(preset => preset.id === selectedPreset.value));
+const legacyFlash = computed(() => model.value?.providerId === "a7w" && model.value.modelId === "flashvsr");
+function saveSettings() {
+  if (props.target.data.videoEnhancementDraft) props.target.data.videoEnhancementSettings = { model: selectedModel.value, preset: selectedPreset.value, bitRate: bitRate.value };
+}
+function applyPreset() {
+  sourceRows.value.forEach(setSizes);
+  saveSettings();
 }
 
 function setSizes(row: SourceRow) {
   const cap = model.value?.enhancementCapabilities;
   const source = row.metadata?.metadata;
-  row.choices = !row.metadata || !cap ? [] : cap.outputSize === "provider" && source
-    ? [{ width: source.width, height: source.height }] : enhancementSizes(row.metadata, cap);
+  const scale = activePreset.value?.scale ?? (legacyFlash.value ? 2 : undefined);
+  row.choices = !row.metadata || !cap || !source ? [] : scale ? enhancementSizes(row.metadata, cap, scale)
+    : activePreset.value || cap.outputSize === "provider" ? [{ width: source.width, height: source.height }] : enhancementSizes(row.metadata, cap);
   if (!row.choices.some(size => sizeKey(size) === row.size)) row.size = row.choices[0] ? sizeKey(row.choices[0]) : "";
 }
-function setModelOptions() {
+function setModelOptions(restore = false) {
   audio.value = "preserve"; interpolation.value = "none"; slowMotion.value = 1; fps.value = undefined;
-  sourceRows.value.forEach(setSizes);
+  if (!restore || !activePreset.value) selectedPreset.value = cap.value?.outputPresets?.[0]?.id ?? "";
+  const range = cap.value?.bitRateRange;
+  if (!restore || !range || !Number.isInteger(bitRate.value) || bitRate.value! < range.min || bitRate.value! > range.max) bitRate.value = range?.default;
+  applyPreset();
 }
 function rowSizes(row: SourceRow) { return row.choices; }
 function optionsFor(row: SourceRow): VideoEnhancementOptions | undefined {
   const size = rowSizes(row).find(item => sizeKey(item) === row.size);
   if (!size) return;
-  return { ...size, ...(interpolation.value !== "none" && typeof fps.value === "number" ? { fps: fps.value } : {}),
+  return { ...size, ...(activePreset.value ? { outputPreset: activePreset.value.id } : {}), ...(cap.value?.bitRateRange ? { bitRate: bitRate.value } : {}),
+    ...(interpolation.value !== "none" && typeof fps.value === "number" ? { fps: fps.value } : {}),
     audio: audio.value, interpolation: interpolation.value, slowMotion: interpolation.value === "none" ? 1 : slowMotion.value };
 }
 function rowIssue(row: SourceRow) {
   const cap = model.value?.enhancementCapabilities;
   if (!row.metadata || !cap) return "";
+  if (cap.bitRateRange && (!Number.isInteger(bitRate.value) || bitRate.value! < cap.bitRateRange.min || bitRate.value! > cap.bitRateRange.max)) return `输出码率须为 ${cap.bitRateRange.min}–${cap.bitRateRange.max} 的整数`;
+  if ((legacyFlash.value || model.value?.modelId === "flashvsr") && row.metadata.metadata.mimeType !== "video/mp4") return "FlashVSR 需要 MP4 视频，请先转换格式。";
   const options = optionsFor(row);
   return options ? enhancementOptionsIssue(row.metadata, options, cap) : "没有符合模型限制和原始比例的放大尺寸";
 }
@@ -329,6 +361,7 @@ const batches = computed(() => {
 const batchNodes = computed(() => ownBatchNodes().filter(node => (node.data as VideoEnhancementData).videoEnhancementBatch?.id === batchId.value)
   .sort((a, b) => a.data.videoEnhancementBatch.order - b.data.videoEnhancementBatch.order));
 const anchor = computed(() => batchNodes.value.find(node => (node.data as VideoEnhancementData).videoEnhancementPlan));
+const directBatch = computed(() => batchNodes.value.some(node => node.data.videoEnhancementAttempt?.direct));
 const plan = computed(() => (anchor.value?.data as VideoEnhancementData | undefined)?.videoEnhancementPlan);
 const jobRows = computed(() => batchNodes.value.map(node => {
   const data: VideoEnhancementData = node.data, attempt = data.videoEnhancementAttempt!;
@@ -355,7 +388,7 @@ function restoreBatch() {
   selectedQuotes.value = plan.value?.selected ?? jobRows.value.filter(job => job.snapshot?.state === "prepared").map(job => job.id);
   if (!batchId.value) void loadSources();
 }
-function changeMode(value: typeof mode.value) { error.value = notice.value = ""; mode.value = value; batchId.value = ""; sourceRows.value = []; restoreBatch(); }
+function changeMode(value: typeof mode.value) { error.value = notice.value = ""; mode.value = value; batchId.value = ""; sourceRows.value = []; if (!models.value.length) void loadModels(); restoreBatch(); }
 
 async function prepare() {
   if (!canPrepare.value || !model.value) return;
@@ -365,9 +398,9 @@ async function prepare() {
     const context = checkPanel(), chosenModel = model.value, id = crypto.randomUUID();
     if (!flow.nodeTypes?.value?.[videoEnhancementNodeType]) throw Error("请先启用视频节点插件");
     const frozen = checkedSources.value.map((row, order) => {
-      const nodeId = crypto.randomUUID();
+      const nodeId = props.target.data.videoEnhancementDraft && !props.target.data.videoEnhancementAttempt && row.node === props.node ? props.target.id : crypto.randomUUID();
       const source = JSON.parse(JSON.stringify(row.metadata)) as EnhancementVideoSource;
-      const attempt: VideoEnhancementAttempt = { owner: { taskId: crypto.randomUUID(), nodeId, canvasPath: context.canvasPath }, source,
+      const attempt: VideoEnhancementAttempt = { owner: { taskId: crypto.randomUUID(), nodeId, canvasPath: context.canvasPath }, source, ...(unitPricing.value ? { direct: true, unitPricing: { ...unitPricing.value, pointsPerSecond: activePreset.value?.pointsPerSecond ?? unitPricing.value.pointsPerSecond } } : {}),
         label: row.label, modelLabel: `${chosenModel.providerLabel} · ${chosenModel.label}`, request: { directory: context.directory, outputDirectory: `assets/${nodeId}`,
           operation: "upscale", providerId: chosenModel.providerId, modelId: chosenModel.modelId, prompt: "视频超分",
           enhancement: { source: row.source, sourceNodeId: row.node.id, sourceHandleId: "video", sourceSha256: source.metadata.sha256, options: optionsFor(row)! } } };
@@ -377,17 +410,19 @@ async function prepare() {
     const batchPlan = { taskIds: frozen.map(item => item.attempt.owner.taskId), concurrency: mode.value === "single" ? 1 : concurrency.value };
     await batchHistory(async () => {
       checkPanel();
-      const positions = flow.getNodes.value.map(node => ({ x: node.computedPosition.x, y: node.computedPosition.y, width: node.dimensions.width || 320, height: node.dimensions.height || 280 }));
+      const positions = flow.getNodes.value.map(enhancementBounds);
       for (const { row, order, nodeId, attempt } of frozen) {
-        const x = row.node.computedPosition.x + (row.node.dimensions.width || 320) + 80;
-        let y = row.node.computedPosition.y;
-        for (const other of [...positions].sort((a, b) => a.y - b.y)) {
-          if (other.x < x + 340 && other.x + other.width > x && other.y < y + 300 && other.y + other.height > y) y = other.y + other.height + 40;
+        const data = { label: `${row.label} · 视频超分`, videoEnhancementAttempt: attempt,
+          videoEnhancementBatch: { id, parentId: props.node.id, order }, ...(order === 0 ? { videoEnhancementPlan: batchPlan } : {}) };
+        if (nodeId === props.target.id) {
+          if (!props.target.data.videoEnhancementDraft || props.target.data.videoEnhancementAttempt) throw Error("超分节点已关联其他任务");
+          Object.assign(props.target.data, data);
+          delete props.target.data.videoEnhancementDraft;
+          continue;
         }
-        positions.push({ x, y, width: 340, height: 300 });
-        flow.addNodes({ id: nodeId, type: videoEnhancementNodeType, position: { x, y },
-          data: { label: `${row.label} · 视频超分`, videoEnhancementAttempt: attempt,
-            videoEnhancementBatch: { id, parentId: props.node.id, order }, ...(order === 0 ? { videoEnhancementPlan: batchPlan } : {}) } });
+        const position = nextEnhancementPosition(row.node, positions);
+        positions.push({ ...position, width: 340, height: 300 });
+        flow.addNodes({ id: nodeId, type: videoEnhancementNodeType, position, data });
         flow.addEdges({ id: crypto.randomUUID(), source: row.node.id, sourceHandle: "video", target: nodeId, targetHandle: "derivedFrom" });
       }
     });
@@ -403,8 +438,10 @@ async function prepare() {
         const node = flow.findNode(nodeId);
         if (!node) continue;
         try {
-          while (enhancementView(node).busy && !local.signal.aborted) await new Promise<void>(resolve => setTimeout(resolve, 100));
-          await tasks.act(node, "prepare", local.signal, () => { checkPanel(); assertSource(attempt, row.node); });
+          while (!local.signal.aborted && (enhancementView(node).busy || attempt.direct && frozen.length > 1 && usedSlots.value >= batchPlan.concurrency)) {
+            await new Promise<void>(resolve => setTimeout(resolve, 250));
+          }
+          await tasks.act(node, attempt.direct ? "start" : "prepare", local.signal, () => { checkPanel(); assertSource(attempt, row.node); });
         }
         catch (cause) { if (!local.signal.aborted) error.value = enhancementError(cause); }
       }
@@ -595,14 +632,16 @@ function selectResult(job: Job) {
   close();
 }
 
-if (batches.value.length) { batchId.value = batches.value[0]!.id; restoreBatch(); }
-else void loadSources();
-void loadModels();
+if (props.target.data.videoEnhancementBatch) { batchId.value = props.target.data.videoEnhancementBatch.id; restoreBatch(); }
+else { void loadSources(); void loadModels(); }
 </script>
 
 <style scoped lang="scss">
 .enhancementPanel { display: grid; gap: 14px; max-height: 72vh; overflow: auto; padding: 2px; color: var(--el-text-color-primary); }
 .enhancementPanel p { margin: 0; line-height: 1.5; overflow-wrap: anywhere; }
+.enhancementPanel.inlineSetup { max-height: none; overflow: visible; gap: 6px; }
+.inlineSetup .settings { grid-template-columns: 1fr; }
+.inlineSetup .taskRow { border: 0; padding: 0; }
 .panelHeader, .modeRow, .buttonRow, .rowHeading, .sampleRow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .panelHeader, .rowHeading { justify-content: space-between; }
 .modeRow .el-button, .buttonRow .el-button, .rowHeading .el-button { margin-left: 0; }

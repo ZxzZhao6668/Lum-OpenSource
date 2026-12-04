@@ -6,6 +6,8 @@ import type { EnhancementCapabilities, EnhancementMetadata, EnhancementOptions, 
 import { getStatus } from "@/utils/ffmpeg";
 import { lockWorkspaceFiles, resolveWorkspacePath } from "@/utils/workspace/files";
 import { detectMimeType } from "./priceReference";
+import { readBounded } from "@/lib/readBounded";
+import { openPublicFile, remoteAddress } from "@/utils/workspace/download";
 import { enhancementCapabilitiesSchema, enhancementOptionsSchema, enhancementMetadataSchema } from "./enhancementSchemas";
 
 export const enhancementLimits = Object.freeze({ inputBytes: 500000000, outputBytes: 2000000000 });
@@ -91,12 +93,13 @@ export function validateEnhancementOptions(metadata: EnhancementMetadata, option
   metadata = enhancementMetadataSchema.parse(metadata);
   const value = enhancementOptionsSchema.parse(options);
   const bounds = enhancementCapabilitiesSchema.parse(capabilities);
-  if (metadata.size > bounds.maxInputBytes || value.width > bounds.maxWidth || value.height > bounds.maxHeight || value.width * value.height > bounds.maxPixels
-    || value.width < metadata.width || value.height < metadata.height || value.width / metadata.width > bounds.maxScale || value.height / metadata.height > bounds.maxScale
-    || Math.abs(value.width * metadata.height - value.height * metadata.width) > Math.max(metadata.width, metadata.height)
-    || !bounds.interpolation.includes(value.interpolation) || !bounds.slowMotion.includes(value.slowMotion) || !bounds.audio.includes(value.audio)) invalid("增强参数不符合模型实际能力或原始宽高比");
-  const dimensionMultiple = bounds.dimensionMultiple ?? 1;
-  if (value.width % dimensionMultiple || value.height % dimensionMultiple) invalid(`输出宽和高都必须是 ${dimensionMultiple} 的倍数`);
+  if (metadata.size > bounds.maxInputBytes || !bounds.interpolation.includes(value.interpolation)
+    || !bounds.slowMotion.includes(value.slowMotion) || !bounds.audio.includes(value.audio)) invalid("增强参数不符合模型实际能力");
+  const preset = outputPreset(bounds, value);
+  if (value.bitRate !== undefined && (!bounds.bitRateRange || value.bitRate < bounds.bitRateRange.min || value.bitRate > bounds.bitRateRange.max)) invalid("输出码率超出模型范围");
+  if (preset?.scale && (value.width !== metadata.width * preset.scale || value.height !== metadata.height * preset.scale)) invalid("目标尺寸与所选放大档位不一致");
+  if ((preset ? !preset.scale : bounds.outputSize === "provider") && (value.width !== metadata.width || value.height !== metadata.height)) invalid("此模型由平台决定输出尺寸，请按原视频准备");
+  validateEnhancementSize(value, metadata, bounds);
   if (mediaType !== "video") invalid("当前仅支持视频超分");
   const fps = value.fps ?? metadata.fps;
   if (!metadata.duration || !metadata.fps || !metadata.frameCount || !fps || fps < bounds.minFps || fps > bounds.maxFps || metadata.duration > bounds.maxDuration
@@ -106,15 +109,29 @@ export function validateEnhancementOptions(metadata: EnhancementMetadata, option
   return value;
 }
 
-/** 每次 PUT 前后重验整个源，区间结束不含 end；上传成功响应只在完整发送及源未变时返回。 */
-export async function createEnhancementSource(cwd: string, frozen: EnhancementFile, signal?: AbortSignal, fetcher: typeof fetch = fetch): Promise<EnhancementSource> {
+function outputPreset(capabilities: EnhancementCapabilities, options: EnhancementOptions) {
+  if (options.outputPreset === undefined) return capabilities.outputPresets?.[0];
+  const preset = capabilities.outputPresets?.find(item => item.id === options.outputPreset);
+  if (!preset) invalid("所选分辨率档位不属于此模型");
+  return preset;
+}
+
+function validateEnhancementSize(size: { width: number; height: number }, source: EnhancementMetadata, bounds: EnhancementCapabilities) {
+  const { width, height } = size;
+  if (width > bounds.maxWidth || height > bounds.maxHeight || width * height > bounds.maxPixels
+    || width < source.width || height < source.height || width / source.width > bounds.maxScale || height / source.height > bounds.maxScale
+    || Math.abs(width * source.height - height * source.width) > Math.max(source.width, source.height)) invalid("增强尺寸不符合模型实际能力或原始宽高比");
+  const multiple = bounds.dimensionMultiple ?? 1;
+  if (width % multiple || height % multiple) invalid(`输出宽和高都必须是 ${multiple} 的倍数`);
+}
+
+/** 每次上传前后重验整个源，区间结束不含 end。 */
+export async function createEnhancementSource(cwd: string, frozen: EnhancementFile, signal?: AbortSignal, fetcher: typeof fetch = fetch, temporaryUploadKey?: string): Promise<EnhancementSource> {
   const directory = await realpath(cwd);
   const metadata = Object.freeze(enhancementMetadataSchema.parse(frozen.metadata));
   const sourcePath = frozen.path;
   if (metadata.size > enhancementLimits.inputBytes) invalid("增强输入超过 500 MB");
-  return Object.freeze({ metadata, async upload(url: string, range = { start: 0, end: metadata.size }) {
-    const target = new URL(url);
-    if (target.protocol !== "https:" || target.username || target.password) invalid("增强上传须使用 HTTPS 地址");
+  async function transfer<T>(range: { start: number; end: number }, send: (stream: ReadableStream<Uint8Array>) => Promise<T>, multipart?: { prefix: Buffer; suffix: Buffer }) {
     if (!Number.isSafeInteger(range.start) || !Number.isSafeInteger(range.end) || range.start < 0 || range.end <= range.start || range.end > metadata.size) invalid("增强上传范围越界");
     const start = range.start, end = range.end;
     const { path } = await resolveWorkspacePath(directory, sourcePath);
@@ -124,10 +141,11 @@ export async function createEnhancementSource(cwd: string, frozen: EnhancementFi
       handle = await open(path, "r");
       const before = await handle.stat();
       const digest = await hashFile(handle, enhancementLimits.inputBytes, signal);
-      if (digest.sha256 !== metadata.sha256 || digest.size !== metadata.size) invalid("增强源已变化，请重新准备报价");
+      if (digest.sha256 !== metadata.sha256 || digest.size !== metadata.size) invalid("原视频已变化，请重新选择源视频");
       const input = handle;
       let sent = 0;
       const stream = Readable.from((async function* () {
+        if (multipart) yield multipart.prefix;
         while (start + sent < end) {
           signal?.throwIfAborted();
           const chunk = Buffer.alloc(Math.min(256 * 1024, end - start - sent));
@@ -136,20 +154,56 @@ export async function createEnhancementSource(cwd: string, frozen: EnhancementFi
           sent += bytesRead;
           yield chunk.subarray(0, bytesRead);
         }
+        if (multipart) yield multipart.suffix;
       })());
-      const body = Readable.toWeb(stream);
-      let response: Response;
-      try { response = await fetcher(url, { method: "PUT", headers: { "content-length": String(end - start), "content-type": metadata.mimeType }, body: body as ReadableStream<Uint8Array>, duplex: "half", redirect: "error", signal }); }
+      let result: T;
+      try { result = await send(Readable.toWeb(stream) as ReadableStream<Uint8Array>); }
       finally { stream.destroy(); }
-      const eTag = response.headers.get("etag");
-      await response.body?.cancel();
-      if (!response.ok || sent !== end - start) invalid(`增强上传未完成（HTTP ${response.status}）`);
+      if (sent !== end - start) invalid("增强上传未完整发送原视频");
       const latest = await hashFile(handle, enhancementLimits.inputBytes, signal);
       const resolved = await resolveWorkspacePath(directory, sourcePath);
       if (resolved.path !== path || latest.sha256 !== metadata.sha256 || latest.size !== metadata.size || revision(before) !== revision(await stat(path)) || revision(before) !== revision(await handle.stat())) invalid("增强源在上传期间变化，禁止确认上传完成");
-      return { eTag };
+      return result;
     } finally { await handle?.close(); release(); }
-  } });
+  }
+  return Object.freeze({
+    metadata,
+    async upload(url: string, range = { start: 0, end: metadata.size }) {
+      const target = new URL(url);
+      if (target.protocol !== "https:" || target.username || target.password) invalid("增强上传须使用 HTTPS 地址");
+      return transfer(range, async body => {
+        const response = await fetcher(url, { method: "PUT", headers: { "content-length": String(range.end - range.start), "content-type": metadata.mimeType }, body, duplex: "half", redirect: "error", signal });
+        const eTag = response.headers.get("etag");
+        await response.body?.cancel();
+        if (!response.ok) invalid(`增强上传未完成（HTTP ${response.status}）`);
+        return { eTag };
+      });
+    },
+    ...(temporaryUploadKey ? { async uploadTemporary() {
+      if (metadata.mimeType !== "video/mp4") invalid("A7W 超分当前请使用 MP4 视频");
+      const boundary = `lumA7w${randomUUID()}`;
+      const prefix = Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="source.mp4"\r\nContent-Type: video/mp4\r\n\r\n`);
+      const suffix = Buffer.from(`\r\n--${boundary}--\r\n`);
+      return transfer({ start: 0, end: metadata.size }, async body => {
+        const uploadTimeout = AbortSignal.timeout(300000);
+        const response = await fetcher("https://api.a7w.cn/api/v1/upload", {
+          method: "POST", redirect: "error", body, duplex: "half",
+          signal: signal ? AbortSignal.any([signal, uploadTimeout]) : uploadTimeout,
+          headers: { Authorization: `Bearer ${temporaryUploadKey}`, Accept: "application/json",
+            "content-type": `multipart/form-data; boundary=${boundary}`, "content-length": String(prefix.length + metadata.size + suffix.length) },
+        });
+        if (!response.ok || !response.body) {
+          await response.body?.cancel();
+          invalid(`A7W 视频上传失败（HTTP ${response.status}）`);
+        }
+        const data = JSON.parse((await readBounded(response.body, 128 * 1024, "A7W 上传响应过大")).toString("utf8"));
+        const value = data?.data;
+        if (data?.code !== 1 || typeof value?.url !== "string" || value.url.length > 16384 || value.size !== metadata.size || value.type !== "video") invalid("A7W 未确认完整的临时视频上传");
+        remoteAddress(value.url, true);
+        return value.url;
+      }, { prefix, suffix });
+    } } : {}),
+  });
 }
 
 /** 唯一新文件；任何失败均保留部分文件。onCreated 应先持久保存路径，便于任务恢复/人工检查。 */
@@ -161,15 +215,21 @@ export async function downloadEnhancementOutput(cwd: string, outputDirectory: st
   if (target.protocol !== "https:" || target.username || target.password) invalid("增强结果须使用 HTTPS 地址");
   const directory = await realpath(cwd);
   const output = await resolveWorkspacePath(directory, outputDirectory, true);
-  const release = lockWorkspaceFiles([output.path]);
+  const preset = outputPreset(capabilities, options);
+  const automatic = preset ? !preset.scale : capabilities.outputSize === "provider";
+  const dimensions = automatic ? "" : `${options.width}x${options.height}`;
+  const { path } = await resolveWorkspacePath(directory, join(outputDirectory, `enhanced${dimensions}${randomUUID()}.mp4`), true);
+  const release = lockWorkspaceFiles([path]);
   try {
     await mkdir(output.path, { recursive: true });
-    const { path } = await resolveWorkspacePath(directory, join(outputDirectory, `enhanced${options.width}x${options.height}${randomUUID()}.mp4`));
     const relativePath = relative(directory, path).replace(/\\/g, "/");
     await onCreated(relativePath);
-    const response = await fetch(url, { signal, redirect: "error" });
+    const response = automatic
+      ? await openPublicFile(url, { signal: signal ?? AbortSignal.timeout(20 * 60 * 1000), label: "增强视频", httpsOnly: true, accept: "video/*, application/octet-stream" }).then(stream =>
+        new Response(Readable.toWeb(stream) as ReadableStream<Uint8Array>, { headers: { "content-length": stream.headers["content-length"] ?? "" } }))
+      : await fetch(url, { signal, redirect: "error" });
     const cap = Math.min(capabilities.maxOutputBytes, enhancementLimits.outputBytes);
-    if (!response.ok || Number(response.headers.get("content-length")) > cap || !response.body) { await response.body?.cancel(); invalid("增强结果下载失败或超过大小限制"); }
+    if (!response.ok || Number(response.headers.get("content-length")) > cap || !response.body) { await response.body?.cancel().catch(() => {}); invalid("增强结果下载失败或超过大小限制"); }
     const reader = response.body.getReader();
     let handle: FileHandle | undefined;
     const hash = createHash("sha256");
@@ -195,7 +255,9 @@ export async function downloadEnhancementOutput(cwd: string, outputDirectory: st
     await onValidating?.();
     const result = await inspectUnlocked(directory, path, mediaType, cap, signal);
     const actual = result.metadata;
-    if (actual.sha256 !== hash.digest("hex") || actual.size !== size || actual.mimeType !== "video/mp4" || actual.width !== options.width || actual.height !== options.height) invalid("增强结果的内容、格式或尺寸校验失败，已保留文件");
+    if (actual.sha256 !== hash.digest("hex") || actual.size !== size || actual.mimeType !== "video/mp4"
+      || !automatic && (actual.width !== options.width || actual.height !== options.height)) invalid("增强结果的内容、格式或尺寸校验失败，已保留文件");
+    if (automatic) validateEnhancementSize(actual, source, capabilities);
     {
       const fps = options.fps ?? source.fps!;
       const duration = source.duration! * options.slowMotion;

@@ -6,9 +6,11 @@ Lum 把剧本写作、分镜和三维白模预演放在同一套创作工具中�
 
 ## Windows 安装包
 
-Lum 1.0.13 · Windows x64。可在画布左上角切换项目，也可在「设置 → 关于」检查更新、下载安装包并重启安装。
+Lum 1.0.27 · Windows x64。可在画布左上角切换项目，也可在「设置 → 关于」检查更新、下载安装包并重启安装。
 
-- [下载 1.0.13 安装包（GitHub）](https://github.com/ZxzZhao6668/Lum-OpenSource/releases/download/v1.0.13/Lum-Setup-1.0.13-x64.exe) · [查看版本说明](https://github.com/ZxzZhao6668/Lum-OpenSource/releases/tag/v1.0.13)
+- [下载 1.0.27 安装包（GitHub）](https://github.com/ZxzZhao6668/Lum-OpenSource/releases/download/v1.0.27/Lum-Setup-1.0.27-x64.exe) · [查看版本说明](https://github.com/ZxzZhao6668/Lum-OpenSource/releases/tag/v1.0.27)
+
+视频节点支持直接使用 A7W FlashVSR 超分。选中已有视频后即可选择分辨率档位、码率，并查看该档单价。[超分配置与操作说明](docs/flashvsr.md)
 
 ## 从源码运行
 

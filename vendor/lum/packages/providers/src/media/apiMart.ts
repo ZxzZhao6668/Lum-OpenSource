@@ -15,7 +15,7 @@ const rules = [
   },
 ] as const;
 
-const version = "2.0.2";
+const version = "2.0.3";
 
 type MediaTaskData = {
   kind: "media";
@@ -114,6 +114,7 @@ async function uploadImage(context: ProviderContext, apiKey: string, baseUrl: st
     new Uint8Array(bytes),
     `\r\n--${boundary}--\r\n`,
   ]);
+  await context.reportProgress?.({ stage: "uploading" });
   const response = await context.tool.fetch(`${baseUrl}/uploads/images`, {
     method: "POST",
     headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": `multipart/form-data; boundary=${boundary}` },
@@ -204,9 +205,20 @@ async function waitForMedia(context: ProviderContext, apiKey: string, data: Medi
   return [{ mediaType: data.mediaType, type: "url", url }];
 }
 
+function mediaReceipt(context: ProviderContext, result: Record<string, unknown>): string {
+  const item = Array.isArray(result.data) ? object(result.data[0]) : {};
+  const rejected = [result, item].some(value => value.success === false || ["failed", "failure", "rejected", "cancelled", "canceled"].includes(String(value.status ?? "").toLowerCase()));
+  if (rejected) throw Object.assign(new Error(context.tool.errorMessage(result) || "生成任务提交失败"), { code: "MEDIA_TASK_FAILED" });
+  const id = item.task_id;
+  if (typeof id === "string" && id.trim()) return id.trim();
+  if (typeof id === "number" && Number.isSafeInteger(id) && id > 0) return String(id);
+  throw new Error("未返回任务ID");
+}
+
 async function submitVideo(context: ProviderContext, apiKey: string, body: ProviderTaskData, data: Omit<MediaTaskData, "taskId">, signal: AbortSignal): Promise<MediaAsset[]> {
   // ACT: 后续阶段提交前记录不确定状态；响应丢失时不能重新提交收费任务。
   await context.saveTaskData?.({ ...data, kind: "submitting" });
+  await context.reportProgress?.({ stage: "submitting" });
   const response = await context.tool.fetch(`${getBaseUrl(data.region)}/videos/generations`, {
     method: "POST",
     headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
@@ -215,10 +227,9 @@ async function submitVideo(context: ProviderContext, apiKey: string, body: Provi
   });
   if (!response.ok) throw new Error(`请求失败：HTTP ${response.status}`);
   const result = object(await response.json());
-  const taskId = Array.isArray(result.data) ? object(result.data[0]).task_id : undefined;
-  if (!taskId) throw new Error("未返回任务ID");
-  const task = { ...data, taskId: String(taskId) };
+  const task = { ...data, taskId: mediaReceipt(context, result) };
   await context.saveTaskData?.(task);
+  await context.reportProgress?.({ stage: "accepted", externalTaskId: task.taskId });
   return waitForMedia(context, apiKey, task, signal);
 }
 
@@ -344,6 +355,7 @@ export default {
       else if (size === "2K") size = "1.5K";
     }
 
+    await this.reportProgress?.({ stage: "submitting" });
     const response = await this.tool.fetch(`${baseUrl}/images/generations`, {
       method: "POST",
       headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
@@ -359,10 +371,9 @@ export default {
     });
     if (!response.ok) throw new Error(`请求失败：HTTP ${response.status}`);
     const data = object(await response.json());
-    const taskId = Array.isArray(data.data) ? object(data.data[0]).task_id : undefined;
-    if (!taskId) throw new Error("未返回任务ID");
-    const task: MediaTaskData = { kind: "media", mediaType: "image", taskId: String(taskId), model: request.model, region: String(this.config.isOverseas) === "2" ? "2" : "1", deadline };
+    const task: MediaTaskData = { kind: "media", mediaType: "image", taskId: mediaReceipt(this, data), model: request.model, region: String(this.config.isOverseas) === "2" ? "2" : "1", deadline };
     await this.saveTaskData?.(task);
+    await this.reportProgress?.({ stage: "accepted", externalTaskId: task.taskId });
     return waitForMedia(this, apiKey, task, signal);
   },
   async generateVideo(request: ReferencedVideoRequest): Promise<MediaAsset[]> {

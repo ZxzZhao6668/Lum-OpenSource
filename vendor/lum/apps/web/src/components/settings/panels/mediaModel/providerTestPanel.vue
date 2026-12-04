@@ -10,6 +10,8 @@
               <el-option v-for="model in mediaModels" :key="model.id" :label="model.label" :value="model.id" />
             </el-select>
           </el-form-item>
+          <el-alert v-if="canvasTestHint" :title="canvasTestHint" type="info" :closable="false" showIcon />
+          <template v-else>
           <el-form-item label="提示词">
             <el-input v-model="prompt" type="textarea" :rows="4" resize="vertical" aria-label="测试提示词" />
           </el-form-item>
@@ -25,7 +27,7 @@
                 </el-select>
               </div>
               <el-button class="addReference" :icon="IconPlus" :disabled="busy || disabled" aria-label="添加参考素材" @click="referenceInput?.click()" />
-              <input ref="referenceInput" type="file" multiple :accept="activeModel?.type === 'image' ? 'image/*' : activeModel?.type === 'audio' ? 'audio/*' : 'image/*,video/*,audio/*'" hidden @change="addReferences" />
+              <input ref="referenceInput" type="file" multiple :accept="activeModel?.type === 'image' ? 'image/*' : activeModel?.type === 'audio' ? 'audio/*,image/*' : 'image/*,video/*,audio/*'" hidden @change="addReferences" />
             </div>
           </el-form-item>
           <div class="parameterGrid">
@@ -59,6 +61,7 @@
               <el-input v-model="extraParameters" type="textarea" dir="ltr" :rows="4" aria-label="更多请求参数 JSON" placeholder="JSON 对象，可填写 mode、quality、other 等字段" />
             </el-collapse-item>
           </el-collapse>
+          </template>
         </el-form>
       </section>
       <section class="output" aria-label="测试结果">
@@ -97,7 +100,7 @@
       <div class="testActions">
         <slot name="actions" :busy="busy" />
         <el-button v-if="busy" type="danger" :icon="IconPlayerStop" @click="stop">停止</el-button>
-        <el-button v-else type="primary" :icon="IconPlayerPlay" :disabled="disabled || !source || !activeModel" @click="run">开始测试</el-button>
+        <el-button v-else type="primary" :icon="IconPlayerPlay" :disabled="disabled || !source || !activeModel || !!canvasTestHint" @click="run">开始测试</el-button>
       </div>
     </div>
   </div>
@@ -135,6 +138,11 @@ const formOptions = computed<Options>(() => ({ form: { labelPosition: "top", dis
 const mediaModels = computed(() => (props.models ?? props.provider.models).filter(model => model.type !== "text") as Provider["models"]);
 const selectedModelId = ref("");
 const activeModel = computed(() => mediaModels.value.find(model => model.id === selectedModelId.value));
+const canvasTestHint = computed(() => {
+  if (activeModel.value?.operation === "upscale") return translate("请先应用供应商文件，在已有视频的画布节点打开「视频超分」，选择这个模型、输出档位和码率后运行。");
+  if (activeModel.value?.operation === "edit") return translate("请先应用供应商文件，在画布的视频编辑入口选择原片和这个模型进行验证。");
+  return "";
+});
 const resolutions = computed(() => [...new Set(activeModel.value?.durationResolutionMap?.flatMap(item => item.resolution) ?? ["720p", "1080p"])]);
 const prompt = ref("");
 const ratio = ref("");
@@ -200,7 +208,7 @@ async function buildRequest(signal: AbortSignal) {
   const selectedReferences = references.value.map(({ file, role }) => ({ file, role }));
   for (const item of selectedReferences) {
     signal.throwIfAborted();
-    if (type !== "video" && !item.file.type.startsWith(`${type}/`)) throw new Error("参考素材类型与当前模型不匹配，请移除后重试");
+    if ((type === "image" && !item.file.type.startsWith("image/")) || (type === "audio" && !/^(audio|image)\//.test(item.file.type))) throw new Error("参考素材类型与当前模型不匹配，请移除后重试");
     const data = await new Promise<string>((resolve, reject) => {
       const reader = new FileReader();
       const abort = () => reader.abort();
@@ -269,7 +277,7 @@ function receive(event: Record<string, any>) {
 }
 
 async function run() {
-  if (busy.value || props.disabled) return;
+  if (busy.value || props.disabled || canvasTestHint.value) return;
   const owner = new AbortController();
   controller = owner;
   const signal = owner.signal;

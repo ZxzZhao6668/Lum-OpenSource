@@ -1,6 +1,16 @@
 import { z } from "zod";
 
 export const enhancementCapabilitiesSchema = z.strictObject({
+  outputSize: z.literal("provider").optional(),
+  unitPricing: z.strictObject({
+    pointsPerSecond: z.number().finite().nonnegative(), minimumSeconds: z.number().finite().nonnegative(), pointsPerQuery: z.number().finite().nonnegative(),
+  }).optional(),
+  outputPresets: z.array(z.strictObject({
+    id: z.string().min(1).max(80), label: z.string().min(1).max(100),
+    pointsPerSecond: z.number().finite().nonnegative(), scale: z.number().finite().min(1).max(16).optional(),
+  })).min(1).max(64).refine(items => new Set(items.map(item => item.id)).size === items.length).optional(),
+  bitRateRange: z.strictObject({ min: z.number().int().positive(), max: z.number().int().positive(), default: z.number().int().positive() })
+    .refine(range => range.min <= range.default && range.default <= range.max).optional(),
   maxInputBytes: z.number().int().positive().max(500000000),
   maxOutputBytes: z.number().int().positive().max(2000000000),
   maxWidth: z.number().int().positive().max(32000),
@@ -17,6 +27,7 @@ export const enhancementCapabilitiesSchema = z.strictObject({
 }).refine(value => value.minFps <= value.maxFps);
 
 export const enhancementOptionsSchema = z.strictObject({
+  outputPreset: z.string().min(1).max(80).optional(), bitRate: z.number().int().positive().optional(),
   width: z.number().int().positive().max(32000),
   height: z.number().int().positive().max(32000),
   fps: z.number().finite().positive().max(240).optional(),
@@ -27,7 +38,7 @@ export const enhancementOptionsSchema = z.strictObject({
 export const enhancementQuoteSchema = z.strictObject({
   requestId: z.string().min(1).max(512),
   cost: z.strictObject({ min: z.number().finite().nonnegative(), max: z.number().finite().nonnegative(), unit: z.string().min(1).max(64) }).refine(value => value.min <= value.max),
-  seconds: z.strictObject({ min: z.number().finite().nonnegative(), max: z.number().finite().nonnegative() }).refine(value => value.min <= value.max),
+  seconds: z.strictObject({ min: z.number().finite().nonnegative(), max: z.number().finite().nonnegative() }).refine(value => value.min <= value.max).optional(),
   expiresAt: z.number().finite().positive().optional(),
 });
 

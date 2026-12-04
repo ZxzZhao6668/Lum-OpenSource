@@ -3,14 +3,14 @@ import { dirname, join, relative } from "node:path";
 import { lstat, mkdir, readFile, readdir, realpath, writeAtomic } from "@lum/file";
 import type { ProviderTaskData } from "@lum/providers";
 import type { EnhancementTaskProgress, GeneratedMedia, MediaGenerationRequest } from "@lum/tools-scaffold/runtime";
-import { audioGenerationSchema, imageGenerationSchema, videoGenerationSchema } from "@/utils/media/schemas";
+import { audioGenerationSchema, generationProgressSchema, imageGenerationSchema, videoGenerationSchema } from "@/utils/media/schemas";
 import { z } from "zod";
 import { error, errorFromCause, success } from "@/lib/responseFormat";
 import conf from "@/utils/conf";
 import { generateMedia, type MediaGenerationCheckpoint } from "@/utils/media/generation";
 import { resolveWorkspacePath } from "@/utils/workspace/files";
 
-import { enhancementProvider, executeEnhancement, frozenEnhancementSchema } from "./enhancement";
+import { enhancementProvider, executeEnhancement, frozenEnhancementSchema, legacyFlashUnitPrice } from "./enhancement";
 
 const maxRecordSize = 16 * 1024 * 1024;
 const maxBlobSize = 140 * 1024 * 1024;
@@ -18,9 +18,10 @@ const mediaTypeSchema = z.enum(["image", "video", "audio"]);
 const relativePathSchema = z.string().min(1).max(4096).refine(value => !/^[\\/]|[:\u0000-\u001f]/.test(value)
   && value.split(/[\\/]/).every(part => part && part !== "." && part !== ".."));
 const hashSchema = z.string().regex(/^[a-f0-9]{64}$/);
-const mediaSchema = z.strictObject({ path: relativePathSchema, mimeType: z.string().min(1).max(256), mediaType: mediaTypeSchema });
+const mediaSchema = z.strictObject({ path: relativePathSchema, mimeType: z.string().min(1).max(256), mediaType: mediaTypeSchema,
+  width: z.number().int().positive().optional(), height: z.number().int().positive().optional() });
 const checkpointSchema = z.strictObject({
-  enhancementFileStage: z.enum(["download", "validate"]).optional(),
+  enhancementFileStage: z.enum(["upload", "accept", "download", "validate"]).optional(),
   partialPaths: z.array(relativePathSchema).optional(),
   providerData: z.record(z.string(), z.json()).optional(),
   assets: z.array(z.strictObject({
@@ -44,6 +45,7 @@ const recordSchema = z.strictObject({
   state: z.enum(["preparing", "prepared", "preparationUnknown", "running", "interrupted", "succeeded", "failed", "cancelled"]),
   createdAt: z.number().finite().nonnegative(), updatedAt: z.number().finite().nonnegative(),
   checkpoint: checkpointSchema,
+  generationProgress: generationProgressSchema.optional(),
   blobs: z.array(blobSchema).optional(),
   result: z.strictObject({ code: z.number().int(), data: z.array(mediaSchema).nullable(), message: z.string() }).optional(),
 }).superRefine((record, context) => {
@@ -259,6 +261,11 @@ function enhancementProgress(task: MediaTask): EnhancementTaskProgress | undefin
   if (!task.record.enhancement) return;
   const { providerData, enhancementFileStage } = task.record.checkpoint;
   if (enhancementFileStage) return { stage: enhancementFileStage };
+  if (providerData?.kind === "a7wTopazVideo" || providerData?.kind === "a7wFlashVsr") {
+    const stage = providerData.stage === "download" ? "download" : "poll";
+    const remoteStatus = providerData.remoteStatus === "completed" ? "complete" : providerData.remoteStatus === "processing" ? "processing" : "requested";
+    return { stage, remoteStatus };
+  }
   if (providerData?.kind !== "officialTopazVideo") return;
   const stage = z.enum(["prepared", "accept", "upload", "complete", "poll", "download"]).safeParse(providerData.stage);
   if (!stage.success) return;
@@ -273,9 +280,18 @@ async function snapshot(task: MediaTask) {
   const { taskId, state, nodeId, canvasPath, result } = task.record;
   const frozen = task.record.enhancement;
   const preparation = frozen ? { preparationId: frozen.preparationId, metadata: frozen.source.metadata,
-    validUntil: frozen.validUntil, ...(frozen.quote ? { cost: frozen.quote.cost, seconds: frozen.quote.seconds } : {}) } : undefined;
+    validUntil: frozen.validUntil, outputSize: frozen.capabilities.outputSize,
+    ...(frozen.quote ? { cost: frozen.quote.cost, seconds: frozen.quote.seconds } : {}) } : undefined;
   const progress = enhancementProgress(task);
-  return { taskId, state, preparation, resumable: await resumable(task), nodeId, canvasPath, providerData: publicData(task), ...(progress ? { progress } : {}), ...(result ? { result } : {}) };
+  const generationProgress = !frozen && (state === "running" || task.record.generationProgress?.stage === "accepted") ? task.record.generationProgress : undefined;
+  const checkpoint = task.record.checkpoint.providerData;
+  const req = task.record.request;
+  const a7wTask = frozen && (req?.providerId === "a7w" && (checkpoint?.kind === "a7wTopazVideo" || checkpoint?.kind === "a7wFlashVsr")
+    || req?.providerId === "a7wSeedance25" && req.modelId === "flashvsr" && checkpoint?.kind === "a7wFlashVsr");
+  const remoteId = a7wTask ? checkpoint?.taskId : undefined;
+  const externalTaskId = (typeof remoteId === "string" || typeof remoteId === "number" && Number.isSafeInteger(remoteId))
+    && /^[A-Za-z0-9_-]{1,128}$/.test(String(remoteId)) ? String(remoteId) : undefined;
+  return { taskId, state, preparation, externalTaskId, resumable: await resumable(task), nodeId, canvasPath, providerData: publicData(task), ...(generationProgress ? { generationProgress } : {}), ...(progress ? { progress } : {}), ...(result ? { result } : {}) };
 }
 
 async function execute(task: MediaTask, resume: boolean) {
@@ -287,6 +303,19 @@ async function execute(task: MediaTask, resume: boolean) {
         if (record.state !== "running") throw new Error("生成已停止");
         Object.assign(record.checkpoint, patch);
         await persist(task);
+      }),
+      reportProgress: (progress: ProviderGenerationProgress) => locked(task.key, async () => {
+        if (record.state !== "running" || record.enhancement || (resume && progress.stage !== "accepted")) return;
+        if (progress.stage === "accepted" && progress.externalTaskId?.toLowerCase() === record.taskId.toLowerCase()) {
+          progress = { stage: "accepted" };
+        }
+        const previous = record.generationProgress;
+        if (previous?.stage === "accepted") {
+          if (previous.externalTaskId || progress.stage !== "accepted" || !progress.externalTaskId) return;
+        } else if (previous?.stage === progress.stage || previous?.stage === "submitting" && progress.stage === "uploading") return;
+        record.generationProgress = progress;
+        // 展示进度写盘失败时由下一次快照或检查点重试；不打断已经提交到上游的生成。
+        try { await persist(task); } catch { /* persist 保留 persistenceError。 */ }
       }),
     };
     const files = record.enhancement
@@ -331,15 +360,18 @@ async function launch(task: MediaTask, resume: boolean, exclusive = false) {
   activeCount++;
   const previousState = task.record.state;
   const previousResult = task.record.result;
+  const previousProgress = task.record.generationProgress;
   try {
     await restoreBlobs(task);
     task.record.state = "running";
     task.record.result = undefined;
+    if (resume && previousProgress?.stage !== "accepted") delete task.record.generationProgress;
     task.controller = new AbortController();
     await persist(task, exclusive);
   } catch (cause) {
     task.record.state = previousState;
     task.record.result = previousResult;
+    task.record.generationProgress = previousProgress;
     task.controller = undefined;
     task.active = false;
     activeCount--;
@@ -395,6 +427,10 @@ export async function status(cwd: string, taskIds: string[], resume = false) {
         }
       }
       return snapshot(task);
+    }).catch(() => {
+      // 单条查询失败时保留原任务 ID，客户端仍可复查，其他任务照常返回。
+      return { taskId, state: "interrupted" as const, resumable: true,
+        result: error<GeneratedMedia[]>("无法读取此生成任务的状态，请稍后按原任务复查", null, 503) };
     });
   }));
 }
@@ -439,7 +475,13 @@ async function enhancementOwner(cwd: string, owner: TaskOwner) {
   const resolved = await resolveWorkspacePath(cwd, owner.canvasPath!, true);
   return { nodeId: owner.nodeId!, canvasPath: relative(cwd, resolved.path).replace(/\\/g, "/") };
 }
-export async function prepareEnhancement(cwd: string, taskId: string, mediaType: "video", request: MediaGenerationRequest, owner: TaskOwner) {
+export function prepareEnhancement(cwd: string, taskId: string, mediaType: "video", request: MediaGenerationRequest, owner: TaskOwner) {
+  return createEnhancement(cwd, taskId, mediaType, request, owner, false);
+}
+export function startEnhancement(cwd: string, taskId: string, mediaType: "video", request: MediaGenerationRequest, owner: TaskOwner) {
+  return createEnhancement(cwd, taskId, mediaType, request, owner, true);
+}
+async function createEnhancement(cwd: string, taskId: string, mediaType: "video", request: MediaGenerationRequest, owner: TaskOwner, direct: boolean) {
   if (mediaType !== "video") invalid("当前仅支持视频超分");
   cwd = await realpath(cwd);
   owner = await enhancementOwner(cwd, owner);
@@ -463,11 +505,19 @@ export async function prepareEnhancement(cwd: string, taskId: string, mediaType:
     }
     if (activeCount >= 1000) invalid("增强任务过多，请稍后重试", 429);
     const context = await enhancementProvider(cwd, mediaType, parsed);
+    const legacyPrice = legacyFlashUnitPrice(parsed.providerId, parsed.modelId, context.revision);
+    if (direct && !context.capabilities.unitPricing && !legacyPrice) invalid("此超分模型需要先准备报价", 409);
+    if (!direct && context.capabilities.unitPricing) invalid("此模型按显示的单价直接开始超分", 409);
     const now = Date.now();
     const task: MediaTask = { key, blobs: [], active: false, record: {
       version: 1, cwd, taskId, mediaType, request: parsed, ...owner, state: "preparing", createdAt: now, updatedAt: now, checkpoint: {},
       enhancement: { preparationId: randomUUID(), source: frozenEnhancementSchema.shape.source.parse(context.source), revision: context.revision, configRevision: context.configRevision, capabilities: context.capabilities },
     } };
+    if (direct) {
+      await launch(task, false, true);
+      tasks.set(key, task);
+      return snapshot(task);
+    }
     await persist(task, true);
     tasks.set(key, task);
     task.active = true;

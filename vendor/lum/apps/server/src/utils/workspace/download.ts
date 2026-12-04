@@ -79,8 +79,8 @@ function requestFile(url: URL, signal: AbortSignal, accept: string) {
   });
 }
 
-export async function downloadPublicFile(value: string, options: { signal: AbortSignal; maxBytes: number; label: string; httpsOnly?: boolean; accept?: string }) {
-  const { signal, maxBytes, label, httpsOnly = false, accept = "*/*" } = options;
+export async function openPublicFile(value: string, options: { signal: AbortSignal; label: string; httpsOnly?: boolean; accept?: string }) {
+  const { signal, label, httpsOnly = false, accept = "*/*" } = options;
   let url = remoteAddress(value, httpsOnly);
   for (let redirects = 0; redirects <= 5; redirects++) {
     signal.throwIfAborted();
@@ -96,19 +96,25 @@ export async function downloadPublicFile(value: string, options: { signal: Abort
       response.destroy();
       invalid(t`下载${translateMessage(label)}失败（HTTP ${response.statusCode ?? 0}），链接可能失效或需要登录`, 502);
     }
-    const tooLarge = () => invalid(t`${translateMessage(label)}不能超过 ${maxBytes / 1024 / 1024} MB`, 413);
-    if (Number(response.headers["content-length"]) > maxBytes) { response.destroy(); tooLarge(); }
-    const chunks: Buffer[] = [];
-    let size = 0;
-    for await (const chunk of response) {
-      signal.throwIfAborted();
-      const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-      size += bytes.length;
-      if (size > maxBytes) { response.destroy(); tooLarge(); }
-      chunks.push(bytes);
-    }
-    signal.throwIfAborted();
-    return Buffer.concat(chunks, size);
+    return response;
   }
   return invalid("下载重定向无效", 502);
+}
+
+export async function downloadPublicFile(value: string, options: { signal: AbortSignal; maxBytes: number; label: string; httpsOnly?: boolean; accept?: string }) {
+  const { signal, maxBytes, label } = options;
+  const response = await openPublicFile(value, options);
+  const tooLarge = () => invalid(t`${translateMessage(label)}不能超过 ${maxBytes / 1024 / 1024} MB`, 413);
+  if (Number(response.headers["content-length"]) > maxBytes) { response.destroy(); tooLarge(); }
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of response) {
+    signal.throwIfAborted();
+    const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    size += bytes.length;
+    if (size > maxBytes) { response.destroy(); tooLarge(); }
+    chunks.push(bytes);
+  }
+  signal.throwIfAborted();
+  return Buffer.concat(chunks, size);
 }

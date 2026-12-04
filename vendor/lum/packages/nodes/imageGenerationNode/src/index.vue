@@ -24,25 +24,29 @@
     <template #topRightActions>
       <el-button :icon="IconPencil" :disabled="generating || deleting || uploading || lighting?.generating || multiAngle?.generating || panorama?.busy || !previewUrl || gridSplit?.splitting" text title="标记" aria-label="标记" @click.stop="startEditor('mark')" />
     </template>
-    <div v-loading="generating || uploading" class="imageContent nopan" :aria-busy="generating || uploading" :data-lum-activity="uploading ? 'uploading' : generating ? 'generating' : undefined" :aria-label="uploading ? '正在上传图片' : generating ? '正在生成图片' : '图片预览'">
-      <imageEditor
-        v-if="previewUrl"
-        ref="editor"
-        :src="previewUrl"
-        :toolbarTarget="paintToolbar"
-        :disabled="generating || deleting || uploading || lighting?.generating || multiAngle?.generating || panorama?.busy"
-        alt="生成图片"
-        @preview="previewVisible = true"
-        @load="resizeImage"
-        @error="showNodeError('无法预览该图片', '图片预览失败')" />
-      <div v-else-if="inpaintGuideUrl" class="inpaintGuide">
-        <img :src="inpaintGuideUrl" alt="局部重绘标注图" draggable="false" @load="resizeImage" @error="showNodeError('无法读取重绘标注图', '重绘标注读取失败')" />
-        <span>红色标注为重绘区域</span>
+    <generationNotice v-slot="{ waitText }" :notice="submissionNotice" :generating="generating" :uploading="uploading" mediaLabel="图片">
+      <div v-loading="generating || uploading" class="imageContent nopan" :aria-busy="generating || uploading"
+        :data-lum-activity="uploading ? 'uploading' : generating ? 'generating' : undefined" :aria-label="waitText || '图片预览'"
+        element-loading-custom-class="generationWait nodrag nopan" :element-loading-text="waitText">
+        <imageEditor
+          v-if="previewUrl"
+          ref="editor"
+          :src="previewUrl"
+          :toolbarTarget="paintToolbar"
+          :disabled="generating || deleting || uploading || lighting?.generating || multiAngle?.generating || panorama?.busy"
+          alt="生成图片"
+          @preview="previewVisible = true"
+          @load="resizeImage"
+          @error="showNodeError('无法预览该图片', '图片预览失败')" />
+        <div v-else-if="inpaintGuideUrl" class="inpaintGuide">
+          <img :src="inpaintGuideUrl" alt="局部重绘标注图" draggable="false" @load="resizeImage" @error="showNodeError('无法读取重绘标注图', '重绘标注读取失败')" />
+          <span>红色标注为重绘区域</span>
+        </div>
+        <div v-else class="imageEmpty" role="img" aria-label="暂无生成图片">
+          <icon-photo-ai :size="48" stroke="1.25" aria-hidden="true" />
+        </div>
       </div>
-      <div v-else class="imageEmpty" role="img" aria-label="暂无生成图片">
-        <icon-photo-ai :size="48" stroke="1.25" aria-hidden="true" />
-      </div>
-    </div>
+    </generationNotice>
     <template v-if="editor?.mode !== 'mark'" #bottom>
       <div v-if="lightingVisible" ref="lightingTarget" />
       <div v-else-if="multiAngleVisible" ref="multiAngleTarget" />
@@ -134,6 +138,7 @@ import { nodeSkeleton, nodeTools, useNode, z, type NodeMediaModel, type NodeImag
 import { groupNodeModels } from "@lum/node-shared/groupNodeModels";
 import { getMediaMimeType } from "@lum/node-shared/mediaTypes";
 import modelLabel from "@lum/node-shared/modelLabel";
+import generationNotice from "@lum/node-shared/generationNotice";
 import { showNodeError } from "@lum/node-shared/showNodeError";
 import { useDefaultModel } from "@lum/node-shared/useDefaultModel";
 import { canReadProjectSetup, previewProjectStyle, type NodeProjectAppearance } from "@lum/node-shared/projectSetupBridge";
@@ -264,7 +269,7 @@ const generationState = useNodeGeneration(outputs, () => generationController?.a
     return generateInpaint(recovery.input, recovery.inpaint, signal, results.filter(result => result.mediaType === "image"));
   },
 });
-const { generating, pendingRecovery, cancelling } = generationState;
+const { generating, pendingRecovery, cancelling, submissionNotice } = generationState;
 useDefaultModel(data, models, generating);
 let generation: Promise<void> | undefined;
 let modelsRequest: Promise<void> | undefined;

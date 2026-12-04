@@ -8,6 +8,7 @@ import type { AudioConvertOptions, Provider, ProviderTaskData, ProviderTools } f
 import { parse, parseExpression } from "@babel/parser";
 import { z } from "zod";
 import { enhancementCapabilitiesSchema, enhancementQuoteSchema } from "./enhancementSchemas";
+import { generationProgressSchema } from "./schemas";
 import conf from "@/utils/conf";
 import { convertAudio } from "@/utils/media/audioProcessor";
 import { createWorkspaceFfmpeg } from "@/utils/ffmpeg";
@@ -295,14 +296,14 @@ function parseProvider(source: string) {
         && binding.init && ["FunctionExpression", "ArrowFunctionExpression"].includes(unwrap(binding.init).type)));
   }
   return { object, value, hasMethod, modelProperty: entries.get("models"), id: id as string, label, icon, version: version?.trim(), readme, modelsUrl: modelsUrl as string | undefined, rules: rules.data, models: models.data,
-    supportsUpscaleVideo: hasMethod("upscaleVideo"), supportsEnhancementPreparation: hasMethod("prepareVideoUpscale"), supportsEditVideo: entries.has("editVideo"), supportsPrice: entries.has("getPrice"), supportsBalance: entries.has("getBalance") };
+    supportsDirectUpscale: hasMethod("startVideoUpscale"), supportsUpscaleVideo: hasMethod("upscaleVideo"), supportsEnhancementPreparation: hasMethod("prepareVideoUpscale"), supportsEditVideo: entries.has("editVideo"), supportsPrice: entries.has("getPrice"), supportsBalance: entries.has("getBalance") };
 }
 
 function metadata(fileName: string, source: string, parsed = parseProvider(source)) {
-  const { id, label, icon, version, readme, modelsUrl, rules, models, supportsUpscaleVideo, supportsEnhancementPreparation, supportsEditVideo, supportsPrice, supportsBalance } = parsed;
+  const { id, label, icon, version, readme, modelsUrl, rules, models, supportsDirectUpscale, supportsUpscaleVideo, supportsEnhancementPreparation, supportsEditVideo, supportsPrice, supportsBalance } = parsed;
   if (fileName !== `${id}.ts`) invalid("供应商 ID 与文件名不一致");
   return { fileName, id, label, icon, version, readme, modelsUrl, rules, models,
-    supportsUpscaleVideo, supportsEnhancementPreparation, supportsEditVideo, supportsPrice, supportsBalance, revision: createHash("sha256").update(source).digest("hex"), loadError: "" };
+    supportsDirectUpscale, supportsUpscaleVideo, supportsEnhancementPreparation, supportsEditVideo, supportsPrice, supportsBalance, revision: createHash("sha256").update(source).digest("hex"), loadError: "" };
 }
 
 const imageModesSchema = z.array(z.union([z.enum(["text", "singleImage", "multiReference"]), z.array(z.string().regex(/^imageReference:[1-9]\d*$/)).min(1)]));
@@ -320,7 +321,10 @@ function validateGeneratedProvider(provider: ReturnType<typeof parseProvider>) {
     } else if (model.operation === "upscale") {
       method = "upscaleVideo";
       if (model.type !== "video") invalid(t`模型 ${model.id} 声明的 upscale 操作目前仅有视频画布入口`);
-      if (!model.enhancementCapabilities || !provider.hasMethod("prepareVideoUpscale")) invalid(t`模型 ${model.id} 需要声明 enhancementCapabilities 并实现 prepareVideoUpscale`);
+      if (!model.enhancementCapabilities) invalid(t`模型 ${model.id} 需要声明 enhancementCapabilities`);
+      if (model.enhancementCapabilities.unitPricing) method = "startVideoUpscale";
+      else if (!provider.hasMethod("prepareVideoUpscale")) invalid(t`模型 ${model.id} 缺少准备增强的方法`);
+      if (!provider.hasMethod("resumeTask")) invalid(t`模型 ${model.id} 缺少恢复原任务的方法 resumeTask`);
     }
     if (!provider.hasMethod(method)) invalid(t`模型 ${model.id} 缺少对应的 ${method} 方法，请在默认导出对象中实现该方法`);
     const modesSchema = model.type === "image" ? imageModesSchema : videoModesSchema;
@@ -505,7 +509,8 @@ export async function deleteMediaProvider(fileName: string, revision: string) {
 }
 
 export async function loadMediaProviderSource(source: string, config: Record<string, unknown> = {}, signal?: AbortSignal, fetchRequest = fetch, cwd?: string,
-  saveTaskData?: (data: ProviderTaskData) => Promise<void>, enhancementSource?: import("@lum/providers").EnhancementSource) {
+  saveTaskData?: (data: ProviderTaskData) => Promise<void>, enhancementSource?: import("@lum/providers").EnhancementSource,
+  reportProgress?: ProviderContext["reportProgress"]) {
   signal?.throwIfAborted();
   const { id } = parseProvider(source);
   // ACT: VM 只隔离可信供应商的全局上下文；不可信代码需要独立进程等更强隔离。
@@ -557,6 +562,7 @@ export async function loadMediaProviderSource(source: string, config: Record<str
     ["generateVideo", definition.generateVideo],
     ["editVideo", definition.editVideo],
     ["upscaleVideo", definition.upscaleVideo],
+    ["startVideoUpscale", definition.startVideoUpscale],
     ["prepareVideoUpscale", definition.prepareVideoUpscale],
     ["generateAudio", definition.generateAudio],
     ["resumeTask", definition.resumeTask],
@@ -592,9 +598,19 @@ export async function loadMediaProviderSource(source: string, config: Record<str
           return response;
         } finally { pendingRequests--; }
       }, { preconnect: provider.tool.fetch.preconnect }) as typeof fetch };
-      const context = { ...provider, tool };
+      let active = true;
+      const context = { ...provider, tool, reportProgress: reportProgress && !enhancementSource ? async (value: ProviderGenerationProgress) => {
+        if (!active || signal?.aborted) return;
+        const parsed = generationProgressSchema.safeParse(value);
+        if (!parsed.success) return;
+        const progress = parsed.data;
+        if (progress.stage === "accepted" && progress.externalTaskId && mediaErrorMessage(progress.externalTaskId, providerConfig) !== progress.externalTaskId) {
+          await reportProgress({ stage: "accepted" });
+        } else await reportProgress(progress);
+      } : undefined };
       try {
         if (name === "resumeTask") return await generate.call(context, parseTaskData(request, providerConfig));
+        if (name === "startVideoUpscale") return await generate.call(context, request as VideoUpscalePreparationRequest);
         if (name === "upscaleVideo") return await generate.call(context, request as VideoUpscaleRequest);
         if (name === "prepareVideoUpscale") return enhancementQuoteSchema.parse(await generate.call(context, request as VideoUpscalePreparationRequest));
         if (name === "editVideo") return await generate.call(context, request as VideoEditRequest);
@@ -620,7 +636,7 @@ export async function loadMediaProviderSource(source: string, config: Record<str
         // A terminal provider result ends the task. A polling/network failure
         // still requires recovery. Only the first rejected request is safe to
         // classify without knowing the provider's multi-request workflow.
-        const enhancement = name === "upscaleVideo" || name === "prepareVideoUpscale" || name === "resumeTask" && !!enhancementSource;
+        const enhancement = name === "startVideoUpscale" || name === "upscaleVideo" || name === "prepareVideoUpscale" || name === "resumeTask" && !!enhancementSource;
         // 增强任务只以适配器明确返回的终态为准；其余异常留给原 ID 恢复。
         const terminal = !enhancement && !overlappingRequests && (failure?.terminal || name !== "resumeTask" && (
           requestCount === 0 || requestCount === 1 && [400, 401, 403, 404, 405, 413, 415, 422, 429].includes(failure?.status ?? 0)
@@ -631,7 +647,7 @@ export async function loadMediaProviderSource(source: string, config: Record<str
           ...(terminal ? { code: "MEDIA_TASK_FAILED" } : typeof info?.code === "string" ? { code: info.code } : {}),
           ...(typeof info?.status === "number" ? { status: info.status } : {}),
         });
-      }
+      } finally { active = false; }
     } });
   }
   return provider;

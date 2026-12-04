@@ -15,7 +15,7 @@ const rules = [
   },
 ] as const;
 
-const version = "2.0.2";
+const version = "2.0.3";
 
 type ReferencedVideoRequest = VideoRequest & {
   referenceOrder?: ({ type: "image" | "video" | "audio"; index: number } | { type: "firstFrame" | "lastFrame" | "text" })[];
@@ -131,6 +131,7 @@ export default {
     // ACT: 单次生成最多等待 10 分钟。
     const deadline = Date.now() + 10 * 60_000;
     const signal = AbortSignal.any([AbortSignal.timeout(10 * 60_000), ...(this.signal ? [this.signal] : [])]);
+    await this.reportProgress?.({ stage: "submitting" });
     const submitResponse = await this.tool.fetch(`${baseUrl}/v2/video_generation`, {
       method: "POST",
       headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
@@ -138,10 +139,15 @@ export default {
       signal,
     });
     if (!submitResponse.ok) throw new Error(`提交任务失败：HTTP ${submitResponse.status}`);
-    const submitData = await submitResponse.json() as { task_id?: string };
+    const submitData = await submitResponse.json() as { task_id?: string; success?: boolean; status?: string; base_resp?: { status_code?: number } };
+    if (submitData?.success === false || ["failed", "blocked", "rejected", "cancelled"].includes(submitData?.status ?? "") ||
+        typeof submitData?.base_resp?.status_code === "number" && submitData.base_resp.status_code !== 0) {
+      throw Object.assign(new Error(this.tool.errorMessage(submitData) || "上游拒绝了视频任务"), { code: "MEDIA_TASK_FAILED" });
+    }
     const taskId = submitData?.task_id;
-    if (typeof taskId !== "string" || !taskId) throw new Error("提交任务未返回任务 ID");
+    if (typeof taskId !== "string" || !taskId.trim()) throw new Error("提交任务未返回任务 ID");
     await this.saveTaskData?.({ kind: "video", taskId, model: request.model, baseUrlHash: String(this.tool.hash(baseUrl)), deadline });
+    await this.reportProgress?.({ stage: "accepted", externalTaskId: taskId });
 
     const videoUrl = await pollVideo(this, baseUrl, apiKey, taskId, signal);
     return [{ mediaType: "video", type: "url", url: videoUrl }];

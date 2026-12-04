@@ -7,10 +7,13 @@ import u from "@/utils";
 export default Router().post("/", validateFields({
   directory: z.string().min(1).max(4096), taskId: z.uuid(),
   nodeId: z.string().min(1).max(512), canvasPath: z.string().min(1).max(4096),
-  mediaType: z.literal("video"), request: z.unknown(), preparationId: z.uuid(),
+  mediaType: z.literal("video"), request: z.unknown(), preparationId: z.uuid().optional(),
 }), async (req, res) => {
   const body = req.body;
   const cwd = await u.workspace.resolveWorkspace(req, body.directory);
   const owner = { nodeId: body.nodeId, canvasPath: body.canvasPath };
-  res.set("Cache-Control", "no-store").json(success(await u.mediaTasks.submitEnhancement(cwd, body.taskId, body.preparationId, body.mediaType, body.request, owner)));
+  const result = body.preparationId
+    ? await u.mediaTasks.submitEnhancement(cwd, body.taskId, body.preparationId, body.mediaType, body.request, owner)
+    : await u.mediaTasks.startEnhancement(cwd, body.taskId, body.mediaType, body.request, owner);
+  res.set("Cache-Control", "no-store").json(success(result));
 });

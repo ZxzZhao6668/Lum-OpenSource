@@ -5,6 +5,7 @@ import { useNodePersistence, type NodePersistenceContext } from "@lum/nodes-scaf
 import type { NodeAudioRequest, NodeImageRequest, NodeMediaPriceRequest, NodeMediaResult, NodeMediaTaskStatus, NodeVideoRequest, useNodeAi } from "@lum/nodes-scaffold/nodeAi";
 import type { NodeOutputs } from "@lum/nodes-scaffold/values";
 import { showNodeError } from "./showNodeError";
+import { readGenerationProgress } from "./generationProgress";
 
 export type NodeGenerationTask = {
   taskId: string;
@@ -17,8 +18,15 @@ export type NodeGenerationTask = {
   state: "submitting" | NonNullable<NodeMediaTaskStatus["state"]>;
   resumable?: boolean;
   providerData?: unknown;
+  generationProgress?: NodeMediaTaskStatus["generationProgress"];
   recoveryData?: unknown;
   applied?: boolean;
+};
+
+export type NodeSubmissionNotice = {
+  kind: "pending" | "accepted" | "success" | "warning";
+  text: string;
+  taskId?: string;
 };
 
 type GenerationOptions = {
@@ -65,6 +73,37 @@ export function useNodeGeneration(outputs: Readonly<Ref<NodeOutputs>>, cancel: (
   const cancelling = ref(false);
   const generating = computed(() => status.value === "running");
   const pendingRecovery = computed(() => !generating.value && needsRecovery());
+  const noticeTaskId = ref("");
+  const submissionPhase = ref<"saving" | "sending" | "acknowledged" | "rejected" | "recovering">("saving");
+  let noticeTimer: ReturnType<typeof setTimeout> | undefined;
+  const submissionNotice = computed<NodeSubmissionNotice | null>(() => {
+    const task = savedData.value.mediaTask;
+    if (!task || task.taskId !== noticeTaskId.value || task.state === "cancelled") return null;
+    const context = getPersistence?.();
+    if (task.nodeId !== id || context?.directory !== task.directory || context.canvasPath !== task.canvasPath) return null;
+    const progress = readGenerationProgress(task);
+    const accepted = progress?.stage === "accepted";
+    const taskId = accepted ? progress.externalTaskId : undefined;
+    if (task.state === "failed") {
+      if (submissionPhase.value === "rejected") return { kind: "warning", text: "提交未成功，请查看错误详情" };
+      return { kind: "warning", text: accepted ? "供应商已接单，生成失败" : "生成任务失败，请查看错误详情", ...(taskId ? { taskId } : {}) };
+    }
+    if (task.state === "succeeded") {
+      if (status.value === "failed") return { kind: "warning", text: "已收到生成结果，请核对保存状态" };
+      return status.value === "succeeded" ? { kind: "success", text: "生成完成，结果已保存" } : { kind: "pending", text: "已收到生成结果，正在保存" };
+    }
+    if (task.state === "interrupted" || status.value === "failed") {
+      return { kind: "warning", text: "任务状态待核实，请先复查原任务", ...(taskId ? { taskId } : {}) };
+    }
+    if (accepted) return { kind: "accepted", text: "供应商已接单，等待生成结果", ...(taskId ? { taskId } : {}) };
+    if (progress?.stage === "uploading") return { kind: "pending", text: "正在上传参考素材" };
+    if (progress?.stage === "submitting") return { kind: "pending", text: "正在向供应商提交请求，等待响应" };
+    if (task.state === "submitting" && submissionPhase.value !== "acknowledged") {
+      if (submissionPhase.value === "recovering") return { kind: "pending", text: "正在核对原任务" };
+      return { kind: "pending", text: submissionPhase.value === "sending" ? "正在上传任务到 Lum" : "正在保存本地任务" };
+    }
+    return { kind: "pending", text: "Lum 已接收，等待供应商返回结果" };
+  });
   const getStatus = () => ({ status: status.value, outputs: outputs.value, ...(error.value ? { error: error.value } : {}),
     ...(savedData.value.mediaTask ? { task: { taskId: savedData.value.mediaTask.taskId, state: savedData.value.mediaTask.state, resumable: savedData.value.mediaTask.resumable } } : {}) });
 
@@ -109,15 +148,20 @@ export function useNodeGeneration(outputs: Readonly<Ref<NodeOutputs>>, cancel: (
     return {
       taskId: task.taskId, nodeId: id, canvasPath: task.canvasPath,
       isCancelled: () => task.state === "cancelled",
+      onSubmitted() {
+        if (!signal.aborted && !lifetime.signal.aborted && noticeTaskId.value === task.taskId) submissionPhase.value = "acknowledged";
+      },
       async onStatus(value: NodeMediaTaskStatus) {
         checkTask(task, context);
         if (value.nodeId && value.nodeId !== id) throw new Error("生成任务不属于当前节点");
         if (value.canvasPath && value.canvasPath !== task.canvasPath) throw new Error("生成任务的原画布归属不一致");
-        const before = JSON.stringify([task.state, task.resumable, task.providerData]);
+        const before = JSON.stringify([task.state, task.resumable, task.providerData, task.generationProgress]);
         if (value.state) task.state = value.state;
         if (value.resumable !== undefined) task.resumable = value.resumable;
         if (value.providerData !== undefined) task.providerData = value.providerData;
-        if (before !== JSON.stringify([task.state, task.resumable, task.providerData])) {
+        if (value.generationProgress !== undefined) task.generationProgress = value.generationProgress;
+        else if (value.state && task.generationProgress?.stage !== "accepted") delete task.generationProgress;
+        if (before !== JSON.stringify([task.state, task.resumable, task.providerData, task.generationProgress])) {
           const current = getPersistence?.();
           if (!current) throw new Error("画布已关闭，无法保存任务状态");
           await current.save(signal);
@@ -148,6 +192,7 @@ export function useNodeGeneration(outputs: Readonly<Ref<NodeOutputs>>, cancel: (
     };
     savedData.value.mediaTask = task;
     task = savedData.value.mediaTask;
+    noticeTaskId.value = task.taskId;
     const waitingSignal = AbortSignal.any([lifetime.signal, signal]);
     try {
       await context.save(waitingSignal);
@@ -155,9 +200,13 @@ export function useNodeGeneration(outputs: Readonly<Ref<NodeOutputs>>, cancel: (
       checkTask(task, context);
       submission?.beforeSubmit();
     }
-    catch (error) { if (task.state !== "cancelled") task.state = "failed"; throw error; }
+    catch (error) {
+      if (task.state !== "cancelled") { task.state = "failed"; submissionPhase.value = "rejected"; }
+      throw error;
+    }
     const requestOptions = taskOptions(task, context, waitingSignal);
     try {
+      submissionPhase.value = "sending";
       const result = mediaType === "image" ? await options.ai.generateImage(input as NodeImageRequest, signal, requestOptions)
         : mediaType === "video" ? await options.ai.generateVideo(input as NodeVideoRequest, signal, requestOptions)
         : await options.ai.generateAudio(input as NodeAudioRequest, signal, requestOptions);
@@ -167,6 +216,7 @@ export function useNodeGeneration(outputs: Readonly<Ref<NodeOutputs>>, cancel: (
     } catch (error) {
       // 只有明确拒绝接单的响应才能释放任务；断线、超时、冲突和 5xx 仍须先按 ID 复查。
       if (task.state === "submitting" && (error as { mediaTaskRejected?: boolean })?.mediaTaskRejected === true) {
+        submissionPhase.value = "rejected";
         task.state = "failed";
         task.resumable = false;
         const current = getPersistence?.();
@@ -193,6 +243,9 @@ export function useNodeGeneration(outputs: Readonly<Ref<NodeOutputs>>, cancel: (
     if (cancelling.value) throw new Error("任务正在取消，请稍后重试");
     if (generating.value) throw new Error("节点正在生成，请等待完成");
     const controller = executionController = new AbortController();
+    clearTimeout(noticeTimer);
+    noticeTaskId.value = "";
+    submissionPhase.value = "saving";
     status.value = "running";
     error.value = "";
     try {
@@ -207,6 +260,11 @@ export function useNodeGeneration(outputs: Readonly<Ref<NodeOutputs>>, cancel: (
         : message || (failure instanceof Error ? failure.message : "生成失败");
       throw failure;
     } finally {
+      const task = savedData.value.mediaTask;
+      if (lifetime.signal.aborted || controller.signal.aborted) noticeTaskId.value = "";
+      else if (task && task.taskId === noticeTaskId.value && (task.state === "failed" || task.state === "succeeded" && status.value === "succeeded")) {
+        noticeTimer = setTimeout(() => { noticeTaskId.value = ""; }, 4000);
+      }
       if (executionController === controller) executionController = undefined;
     }
   }
@@ -221,6 +279,8 @@ export function useNodeGeneration(outputs: Readonly<Ref<NodeOutputs>>, cancel: (
     recoveryController = new AbortController();
     const signal = AbortSignal.any([lifetime.signal, recoveryController.signal]);
     recovering = execute(async () => {
+      submissionPhase.value = "recovering";
+      noticeTaskId.value = task.taskId;
       let results = await options.ai.resumeMedia(task.directory, task.taskId, signal, taskOptions(task, context, signal));
       checkTask(task, context);
       if (task.applied) return;
@@ -280,7 +340,7 @@ export function useNodeGeneration(outputs: Readonly<Ref<NodeOutputs>>, cancel: (
     // 保留用户替换或编辑的输出；未决任务仍须复查完成或明确放弃，不能借此重新提交。
     if (!generating.value && needsRecovery() && savedData.value.mediaTask) savedData.value.mediaTask.applied = true;
   }, { deep: true, flush: "sync" });
-  onScopeDispose(() => lifetime.abort());
+  onScopeDispose(() => { clearTimeout(noticeTimer); lifetime.abort(); });
 
-  return { generating, pendingRecovery, cancelling, run, generate, resume, cancel: cancelGeneration };
+  return { generating, pendingRecovery, cancelling, submissionNotice, run, generate, resume, cancel: cancelGeneration };
 }

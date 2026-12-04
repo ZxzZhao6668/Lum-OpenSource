@@ -1,4 +1,4 @@
-import { copyFile, cp, mkdir, readFile, readdir, rename, unlink, writeAtomic, writeFile } from "@lum/file";
+import { constants, copyFile, cp, mkdir, readFile, readdir, rename, unlink, writeAtomic, writeFile } from "@lum/file";
 import { resolve } from "node:path";
 
 export default async function initializePlugins(targetDirectory: string, sourceDirectory: string, fileFilter?: RegExp | readonly string[], revision?: string) {
@@ -44,11 +44,8 @@ export default async function initializePlugins(targetDirectory: string, sourceD
   });
 }
 
-/**
- * 内置技能目录按「首次安装」处理；之后新增的内置技能（如剧本创作）也要补装给老用户。
- * 用 `.builtinSeen` 记住装过的名字：只补从未装过的目录，不覆盖用户修改，用户删掉的也不再补回。
- */
-export async function installNewBuiltinDirectories(targetDirectory: string, sourceDirectory: string) {
+/** 按名称记录已提供的内置项，保留用户自行修改或删除的内容。 */
+export async function installNewBuiltins(targetDirectory: string, sourceDirectory: string, fileNames?: readonly string[]) {
   const entries = await readdir(sourceDirectory, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return null;
     throw error;
@@ -59,11 +56,21 @@ export async function installNewBuiltinDirectories(targetDirectory: string, sour
     if (error.code === "ENOENT") return [];
     throw error;
   }).catch(() => []));
-  const names = entries.filter(entry => entry.isDirectory()).map(entry => entry.name);
+  const names = entries.filter(entry => fileNames ? entry.isFile() && fileNames.includes(entry.name) : entry.isDirectory()).map(entry => entry.name);
+  if (!names.length) return;
+  await mkdir(targetDirectory, { recursive: true });
   let changed = false;
   for (const name of names) {
     if (seen.has(name)) continue;
-    await cp(resolve(sourceDirectory, name), resolve(targetDirectory, name), { recursive: true, force: false, errorOnExist: false });
+    const source = resolve(sourceDirectory, name);
+    const target = resolve(targetDirectory, name);
+    if (fileNames) {
+      await copyFile(source, target, constants.COPYFILE_EXCL).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== "EEXIST") throw error;
+      });
+    } else {
+      await cp(source, target, { recursive: true, force: false, errorOnExist: false });
+    }
     seen.add(name);
     changed = true;
   }

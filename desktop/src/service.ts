@@ -17,6 +17,7 @@ const app = await createApp({
   webRoot: resolve(resourceRoot, 'web'), dataDirectory, appVersion: desktopPackage.version,
   toolsRoot: resolve(resourceRoot, 'tools'), nodesRoot: resolve(resourceRoot, 'nodes'),
   extRoot: resolve(resourceRoot, 'ext'),
+  mediaProvidersRoot: resolve(resourceRoot, 'providers/media'),
   skillsRoot: resolve(resourceRoot, 'skills'), pluginRevision: process.env.LUM_BUILD_REVISION,
 });
 const server = createServer((request, response) => {

@@ -4,8 +4,10 @@ import type { EnhancementTaskOwner, EnhancementTaskSnapshot, EnhancementVideoSou
 
 export type VideoEnhancementOptions = NodeUpscaleRequest["enhancement"]["options"];
 export type VideoEnhancementCapabilities = NonNullable<NodeMediaModel["enhancementCapabilities"]>;
-export type VideoEnhancementAttempt = { owner: EnhancementTaskOwner; request: NodeUpscaleRequest; source: EnhancementVideoSource; label: string; modelLabel: string };
+export type VideoEnhancementAttempt = { owner: EnhancementTaskOwner; request: NodeUpscaleRequest; source: EnhancementVideoSource; label: string; modelLabel: string; direct?: boolean; unitPricing?: VideoEnhancementCapabilities["unitPricing"] };
 export type VideoEnhancementData = {
+  videoEnhancementDraft?: boolean;
+  videoEnhancementSettings?: { model: string; preset?: string; bitRate?: number };
   videoEnhancementAttempt?: VideoEnhancementAttempt;
   videoEnhancementBatch?: { id: string; parentId: string; order: number };
   videoEnhancementPlan?: { taskIds: string[]; selected?: string[]; concurrency: number };
@@ -43,6 +45,17 @@ export function enhancementPlanHasDependents(node: GraphNode, nodes: GraphNode[]
 }
 
 export const videoEnhancementNodeType = "remote-videoNode";
+export function nextEnhancementPosition(source: GraphNode, occupied: { x: number; y: number; width: number; height: number }[]) {
+  const x = source.computedPosition.x + (source.dimensions.width || 320) + 80;
+  let y = source.computedPosition.y;
+  for (const other of [...occupied].sort((a, b) => a.y - b.y)) {
+    if (other.x < x + 340 && other.x + other.width > x && other.y < y + 300 && other.y + other.height > y) y = other.y + other.height + 40;
+  }
+  return { x, y };
+}
+export function enhancementBounds(node: GraphNode) {
+  return { x: node.computedPosition.x, y: node.computedPosition.y, width: node.dimensions.width || 320, height: node.dimensions.height || 280 };
+}
 const videoNodeTypes = new Set([videoEnhancementNodeType, "remote-videoGenerationNode"]);
 export function videoSource(node?: GraphNode) {
   const output = node?.data.outputs?.video;
@@ -69,7 +82,10 @@ export function enhancementOptionsIssue(source: EnhancementVideoSource, options:
   if (options.interpolation === "none" && (options.slowMotion !== 1 || Math.abs(fps - (metadata.fps ?? 0)) > 0.001)) return "不补帧时须保持原帧率与速度";
   if (options.slowMotion !== 1 && options.audio !== "mute") return "慢放须明确选择静音";
   const { width, height } = options, multiple = cap.dimensionMultiple ?? 1;
-  if (cap.outputSize === "provider") return width === metadata.width && height === metadata.height ? "" : "平台决定输出尺寸，请按源视频准备";
+  const preset = cap.outputPresets?.find(item => item.id === options.outputPreset);
+  if (cap.outputPresets?.length && !preset) return "请选择有效的输出档位";
+  if (preset?.scale && (width !== metadata.width * preset.scale || height !== metadata.height * preset.scale)) return "输出尺寸与所选倍率不一致";
+  if (preset ? !preset.scale : cap.outputSize === "provider") return width === metadata.width && height === metadata.height ? "" : "平台决定输出尺寸，请按源视频准备";
   if (![width, height].every(Number.isSafeInteger) || width < metadata.width || height < metadata.height
     || width === metadata.width && height === metadata.height
     || width > cap.maxWidth || height > cap.maxHeight || width * height > cap.maxPixels
@@ -78,13 +94,17 @@ export function enhancementOptionsIssue(source: EnhancementVideoSource, options:
   return "";
 }
 
-export function enhancementSizes(source: EnhancementVideoSource, cap: VideoEnhancementCapabilities) {
+export function enhancementSizes(source: EnhancementVideoSource, cap: VideoEnhancementCapabilities, fixedScale?: number) {
   const { width, height } = source.metadata, multiple = cap.dimensionMultiple ?? 1;
   const maxWidth = Math.floor(Math.min(cap.maxWidth, width * cap.maxScale) / multiple) * multiple;
   const maxHeight = Math.floor(Math.min(cap.maxHeight, height * cap.maxScale) / multiple) * multiple;
   const fits = (w: number, h: number) => w >= width && h >= height && (w > width || h > height)
     && w <= maxWidth && h <= maxHeight && w * h <= cap.maxPixels
     && Math.abs(w * height - h * width) <= Math.max(width, height);
+  if (fixedScale !== undefined) {
+    const w = width * fixedScale, h = height * fixedScale;
+    return fits(w, h) && w % multiple === 0 && h % multiple === 0 ? [{ width: w, height: h }] : [];
+  }
   const candidates: { width: number; height: number }[] = [];
   // 只沿长边遍历对齐值；另一边按原比例取相邻格点，仍受服务端相同的像素容差。
   const landscape = width >= height;
@@ -131,10 +151,10 @@ export function enhancementStatus(node: GraphNode) {
   const view = enhancementView(node);
   if (!attempt || attempt.owner.nodeId !== node.id) return "副本不拥有原任务";
   if (view.saving) return "正在保存结果节点";
-  if (view.busy && intent === "submit") return "正在确认提交";
+  if (view.busy && intent === "submit") return "正在提交超分任务";
   if (view.busy && intent === "resume") return "正在复查原任务";
   if (view.busy && intent === "abandon") return "正在保存放弃状态";
-  if (view.missing) return data.videoEnhancementIssue ? "未建立本地记录" : "本地任务尚未建立";
+  if (view.missing) return intent ? "提交结果待核对" : "本地任务尚未建立";
   if (intent && snapshot?.state === "prepared") return "确认结果待核对";
   switch (snapshot?.state) {
     case "preparing": return "正在准备报价";
@@ -152,7 +172,7 @@ export function enhancementStatus(node: GraphNode) {
       return { prepared: "等待供应商接单", accept: "确认供应商接单", upload: "上传原视频", complete: "确认素材上传", poll: progress.remoteStatus ? remote[progress.remoteStatus] : "等待供应商处理",
         download: "下载超分结果", validate: "校验结果视频" }[progress.stage];
     }
-    default: return view.busy ? "正在准备报价" : "等待查询原报价";
+    default: return attempt.direct ? intent ? "正在核对超分任务" : "等待启动超分" : view.busy ? "正在准备报价" : "等待查询原报价";
   }
 }
 

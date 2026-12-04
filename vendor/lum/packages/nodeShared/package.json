@@ -24,6 +24,7 @@
     "./mediaPrice": "./src/components/mediaPrice.vue",
     "./modelForm": "./src/components/modelForm.vue",
     "./modelLabel": "./src/components/modelLabel.vue",
+    "./generationNotice": "./src/components/generationNotice.vue",
     "./showNodeError": "./src/showNodeError.ts",
     "./useNodeReferences": "./src/useNodeReferences.ts",
     "./useNodeGeneration": "./src/useNodeGeneration.ts",

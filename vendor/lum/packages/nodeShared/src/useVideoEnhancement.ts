@@ -65,7 +65,7 @@ export function useVideoEnhancement() {
     } finally { view.holdingSlot = false; }
   }
 
-  async function act(node: GraphNode, action: "prepare" | "submit" | "read" | "resume" | "abandon", signal?: AbortSignal, beforeDispatch?: () => void) {
+  async function act(node: GraphNode, action: "start" | "prepare" | "submit" | "read" | "resume" | "abandon", signal?: AbortSignal, beforeDispatch?: () => void) {
     const view = enhancementView(node);
     if (view.busy) return;
     const captured = capture(node), { context, data, attempt, check } = captured;
@@ -74,7 +74,7 @@ export function useVideoEnhancement() {
     if (action !== "read" && action !== "submit") view.error = undefined;
     try {
       let snapshot: EnhancementTaskSnapshot;
-      if (action === "prepare" || action === "submit") {
+      if (action === "prepare" || action === "submit" || action === "start") {
         const assertSource = () => {
           signal?.throwIfAborted();
           check();
@@ -84,7 +84,17 @@ export function useVideoEnhancement() {
           if (!sameSource(sourceNode, attempt.source.path, request.enhancement.source.mimeType)) throw Error("源视频输出已变化，旧报价不可提交");
         };
         assertSource();
-        if (action === "prepare") {
+        if (action === "start") {
+          if (!attempt.direct || data.videoEnhancementIntent || data.videoEnhancementSnapshot) throw Error("请先查询已关联的超分任务");
+          data.videoEnhancementIntent = "submit";
+          try { await context.save(signal); assertSource(); }
+          catch (error) {
+            check(); data.videoEnhancementIntent = undefined;
+            await context.save().catch(() => {});
+            throw error;
+          }
+          snapshot = await ai.startEnhancement("video", request, owner);
+        } else if (action === "prepare") {
           if (data.videoEnhancementPreparing || data.videoEnhancementSnapshot || data.videoEnhancementIntent) throw Error("请查询这条原任务");
           data.videoEnhancementPreparing = true;
           try { await context.save(signal); assertSource(); }
@@ -222,7 +232,7 @@ export function useVideoEnhancementChild(node: GraphNode, attach: (output?: { ur
     void poll();
   }, { immediate: true });
 
-  async function action(value: "read" | "resume" | "abandon", beforeDispatch?: () => void) {
+  async function action(value: "start" | "read" | "resume" | "abandon", beforeDispatch?: () => void) {
     await tasks.act(node, value, undefined, beforeDispatch);
     if (view.queried) await attachResult();
   }

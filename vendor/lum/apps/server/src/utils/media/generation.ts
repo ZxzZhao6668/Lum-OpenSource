@@ -4,17 +4,19 @@ import { join, relative } from "node:path";
 import { createHash } from "node:crypto";
 import type { ProviderTaskData } from "@lum/providers";
 import type { GeneratedMedia, MediaGenerationRequest, MediaModel, MediaReference } from "@lum/tools-scaffold/runtime";
+import { isSeedance25Model } from "@lum/node-shared/mediaTypes";
 import conf from "@/utils/conf";
 import { withDefaultModels } from "@/lib/defaultModels";
 import { getMediaProvider, listMediaProviders, loadMediaProviderSource } from "@/utils/media/provider";
 import { lockWorkspaceFiles, resolveWorkspacePath, writeWorkspaceFile } from "@/utils/workspace/files";
 import { beginGeneration, getProviderPrice } from "@/utils/media/billing";
 import { detectMimeType, readPriceReference, readVideoEditReference } from "@/utils/media/priceReference";
-import { hasEnhancementConfiguration } from "./enhancement";
+import { hasEnhancementConfiguration, legacyFlashUnitPrice } from "./enhancement";
+import { prepareVideoReferenceImage } from "./videoReferenceImage";
 
 const maxMediaSize = 100 * 1024 * 1024;
 export type MediaGenerationCheckpoint = {
-  enhancementFileStage?: "download" | "validate";
+  enhancementFileStage?: "upload" | "accept" | "download" | "validate";
   partialPaths?: string[];
   providerData?: ProviderTaskData;
   assets?: Extract<MediaAsset, { type: "url" }>[];
@@ -27,6 +29,7 @@ export type MediaGenerationTask = {
   resume: boolean;
   checkpoint: MediaGenerationCheckpoint;
   save: (patch: Partial<MediaGenerationCheckpoint>) => Promise<void>;
+  reportProgress?: ProviderContext["reportProgress"];
 };
 const mediaExtensions: Record<string, string> = {
   "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif",
@@ -54,10 +57,14 @@ export async function listMediaModels(): Promise<MediaModel[]> {
   return withDefaultModels(installedProviders.flatMap(provider => provider.models.flatMap(model => {
     if (model.type !== "image" && model.type !== "video" && model.type !== "audio") return [];
     if (model.operation === "upscale" && model.type !== "video") return [];
+    const direct = "supportsDirectUpscale" in provider && provider.supportsDirectUpscale === true && !!model.enhancementCapabilities?.unitPricing;
+    const prepared = "supportsUpscaleVideo" in provider && provider.supportsUpscaleVideo && "supportsEnhancementPreparation" in provider && provider.supportsEnhancementPreparation;
+    const legacyPrice = legacyFlashUnitPrice(provider.id, model.id, "revision" in provider ? provider.revision : undefined);
+    const capability = model.enhancementCapabilities;
     return [{
       providerId: provider.id, providerLabel: provider.label, modelId: model.id, label: model.label, type: model.type,
       supportsPrice: "supportsPrice" in provider && provider.supportsPrice === true,
-      enhancementCapabilities: (model.type === "video" && "supportsUpscaleVideo" in provider && provider.supportsUpscaleVideo && "supportsEnhancementPreparation" in provider && provider.supportsEnhancementPreparation) ? model.enhancementCapabilities : undefined,
+      enhancementCapabilities: model.type === "video" && capability && (direct || prepared) ? (legacyPrice ? { ...capability, unitPricing: legacyPrice } : capability) : undefined,
       supportsEnhancementPreparation: model.type === "video" && model.operation === "upscale" && "supportsEnhancementPreparation" in provider && provider.supportsEnhancementPreparation === true,
       ...(model.type === "video" && model.operation === "upscale" ? { enhancementConfigured: hasEnhancementConfiguration(provider.rules, configs?.[provider.id] ?? {}) } : {}),
       operation: model.operation, editCapabilities: "supportsEditVideo" in provider && provider.supportsEditVideo ? model.editCapabilities : undefined, rules: model.rules,
@@ -71,7 +78,7 @@ export async function listMediaModels(): Promise<MediaModel[]> {
   })));
 }
 
-export async function readReference(cwd: string, reference: MediaReference, mediaType: string, signal?: AbortSignal): Promise<Extract<MediaInput, { type: "base64" }>> {
+async function readReferenceBytes(cwd: string, reference: MediaReference, mediaType: string, signal?: AbortSignal) {
   signal?.throwIfAborted();
   const { path } = await resolveWorkspacePath(cwd, reference.path);
   const info = await stat(path);
@@ -80,20 +87,53 @@ export async function readReference(cwd: string, reference: MediaReference, medi
   if (!bytes.length || bytes.length > maxMediaSize) invalid("参考媒体为空或超过 100 MB");
   const mimeType = detectMimeType(bytes, reference.mimeType);
   if (!mimeType.startsWith(`${mediaType}/`)) invalid(t`参考媒体类型须为 ${mediaType}`);
+  return { bytes, mimeType };
+}
+
+export async function readReference(cwd: string, reference: MediaReference, mediaType: string, signal?: AbortSignal): Promise<Extract<MediaInput, { type: "base64" }>> {
+  const { bytes, mimeType } = await readReferenceBytes(cwd, reference, mediaType, signal);
   return { type: "base64", data: bytes.toString("base64"), mimeType, name: reference.path };
+}
+
+async function prepareVideoReferenceReader(directory: string, request: MediaGenerationRequest, seedance: boolean, signal?: AbortSignal): Promise<typeof readReference> {
+  const images = (request.images ?? []).map((reference, index) => ({ reference, label: `参考图 ${index + 1}` }));
+  if (request.firstFrame) images.push({ reference: request.firstFrame, label: "首帧" });
+  if (request.lastFrame) images.push({ reference: request.lastFrame, label: "尾帧" });
+
+  const prepare = async (reference: MediaReference) => {
+    const { bytes } = await readReferenceBytes(directory, reference, "image", signal);
+    return prepareVideoReferenceImage(bytes, reference.path, seedance, maxMediaSize, signal);
+  };
+  const pending = new Map<string, ReturnType<typeof prepare>>();
+  const pathKey = (reference: MediaReference) => reference.path.replaceAll("\\", "/");
+  const errors: string[] = [];
+  for (const { reference, label } of images) {
+    const key = pathKey(reference);
+    let result = pending.get(key);
+    if (!result) pending.set(key, result = prepare(reference));
+    try { await result; }
+    catch (error) {
+      signal?.throwIfAborted();
+      errors.push(`${label}「${reference.path}」：${error instanceof Error ? error.message : "图片预处理失败"}`);
+    }
+  }
+  if (errors.length) invalid(errors.join("\n"));
+  return (cwd, reference, type, readSignal) => type === "image"
+    ? pending.get(pathKey(reference))!
+    : readReference(cwd, reference, type, readSignal);
 }
 
 async function downloadAsset(url: string, signal?: AbortSignal) {
   if (!/^https?:\/\//i.test(url)) invalid("生成结果必须使用 HTTP 或 HTTPS 地址");
   const response = await fetch(url, { signal });
   if (!response.ok) {
-    await response.body?.cancel();
+    await response.body?.cancel().catch(() => {});
     throw Object.assign(new Error(t`下载生成结果失败（HTTP ${response.status}）`), {
       code: [401, 403, 404, 410].includes(response.status) ? "MEDIA_ASSET_URL_EXPIRED" : "MEDIA_ASSET_DOWNLOAD_FAILED",
     });
   }
   if (Number(response.headers.get("content-length")) > maxMediaSize) {
-    await response.body?.cancel();
+    await response.body?.cancel().catch(() => {});
     invalid("生成文件不能超过 100 MB");
   }
   const reader = response.body?.getReader();
@@ -109,7 +149,7 @@ async function downloadAsset(url: string, signal?: AbortSignal) {
       if (size > maxMediaSize) invalid("生成文件不能超过 100 MB");
       chunks.push(value);
     }
-  } finally { await reader.cancel(); }
+  } finally { await reader.cancel().catch(() => {}); }
   return { bytes: Buffer.concat(chunks, size), mimeType: response.headers.get("content-type") ?? "" };
 }
 
@@ -189,7 +229,7 @@ async function prepareRequest<T>(directory: string | undefined, mediaType: "imag
 }
 
 async function configuredProvider(request: MediaGenerationRequest, mediaType: "image" | "video" | "audio", signal?: AbortSignal, directory?: string,
-  saveTaskData?: (data: ProviderTaskData) => Promise<void>, resume = false) {
+  task?: MediaGenerationTask, resume = false) {
   const info = await getMediaProvider(request.providerId);
   if (!resume) {
     const model = info.models.find(model => model.id === request.modelId && model.type === mediaType);
@@ -209,7 +249,8 @@ async function configuredProvider(request: MediaGenerationRequest, mediaType: "i
     } else if (request.sourceClip || request.sourceRange) invalid("普通生成不能提交原生编辑源片段");
   }
   const configurations = record(conf.get("settings", {}).mediaProviderConfigs);
-  const provider = await loadMediaProviderSource(info.source, record(configurations[info.id]), signal, undefined, directory, saveTaskData);
+  const provider = await loadMediaProviderSource(info.source, record(configurations[info.id]), signal, undefined, directory,
+    task ? data => task.save({ providerData: data }) : undefined, undefined, task?.reportProgress);
   if (!resume && request.operation === "edit" && !provider.editVideo) invalid("当前供应商未实现原生 editVideo，不能用普通生成代替");
   return provider;
 }
@@ -259,7 +300,7 @@ export async function generateMedia(
   for (const file of checkpoint?.files ?? []) {
     const expected = join(outputDirectory, `${mediaType}${task!.taskId.replaceAll("-", "")}${file.index}.${mediaExtensions[file.mimeType]}`).replace(/\\/g, "/");
     if (file.path !== expected || file.mediaType !== mediaType) invalid("任务结果文件记录与原生成请求不匹配");
-    const { path } = await resolveWorkspacePath(directory, file.path);
+    const { path } = await resolveWorkspacePath(directory, file.path, true);
     try {
       const info = await stat(path);
       if (!info.isFile() || info.size > maxMediaSize) invalid("任务结果文件已被修改，不能覆盖");
@@ -273,7 +314,7 @@ export async function generateMedia(
   }
   let finish = () => {};
   const resumeAssets = async () => {
-    const provider = await configuredProvider(request, mediaType, signal, directory, data => task!.save({ providerData: data }), true);
+    const provider = await configuredProvider(request, mediaType, signal, directory, task, true);
     if (!checkpoint?.providerData || !provider.resumeTask) invalid("该任务没有可恢复的供应商凭据，不能重新提交生成");
     finish();
     finish = beginGeneration(provider);
@@ -289,8 +330,7 @@ export async function generateMedia(
     if (task?.resume) {
       assets = checkpoint?.assets ?? await resumeAssets();
     } else {
-      const provider = await configuredProvider(request, mediaType, signal, directory,
-        task ? data => task.save({ providerData: data }) : undefined);
+      const provider = await configuredProvider(request, mediaType, signal, directory, task);
       const generate = mediaType === "image" ? provider.generateImage : mediaType === "video" ? request.operation === "edit" ? provider.editVideo : provider.generateVideo : provider.generateAudio;
       if (typeof generate !== "function") invalid(t`此供应商不支持${translateMessage({ image: "图片", video: "视频", audio: "音频" }[mediaType])}生成`);
       const rules = Array.isArray(provider.rules) ? provider.rules : [];
@@ -304,7 +344,12 @@ export async function generateMedia(
         if (!Number.isFinite(tolerance) || timing.start < -0.001 || timing.start > tolerance
           || Math.abs(timing.start + timing.duration - request.duration!) > tolerance) invalid("原生编辑源片段的视频时间线超出一帧加 1 毫秒的允许偏差，请重新准备片段");
       }
-      const { type, ...parameters } = await prepareRequest(directory, mediaType, request, readReference, signal);
+      const read = mediaType === "video" && request.prepareJpegReferences
+        ? await prepareVideoReferenceReader(directory, request, isSeedance25Model({
+          modelId: request.modelId, label: provider.models.find(model => model.id === request.modelId && model.type === "video")?.label,
+        }), signal)
+        : readReference;
+      const { type, ...parameters } = await prepareRequest(directory, mediaType, request, read, signal);
       signal?.throwIfAborted();
       finish = beginGeneration(provider);
       providerInvoked = true;
@@ -334,11 +379,11 @@ export async function generateMedia(
       const { bytes, mimeType } = content;
       signal?.throwIfAborted();
       const output = await resolveWorkspacePath(directory, outputDirectory, true);
-      const release = lockWorkspaceFiles([output.path]);
+      const file = join(outputDirectory, `${mediaType}${task ? `${task.taskId.replaceAll("-", "")}${index}` : crypto.randomUUID()}.${mediaExtensions[mimeType]}`);
+      const { path } = await resolveWorkspacePath(directory, file, true);
+      const release = lockWorkspaceFiles([path]);
       try {
         await mkdir(output.path, { recursive: true });
-        const file = join(outputDirectory, `${mediaType}${task ? `${task.taskId.replaceAll("-", "")}${index}` : crypto.randomUUID()}.${mediaExtensions[mimeType]}`);
-        const { path } = await resolveWorkspacePath(directory, file);
         const outputFile = { path: relative(directory, path).replace(/\\/g, "/"), mimeType, mediaType };
         if (task) {
           const fileRecord = { ...outputFile, index, hash: createHash("sha256").update(bytes).digest("hex") };

@@ -1,4 +1,4 @@
-import { prepareEnhancement, submitEnhancement, readEnhancement } from "@/utils/media/tasks";
+import { startEnhancement, prepareEnhancement, submitEnhancement, readEnhancement } from "@/utils/media/tasks";
 import { t } from "@/lib/i18n";
 import { listMediaModels, generateMedia } from "@/utils/media/generation";
 import { createWorkspaceFfmpeg, executeWorkspaceFfmpeg } from "@/utils/ffmpeg";
@@ -131,6 +131,7 @@ export function createAgentToolContext(cwd: string, config: Record<string, unkno
     executeFfmpeg: (request, emit, signal) => { requireWorkspace(); return executeWorkspaceFfmpeg(cwd, request, emit, signal); },
     media: workspaceAvailable ? {
       listModels: async (operation = "generate") => (await listMediaModels()).filter(model => (model.operation ?? "generate") === operation),
+      startEnhancement: (type, request, owner) => startEnhancement(cwd, owner.taskId, type, request, owner),
       prepareEnhancement: (type, request, owner) => prepareEnhancement(cwd, owner.taskId, type, request, owner),
       submitEnhancement: (type, request, owner, preparationId) => submitEnhancement(cwd, owner.taskId, preparationId, type, request, owner),
       async readEnhancement(owner, resume) {

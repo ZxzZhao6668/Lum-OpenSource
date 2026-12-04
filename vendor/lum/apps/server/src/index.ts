@@ -16,6 +16,7 @@ const app = await createApp({
   toolsRoot: resolve(appDirectory, "build/tools"),
   nodesRoot: resolve(appDirectory, "build/nodes"),
   extRoot: resolve(appDirectory, "build/ext"),
+  mediaProvidersRoot: resolve(appDirectory, fromSource ? "packages/providers/src/media" : "build/providers/media"),
   // ACT: 暂不安装内置团队，随团队打包一同恢复。
   // agentsRoot: resolve(appDirectory, "build/agents"),
 

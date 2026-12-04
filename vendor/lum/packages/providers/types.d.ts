@@ -46,6 +46,11 @@ type ProviderTaskValue = null | boolean | number | string | ProviderTaskValue[] 
 /** 可持久化的恢复数据；不得包含密钥、请求凭据、二进制或运行时对象。 */
 type ProviderTaskData = { [key: string]: ProviderTaskValue };
 
+/** 仅在实际上传参考素材、提交上游请求、收到接单确认时上报。任务号须为可向用户展示的上游标识。 */
+type ProviderGenerationProgress =
+  | { stage: "uploading" | "submitting" }
+  | { stage: "accepted"; externalTaskId?: string };
+
 interface ProviderContext<TConfig = Record<string, unknown>> {
   config: TConfig;
   /** 仅增强任务恢复上下文注入同一已验证源，普通任务缺省。 */
@@ -53,6 +58,8 @@ interface ProviderContext<TConfig = Record<string, unknown>> {
   signal?: AbortSignal;
   /** 异步任务接单后立即等待保存；旧宿主缺省此能力，使用可选链调用。 */
   saveTaskData?: (data: ProviderTaskData) => Promise<void>;
+  /** 普通生成或原生编辑的展示进度。不会启用恢复或重新提交，恢复所需凭据仍通过 saveTaskData 保存。 */
+  reportProgress?: (progress: ProviderGenerationProgress) => Promise<void>;
   /** 宿主直接注入工具，供应商无需 import；FFmpeg 为按需安装的插件能力。 */
   tool: ProviderTools;
 }
@@ -66,6 +73,11 @@ interface MediaRequest {
 /** 数值均为实际可执行边界；宿主再施加 500 MB 输入、2 GB 输出上限。 */
 interface EnhancementCapabilities {
   outputSize?: "provider";
+  /** 供应商公开的点数单价。此模式由 startVideoUpscale 直接提交。 */
+  unitPricing?: { pointsPerSecond: number; minimumSeconds: number; pointsPerQuery: number };
+  /** 第一个档位为默认值；scale 存在时输出宽高按等倍率计算，缺省时由供应商决定成片尺寸。 */
+  outputPresets?: { id: string; label: string; pointsPerSecond: number; scale?: number }[];
+  bitRateRange?: { min: number; max: number; default: number };
   maxInputBytes: number;
   maxOutputBytes: number;
   maxWidth: number;
@@ -84,6 +96,8 @@ interface EnhancementCapabilities {
 interface EnhancementOptions {
   width: number;
   height: number;
+  outputPreset?: string;
+  bitRate?: number;
   fps?: number;
   interpolation: "none" | "apollo";
   slowMotion: number;
@@ -305,6 +319,8 @@ interface ProviderDefinition<TRules extends readonly ProviderFormRule[] = readon
   generateVideo?: GenerateMedia<VideoRequest, ProviderConfig<TRules>>;
   editVideo?: GenerateMedia<VideoEditRequest, ProviderConfig<TRules>>;
   upscaleVideo?: GenerateMedia<VideoUpscaleRequest, ProviderConfig<TRules>>;
+  /** 用户启动按公开单价结算的增强任务；沿用已核验的 source 和 options，仅提交一次。 */
+  startVideoUpscale?: GenerateMedia<VideoUpscalePreparationRequest, ProviderConfig<TRules>>;
   /** 显式用户操作才调用；不得从只读 getPrice 调用，不自动重试创建报价。 */
   prepareVideoUpscale?: (this: ProviderContext<ProviderConfig<TRules>>, request: VideoUpscalePreparationRequest) => Promise<ProviderEnhancementQuote>;
   generateAudio?: GenerateMedia<AudioRequest, ProviderConfig<TRules>>;

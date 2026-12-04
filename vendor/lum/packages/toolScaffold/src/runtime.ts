@@ -178,6 +178,7 @@ export type EnhancementTaskSnapshot = {
 
 export interface MediaContext {
   listModels(operation?: MediaOperation): Promise<MediaModel[]>;
+  startEnhancement(mediaType: "video", request: MediaUpscaleRequest, owner: EnhancementTaskOwner): Promise<EnhancementTaskSnapshot>;
   prepareEnhancement(mediaType: "video", request: MediaUpscaleRequest, owner: EnhancementTaskOwner): Promise<EnhancementTaskSnapshot>;
   submitEnhancement(mediaType: "video", request: MediaUpscaleRequest, owner: EnhancementTaskOwner, preparationId: string): Promise<EnhancementTaskSnapshot>;
   readEnhancement(owner: EnhancementTaskOwner, resume?: boolean): Promise<EnhancementTaskSnapshot>;

@@ -16,6 +16,7 @@ html[data-lum-theme] {
     // 以下位移和缩放都用 translate、scale 独立属性：组件库的定位和自带过渡占着 transform，两者叠加而不互相覆盖。
     // 菜单、弹层：「全开」时淡入并从略小、略低处归位；「柔和」保持只淡入。
     &[data-lum-motion="full"] .el-popper.is-light { animation-name: lumSurfaceRise; }
+    &[data-lum-motion="full"] .el-popper.is-light:is(.canvasNodeMenuPopper, .nodeChildMenu) { animation-name: lumSurfaceEnter; }
     // 对话框：组件库默认从上方滑入 20px，改为原地浮现，关闭更快，不拖住下一步操作。
     .dialog-fade-enter-active .el-overlay-dialog { animation: lumSurfaceEnter var(--lum-motion-duration) var(--lum-ease); }
     &[data-lum-motion="full"] .dialog-fade-enter-active .el-overlay-dialog { animation-name: lumDialogEnter; }
@@ -31,9 +32,14 @@ html[data-lum-theme] {
     .home .projectCard, .home .projectLaunchCard { transition: translate 220ms var(--lum-ease), box-shadow 220ms, border-color 180ms; }
     &[data-lum-motion="full"] .home .projectCard:hover, &[data-lum-motion="full"] .home .projectLaunchCard:hover { translate: 0 -3px; box-shadow: var(--lum-float-shadow); }
   }
+  // 节点菜单由 Popper 用 top/left 定位，组件库的过渡只改变透明度。
+  .el-popper:is(.canvasNodeMenuPopper, .nodeChildMenu) {
+    transform: none;
+    transition-property: opacity;
+  }
   &[data-lum-motion="gentle"] .vue-flow__edge.animated .vue-flow__edge-path { animation-duration: 1200ms; animation-iteration-count: 1; }
   .vue-flow__viewport, .vue-flow__transformationpane, .vue-flow__node { transition: none !important; }
-  .imageContent[data-lum-activity], .videoContent[data-lum-activity] {
+  .imageContent[data-lum-activity], .videoContent[data-lum-activity], .audioContent[data-lum-activity] {
     > .el-loading-mask { background: #14161873; backdrop-filter: blur(7px); border-radius: inherit; }
     .el-loading-spinner { display: grid; justify-items: center; gap: 18px; top: 50%; transform: translateY(-50%); margin-top: 0; }
     .el-loading-spinner .circular { display: none; }

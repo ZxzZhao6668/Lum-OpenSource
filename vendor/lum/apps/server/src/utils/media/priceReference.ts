@@ -16,6 +16,8 @@ export function detectMimeType(bytes: Uint8Array, fallback: string) {
   if (header.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) return "image/png";
   if (header[0] === 255 && header[1] === 216 && header[2] === 255) return "image/jpeg";
   if (/^GIF8[79]a/.test(text)) return "image/gif";
+  if (text.startsWith("BM")) return "image/bmp";
+  if (header.length >= 4 && [0x49492a00, 0x4d4d002a].includes(header.readUInt32BE(0))) return "image/tiff";
   if (text.startsWith("RIFF") && text.slice(8, 12) === "WEBP") return "image/webp";
   if (text.startsWith("RIFF") && text.slice(8, 12) === "WAVE") return "audio/wav";
   if (text.startsWith("fLaC")) return "audio/flac";

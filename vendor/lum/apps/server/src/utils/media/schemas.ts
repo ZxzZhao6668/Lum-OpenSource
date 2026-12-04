@@ -1,6 +1,13 @@
 import { z } from "zod";
 import { enhancementOptionsSchema } from "./enhancementSchemas";
 
+const publicReceiptId = z.string().max(128).regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]*$/)
+  .refine(id => !/^(?:https?:|data:|file:|blob:|sk-|bearer|basic:|token:|api[_-]?key:|eyJ[A-Za-z0-9_-]*\.|AKIA[0-9A-Z]{16})/i.test(id));
+export const generationProgressSchema = z.discriminatedUnion("stage", [
+  z.strictObject({ stage: z.enum(["uploading", "submitting"]) }),
+  z.strictObject({ stage: z.literal("accepted"), externalTaskId: publicReceiptId.optional() }),
+]);
+
 const relativePath = z.string().min(1).max(2048).refine(
   path => !/^[\\/]|[:\u0000-\u001f]/.test(path) && path.split(/[\\/]/).every(part => part && part !== "." && part !== ".."),
   "路径必须是工作区内的相对路径，不能包含空路径段或 ..",
@@ -23,8 +30,10 @@ const referenceMode = z.templateLiteral([z.enum(["image", "video", "audio"]), "R
 
 export const imageGenerationSchema = z.strictObject({
   ...sharedFields,
+  providerId: z.union([sharedFields.providerId, z.literal("lum-mcp-models")]),
   size: z.string().trim().min(1).max(64).optional(),
-});
+  ratio: z.string().trim().min(1).max(64).optional(),
+}).refine(request => request.providerId === "lum-mcp-models" || sharedFields.ratio.safeParse(request.ratio).success, { path: ["ratio"], message: "图片比例格式无效" });
 export const videoGenerationSchema = z.strictObject({
   enhancement: z.strictObject({ source: z.strictObject({ path: relativePath, mimeType: z.string().regex(/^video\/[a-z0-9.+-]+$/i) }), sourceNodeId: z.string().min(1).max(512), sourceHandleId: z.string().min(1).max(512), sourceSha256: z.string().regex(/^[a-f0-9]{64}$/).optional(), options: enhancementOptionsSchema }).optional(),
   sourceClip: videoReference.optional(),
@@ -38,6 +47,7 @@ export const videoGenerationSchema = z.strictObject({
   audios: z.array(audioReference).max(64).optional(),
   firstFrame: imageReference.optional(),
   lastFrame: imageReference.optional(),
+  prepareJpegReferences: z.boolean().optional(),
   resolution: z.string().trim().min(1).max(64).optional(),
   duration: z.number().finite().positive().max(3600).optional(),
   generateAudio: z.boolean().optional(),

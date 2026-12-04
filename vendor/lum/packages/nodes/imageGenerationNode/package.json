@@ -1,6 +1,6 @@
 {
   "name": "@lum/node-image-generation",
-  "version": "2.1.2",
+  "version": "2.1.5",
   "private": true,
   "type": "module",
   "scripts": {

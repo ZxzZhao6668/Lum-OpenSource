@@ -5,6 +5,8 @@ import { appMetadata } from "../../../appMetadata";
 import copyDocumentPackages from "./copyDocumentPackages";
 import copySandboxPackages from "./copySandboxPackages";
 
+import { bundledMediaProviderFiles } from "../src/utils/media/bundledProviders";
+
 const projectDir = resolve(import.meta.dirname, "../../..");
 const outputDirectory = resolve(projectDir, "build/server");
 const agentDirectory = dirname(await realpath(Bun.resolveSync("@earendil-works/pi-coding-agent", resolve(projectDir, "apps/server"))));
@@ -28,3 +30,8 @@ await cp(resolve(projectDir, "packages/skills"), skillsOutput, { recursive: true
 const providersOutput = resolve(projectDir, "build/providers");
 await rm(providersOutput, { recursive: true, force: true });
 await cp(resolve(projectDir, "packages/providers/src/language"), resolve(providersOutput, "language"), { recursive: true });
+const mediaOutput = resolve(providersOutput, "media");
+await mkdir(mediaOutput, { recursive: true });
+for (const file of bundledMediaProviderFiles) {
+  await cp(resolve(projectDir, "packages/providers/src/media", file), resolve(mediaOutput, file));
+}

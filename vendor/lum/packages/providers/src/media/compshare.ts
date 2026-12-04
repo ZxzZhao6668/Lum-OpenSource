@@ -72,6 +72,7 @@ type Context = {
   config: { apiKey?: string; minimaxApiKey?: string };
   signal?: AbortSignal;
   saveTaskData?: (data: ProviderTaskData) => Promise<void>;
+  reportProgress?: ProviderContext["reportProgress"];
   tool: {
     fetch: typeof fetch;
     errorMessage(value: unknown): string;
@@ -760,6 +761,7 @@ async function generateGeminiImage(context: Context, request: ImageRequest, apiK
   if (Object.keys(imageConfig).length > 0) {
     generationConfig.imageConfig = imageConfig;
   }
+  await context.reportProgress?.({ stage: "submitting" });
   const payload = await requestJson(context, API_BASE + "/v1beta/models/" + request.model + ":generateContent", {
     method: "POST",
     headers: { "x-goog-api-key": apiKey, "Content-Type": "application/json" },
@@ -826,6 +828,7 @@ async function generateGptImage(context: Context, request: ImageRequest, apiKey:
     for (const field of fields) {
       body.appendField(field[0], field[1]);
     }
+    await context.reportProgress?.({ stage: "submitting" });
     const response = await context.tool.fetch(API_BASE + "/v1/images/edits", {
       method: "POST",
       headers: {
@@ -849,6 +852,7 @@ async function generateGptImage(context: Context, request: ImageRequest, apiKey:
     }
     bodyObject.quality = quality;
     bodyObject.output_format = outputFormat;
+    await context.reportProgress?.({ stage: "submitting" });
     payload = await requestJson(context, API_BASE + "/v1/images/generations", {
       method: "POST",
       headers: authHeaders(apiKey),
@@ -1142,6 +1146,7 @@ async function generateOpenAiImage(context: Context, request: ImageRequest, apiK
     bodyObject.response_format = "url";
     bodyObject.watermark = false;
   }
+  await context.reportProgress?.({ stage: "submitting" });
   const payload = await requestJson(context, API_BASE + "/v1/images/generations", {
     method: "POST",
     headers: authHeaders(apiKey),
@@ -1178,6 +1183,7 @@ async function generateQwen3Image(context: Context, request: ImageRequest, apiKe
     bodyObject.images = images.map((image) => toImageUrl(image, "image/png"));
   }
   bodyObject.watermark = false;
+  await context.reportProgress?.({ stage: "submitting" });
   const payload = await requestJson(context, API_BASE + "/v1/images/generations", {
     method: "POST",
     headers: authHeaders(apiKey),
@@ -1459,6 +1465,7 @@ type TaskHandle = {
 
 /** 提交通用异步任务（图片任务与视频任务共用）。 */
 async function submitTask(context: Context, body: unknown, apiKey: string): Promise<TaskHandle> {
+  await context.reportProgress?.({ stage: "submitting" });
   const payload = await requestJson(context, API_BASE + "/v1/tasks/submit", {
     method: "POST",
     headers: authHeaders(apiKey),
@@ -1466,8 +1473,11 @@ async function submitTask(context: Context, body: unknown, apiKey: string): Prom
     signal: createSignal(context, SUBMIT_TIMEOUT),
   });
   const output = payload.output && typeof payload.output === "object" ? (payload.output as Record<string, unknown>) : undefined;
+  if (payload.success === false || ["Failure", "Expired", "Cancelled", "Canceled"].includes(String(output?.task_status ?? ""))) {
+    throw Object.assign(new Error(context.tool.errorMessage(payload) || "上游拒绝了生成任务"), { code: "MEDIA_TASK_FAILED" });
+  }
   const taskId = output && typeof output.task_id === "string" ? output.task_id : "";
-  if (!taskId) {
+  if (!taskId.trim()) {
     throw new Error("提交任务失败：接口未返回任务编号");
   }
   return { taskId, apiKey };
@@ -1527,6 +1537,7 @@ async function waitForTask(context: Context, handle: TaskHandle, totalTimeout: n
 async function runVideoTask(context: Context, request: VideoRequest, apiKey: string, skeleton: VideoSkeleton): Promise<MediaAsset[]> {
   const handle = await submitTask(context, { model: request.model, input: skeleton.input, parameters: skeleton.parameters }, apiKey);
   await context.saveTaskData?.({ kind: "modelVerseVideo", taskId: handle.taskId, model: request.model, deadline: Date.now() + VIDEO_TOTAL_TIMEOUT });
+  await context.reportProgress?.({ stage: "accepted", externalTaskId: handle.taskId });
   const urls = await waitForTask(context, handle, VIDEO_TOTAL_TIMEOUT);
   return urls.map((url) => ({ mediaType: "video" as MediaType, type: "url" as const, url, mimeType: "" }));
 }
@@ -1650,6 +1661,7 @@ async function generateH3Video(context: Context, request: VideoRequest, apiKey: 
     body.aigc_watermark = true;
   }
 
+  await context.reportProgress?.({ stage: "submitting" });
   const submitPayload = await requestJson(context, H3_BASE + "/minimax/v2/video_generation", {
     method: "POST",
     headers: authHeaders(apiKey),
@@ -1657,10 +1669,14 @@ async function generateH3Video(context: Context, request: VideoRequest, apiKey: 
     signal: createSignal(context, SUBMIT_TIMEOUT),
   });
   const taskId = typeof submitPayload.task_id === "string" ? submitPayload.task_id : "";
-  if (!taskId) {
+  if (submitPayload.success === false || ["failed", "blocked", "rejected", "cancelled"].includes(String(submitPayload.status ?? ""))) {
+    throw Object.assign(new Error(context.tool.errorMessage(submitPayload) || "上游拒绝了 MiniMax H3 任务"), { code: "MEDIA_TASK_FAILED" });
+  }
+  if (!taskId.trim()) {
     throw new Error("提交 MiniMax H3 任务失败：接口未返回任务编号");
   }
   await context.saveTaskData?.({ kind: "h3Video", taskId, model: request.model, deadline: Date.now() + H3_TOTAL_TIMEOUT });
+  await context.reportProgress?.({ stage: "accepted", externalTaskId: taskId });
   return waitForH3Video(context, taskId, apiKey);
 }
 
@@ -1724,7 +1740,7 @@ export default {
   id: "compshare",
   label: "优云智算（支持30秒）",
   icon: "data:image/webp;base64,UklGRrIEAABXRUJQVlA4IKYEAACwHACdASqAAIAAPlEojkWjoqEUC4RUOAUEsZOACshg/IF9F9uuYENt15fvulv4nP+S/lfYO8xX7AetJ6L/QA/wHUO7xj+53oq3hpXLaX9PfNP8g2oN0ryI5xH8WBNYIxASaOpGWbHVhMRvffDAog2oVmCU+vla84NqXJGiLa51ZBlAnajgeDd5xodsqvUvGQfQhlnkJxos+18ksB+mszh7/L8eLkBBsP2HJaoWAYw8k1/nKoCh+S0qFY6+Iwg/Y09tMNh556MM9Z7/L7WQVU4ouPEscY/0ALZJhZ4tei+xRl6IertQnQqW/PgUJmcsAP79nJzusj9cFOfFWwhdNAIFr9+vv1hhKikDp6WFkU203jKYviAGyS+J4uQtQUMoW8aQAwghvdtOP93MJ6wasAcPa6A5QwIqRezhlJCfwV1ugcHA1WdIWulOwYn/y4MILLfa51Q6vXXxuYe/kZUMvkpa3aaHl4fsX6zrQSZY5qzPmpPpZ+1tFYDJP/y/rh6h9rK1aT/lQnX/FeSk4OO5/2WjXL0vWqVCWw1Kr29QxfQFaxM9noNALm8zW6Hk0JQLdUuBTtG7r7fPZV1fEybTq9WW9tzGReXxpYvi6RypTxLrAQC1O5d385YWaLWVFp1VSHAAutd0EIyGj4OMoQaOrneF0NVSX3krJiAITbJqXLe5ECt/lNYGoAt9Rybyej+YXQBIuEBn72/nnf90ztwvpSvMH/3MsfxF5o/WijNadedW1sY72FyVcOSmND6ZPVmgw/rEFPs1zAdfFhVX7JP9ffll0UknDyafjBdDMn7OGbiZ3DIsFJIqroxusWqEjizCrq4ds+TynGCPVQ/lp8//D6F8MmQ6R+aRn+f4yfTOj0RBeqfORZx4yM+7+bvIm7vRqJkPD7qLNL69IB32mrNe9o1T/gYHfcxMalvCUkLeWDDv5sQSUR3VMENHPlsSqaXOSC6AoVk9JYoTibLGc45B35u3an2nRXe9H8dQhNZ6MRpWhEmIEJ3oTVyCsTSfDTwm40dLormlbIJlROoyb011vm9l12kB0iROLxr96nk99vmiF8kY3QZcN2P/5SA3SqrncD3H5HTbvjzx5xvYmeb6F0EFpE/xI3/om1SiSR4O/bHOvkB15jaoIOzNmtX7PlAlYqspDgwRUyuH0nFepR/yx5JSOXmegKyiBuwz42YUmljSNrXasas6Wuz8y5egRWtvNi3HDtxURRkMCcDKIN5kUd7Zav0NT+rynTOSTN2SCmEm6At+NIP4qRCu9OXJAGw7+59ZNtDXK/IuwdWObWZo+b9wToBoypaMqyN/VKdnacmVMwzrEQK6mzqusSVDFExXBiHIdlyfiey59cQ5GLQD/lgnltTmEw6x8lj5YhnWhTUtQX8+96IShf4sDrtmtS5SA8uK+TNYjkTyvr0/7TulOe2n8Nd4JOyxp71t8k7Uwfo5bgpJR7UBgv2ZJgLU6t+zgOImh7hse1RE6ScNzhXpss0k5AMpMIqaz4wB36XHu3jPpLb1XyTv/CujPjDjUb2wOKJSerxrWjiZJekcLyy+MCaoWSUmF4kjKk6pNgDl0MkYdgeBTnCAAA==",
-  version: "2.0.2",
+  version: "2.0.3",
   readme:
     "优云智算\n\n**优云智算 API Key**：图片与视频模型用，获取地址 https://console.compshare.cn/light-gpu/api-keys\n**MiniMax API Key**：只有 `MiniMax-H3` 用，获取地址 https://www.compshare.cn/video-studio",
   rules: [

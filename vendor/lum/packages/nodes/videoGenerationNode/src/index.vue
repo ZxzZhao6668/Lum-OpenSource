@@ -34,17 +34,21 @@
         </template>
       </el-dropdown>
     </template>
-    <div v-loading="generating || uploading" class="videoContent nopan" :aria-busy="generating || uploading" :data-lum-activity="uploading ? 'uploading' : generating ? 'generating' : undefined" :aria-label="uploading ? '正在上传视频' : generating ? '正在生成视频' : '视频预览'">
-      <videoPlayer
-        v-if="previewUrl"
-        ref="player"
-        :src="previewUrl"
-        label="生成视频"
-        @loadedmetadata="resizeVideo" />
-      <div v-else class="videoEmpty" role="img" aria-label="暂无生成视频">
-        <icon-camera-ai :size="48" stroke="1.25" aria-hidden="true" />
+    <generationNotice v-slot="{ waitText }" :notice="submissionNotice" :generating="generating" :uploading="uploading" mediaLabel="视频">
+      <div v-loading="generating || uploading" class="videoContent nopan" :aria-busy="generating || uploading"
+        :data-lum-activity="uploading ? 'uploading' : generating ? 'generating' : undefined" :aria-label="waitText || '视频预览'"
+        element-loading-custom-class="generationWait nodrag nopan" :element-loading-text="waitText">
+        <videoPlayer
+          v-if="previewUrl"
+          ref="player"
+          :src="previewUrl"
+          label="生成视频"
+          @loadedmetadata="resizeVideo" />
+        <div v-else class="videoEmpty" role="img" aria-label="暂无生成视频">
+          <icon-camera-ai :size="48" stroke="1.25" aria-hidden="true" />
+        </div>
       </div>
-    </div>
+    </generationNotice>
     <template #bottom>
       <el-card v-if="retakeSummary" class="promptCard nodrag nopan nowheel" shadow="never" :bodyStyle="{ padding: '14px 16px 12px' }">
         <div class="videoPromptHeading"><b>片段重拍 · 请求快照</b></div>
@@ -161,6 +165,7 @@ import { IconCameraAi, IconSparkles, IconArrowUp, IconPlayerStop, IconTransfer, 
 import { nodeSkeleton, nodeTools, useNode, z, type NodeMediaModel, type NodeVideoRequest, type NodeHandle, type NodeInputValue } from "@lum/nodes-scaffold/runtime";
 import { groupNodeModels } from "@lum/node-shared/groupNodeModels";
 import modelLabel from "@lum/node-shared/modelLabel";
+import generationNotice from "@lum/node-shared/generationNotice";
 import { showNodeError } from "@lum/node-shared/showNodeError";
 import { useDefaultModel } from "@lum/node-shared/useDefaultModel";
 import { registerGenerationPreview, useNodeGeneration } from "@lum/node-shared/useNodeGeneration";
@@ -427,7 +432,7 @@ const generationState = useNodeGeneration(outputs, () => generationController?.a
     return () => { retakeData.value.videoRetakeResult = previous; };
   },
 });
-const { generating, pendingRecovery, cancelling } = generationState;
+const { generating, pendingRecovery, cancelling, submissionNotice } = generationState;
 useDefaultModel(data, models, generating);
 let generation: Promise<void> | undefined;
 let modelsRequest: Promise<void> | undefined;

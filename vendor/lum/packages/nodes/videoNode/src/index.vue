@@ -5,19 +5,19 @@
     topWidth="max-content"
     :downloadUrl="exporting ? '' : previewUrl"
     :downloadName="outputFile?.url.split(/[\\/]/).at(-1)"
-    :fullscreenVisible="!enhancementAttempt"
-    :style="{ width: previewUrl && videoWidth && !enhancementAttempt ? `${videoWidth + 18}px` : undefined }"
+    :fullscreenVisible="!isEnhancement"
+    :style="{ width: isEnhancement ? '340px' : previewUrl && videoWidth ? `${videoWidth + 18}px` : undefined }"
     @fullscreen="player?.enterFullscreen()">
     <template #topActions>
-      <videoEnhancementEntry :node="node" :file="outputFile" :disabled="uploading || exporting || actions?.processing || !!enhancementAttempt && !enhancementReady" />
+      <videoEnhancementEntry v-if="!isEnhancement || enhancementReady" :node="node" :file="outputFile" :disabled="uploading || exporting || actions?.processing" />
       <el-button :icon="IconMusic" text :disabled="!outputFile || uploading || exporting || actions?.processing" @click.stop="actions?.open('extractAudio')">提取音轨</el-button>
       <el-button :icon="IconLayersSubtract" text :disabled="!outputFile || uploading || exporting || actions?.processing" @click.stop="actions?.open('separate')">分离音视频</el-button>
       <el-button :icon="IconScissors" text :disabled="!outputFile || uploading || exporting || actions?.processing" @click.stop="actions?.open('trim')">截取片段</el-button>
       <el-button :icon="IconMovie" text :loading="retake?.loading" :disabled="!outputFile || uploading || exporting || actions?.processing" @click.stop="retake?.open()">片段重拍</el-button>
-      <el-button :icon="IconPlayerTrackNext" text :loading="continuation?.processing" :disabled="!outputFile || uploading || exporting || actions?.processing || !!enhancementAttempt" @click.stop="continuation?.open()">视频续写</el-button>
+      <el-button :icon="IconPlayerTrackNext" text :loading="continuation?.processing" :disabled="!outputFile || uploading || exporting || actions?.processing" @click.stop="continuation?.open()">视频续写</el-button>
       <el-button :icon="IconMovie" text :loading="actions?.creatingAnalysis" :disabled="!outputFile || uploading || exporting || actions?.processing || actions?.creatingAnalysis" @click.stop="actions?.createFrameAnalysis()">逐帧拉片</el-button>
       <el-button
-        v-if="!enhancementAttempt"
+        v-if="!isEnhancement"
         :icon="IconTransfer"
         :loading="uploading"
         :disabled="exporting"
@@ -27,7 +27,7 @@
         @click.stop="fileInput?.click()">替换视频</el-button>
     </template>
     <template #topRightActions>
-      <el-dropdown v-if="!enhancementAttempt" trigger="click" placement="bottom-end" :disabled="!player?.ready || player?.capturing || uploading || exporting" @command="player?.captureFrame($event)">
+      <el-dropdown v-if="!isEnhancement" trigger="click" placement="bottom-end" :disabled="!player?.ready || player?.capturing || uploading || exporting" @command="player?.captureFrame($event)">
         <el-button :icon="IconPhotoScan" :loading="player?.capturing" :disabled="!player?.ready || player?.capturing || uploading || exporting" text title="截取视频帧" aria-label="截取视频帧" />
         <template #dropdown>
           <el-dropdown-menu>
@@ -48,9 +48,9 @@
         ref="player"
         :src="previewUrl"
         @loadedmetadata="resizeVideo" />
-      <input v-if="!enhancementAttempt" ref="fileInput" class="fileInput" type="file" accept="video/*" aria-label="选择视频" :disabled="uploading || exporting" @change="uploadVideo" />
+      <input v-if="!isEnhancement" ref="fileInput" class="fileInput" type="file" accept="video/*" aria-label="选择视频" :disabled="uploading || exporting" @change="uploadVideo" />
       <el-button
-        v-if="!enhancementAttempt && !exporting && !outputs.video"
+        v-if="!isEnhancement && !exporting && !outputs.video"
         class="nodrag nopan"
         :icon="IconUpload"
         text
@@ -59,20 +59,30 @@
         aria-label="上传视频"
         @dblclick.stop
         @click.stop="fileInput?.click()">上传</el-button>
-      <div v-if="enhancementAttempt" class="enhancementCard nodrag nopan" @pointerdown.stop @keydown.stop>
-        <p>{{ enhancementAttempt.modelLabel }} · {{ enhancementSize }}</p>
-        <p v-if="enhancementSnapshot?.externalTaskId">A7W 任务 ID {{ enhancementSnapshot.externalTaskId }}</p>
-        <p role="status">{{ !enhancementOwned && !enhancementReady ? '此节点不拥有原超分任务' : enhancementStatus(node) }}</p>
+      <div v-if="isEnhancement" class="enhancementCard nodrag nopan nowheel" @pointerdown.stop @keydown.stop>
+        <div v-if="editorSource && (editorStartedHere || showEditor) && (enhancementData.videoEnhancementDraft || enhancementOwned)" v-show="showEditor">
+          <videoEnhancementEntry :node="editorSource" :file="editorSourceFile" :target="node" inline />
+        </div>
+        <p v-if="!enhancementAttempt && !editorSourceFile" role="status">连接一个有视频输出的源节点，或等待源视频生成。</p>
+        <p v-if="enhancementAttempt">{{ enhancementAttempt.modelLabel }} · {{ enhancementSize }}</p>
+        <p v-if="enhancementAttempt?.unitPricing">{{ enhancementAttempt.unitPricing.pointsPerSecond }} 点/秒 · 最低 {{ enhancementAttempt.unitPricing.minimumSeconds }} 秒 · 供应商查询 {{ enhancementAttempt.unitPricing.pointsPerQuery }} 点/次</p>
+        <p v-if="enhancementSnapshot?.externalTaskId">供应商任务号 {{ enhancementSnapshot.externalTaskId }}</p>
+        <p v-if="enhancementAttempt" role="status">{{ !enhancementOwned && !enhancementReady ? '此节点不拥有原超分任务' : enhancementStatus(node) }}</p>
         <p v-if="enhancementMessage" class="enhancementError" role="status">{{ enhancementMessage }}</p>
-        <progress v-if="enhancementView.progress?.percent !== undefined && enhancementSnapshot?.state === 'running'" :value="enhancementView.progress.percent" max="100" aria-label="供应商超分进度" />
+        <div v-if="enhancementSnapshot?.state === 'running'" class="enhancementProgress">
+          <progress :value="enhancementView.progress?.percent" max="100" aria-label="超分进度" />
+          <span v-if="enhancementView.progress?.percent !== undefined">{{ enhancementView.progress.percent }}%</span>
+        </div>
         <div v-if="enhancementReady" class="enhancementButtons">
+          <videoEnhancementEntry :node="node" :file="outputFile" editable />
           <el-button v-if="!previewUrl" size="small" :loading="previewLoading" @click="openEnhancementPreview">预览结果</el-button>
           <el-button v-else size="small" @click="closeEnhancementPreview">关闭预览</el-button>
           <el-button size="small" text @click="revealEnhancementResult">打开所在文件夹查看</el-button>
         </div>
         <video v-if="previewUrl" :key="previewUrl" :src="previewUrl" controls preload="metadata" playsinline aria-label="已保存的超分视频" @error="decodeError = '当前浏览器不能播放该视频，可在本地播放器查看。'" />
         <div v-if="enhancementOwned && !enhancementReady" class="enhancementButtons">
-          <el-button size="small" :disabled="!getCanvasActive() || enhancementView.busy || enhancementView.saving" @click="runEnhancementAction('read')">查询原任务</el-button>
+          <el-button v-if="enhancementAttempt?.direct && enhancementView.missing && !enhancementSnapshot && !enhancementData.videoEnhancementIntent" size="small" :disabled="!getCanvasActive() || enhancementView.busy" @click="runEnhancementAction('start')">开始超分</el-button>
+          <el-button size="small" :disabled="!getCanvasActive() || enhancementView.busy || enhancementView.saving" @click="runEnhancementAction('read')">查看本地状态</el-button>
           <el-button v-if="enhancementSnapshot?.state === 'interrupted' && enhancementSnapshot.resumable" size="small" :disabled="!getCanvasActive() || enhancementView.busy" @click="runEnhancementAction('resume')">恢复原任务</el-button>
           <el-button v-if="!['failed', 'succeeded', 'cancelled'].includes(enhancementSnapshot?.state ?? '')" size="small" text :disabled="!getCanvasActive() || enhancementView.busy" @click="runEnhancementAction('abandon')">放弃任务</el-button>
         </div>
@@ -81,7 +91,7 @@
   </nodeSkeleton>
   <videoActions ref="actions" :file="outputFile" :src="previewUrl" :disabled="uploading || exporting" />
   <videoRetakeEntry ref="retake" :node="node" :file="outputFile" :disabled="uploading || exporting || actions?.processing" />
-  <videoContinuation ref="continuation" :file="outputFile" :disabled="uploading || exporting || !!enhancementAttempt" />
+  <videoContinuation ref="continuation" :file="outputFile" :disabled="uploading || exporting || isEnhancement && !enhancementReady" />
 </template>
 
 <script setup lang="ts">
@@ -138,12 +148,27 @@ const videoWidth = ref(0);
 
 const outputFile = computed(() => outputs.value.video?.dataType === "VIDEO" ? outputs.value.video.value : undefined);
 const enhancementData = computed(() => node.data as VideoEnhancementData);
+const isEnhancement = computed(() => !!(enhancementData.value.videoEnhancementDraft || enhancementData.value.videoEnhancementAttempt));
+const editorSource = computed(() => {
+  const batchParent = enhancementData.value.videoEnhancementBatch?.parentId;
+  if (batchParent) return relationFlow.findNode(batchParent);
+  const edges = relationFlow.getEdges.value.filter(edge => edge.target === node.id && edge.targetHandle === "derivedFrom" && edge.sourceHandle === "video");
+  return edges.length === 1 ? relationFlow.findNode(edges[0]!.source) : undefined;
+});
+const editorSourceFile = computed(() => {
+  const output = editorSource.value?.data.outputs?.video;
+  return output?.dataType === "VIDEO" ? output.value : undefined;
+});
 const enhancementSnapshot = computed(() => enhancementData.value.videoEnhancementSnapshot);
+const editorStartedHere = !!enhancementData.value.videoEnhancementDraft;
+const showEditor = computed(() => !!enhancementData.value.videoEnhancementDraft || !enhancementData.value.videoEnhancementAttempt?.direct && ["prepared", "preparationUnknown"].includes(enhancementSnapshot.value?.state ?? ""));
 const enhancementSize = computed(() => {
   const snapshot = enhancementSnapshot.value;
   const result = snapshot?.state === "succeeded" ? snapshot.result?.data?.[0] : undefined;
   if (result?.width && result.height) return sizeKey({ width: result.width, height: result.height });
-  if (snapshot?.preparation?.outputSize === "provider" || enhancementAttempt.value?.request.providerId === "a7w") return "平台决定尺寸";
+  const preset = enhancementAttempt.value?.request.enhancement.options.outputPreset;
+  if (preset && preset !== "default") return preset;
+  if (snapshot?.preparation?.outputSize === "provider" && !preset || enhancementAttempt.value?.request.providerId === "a7w" && enhancementAttempt.value.request.modelId === "topaz-video-upscale") return "平台决定尺寸";
   const options = enhancementAttempt.value?.request.enhancement.options;
   return options ? sizeKey(options) : "";
 });
@@ -171,7 +196,7 @@ watch([getCanvasActive, () => getPersistence?.()?.directory, () => getPersistenc
   if (!active || directory !== previous[1] || canvasPath !== previous[2]) closeEnhancementPreview();
 }, { flush: "sync" });
 
-async function runEnhancementAction(action: "read" | "resume" | "abandon") {
+async function runEnhancementAction(action: "start" | "read" | "resume" | "abandon") {
   if (!getCanvasActive()) return;
   try {
     if (action === "abandon") {
@@ -208,7 +233,7 @@ nodeTools.register({
   }),
   async execute({ path, mimeType }, { signal }) {
     signal?.throwIfAborted();
-    if (enhancementAttempt.value) throw new Error("超分结果节点保留绑定的原任务输出");
+    if (isEnhancement.value) throw new Error("超分节点的输出来自关联的超分任务");
     if (uploading.value || exporting.value) throw new Error("视频处理中，请稍后重试");
     uploading.value = true;
     try {
@@ -235,7 +260,7 @@ async function uploadVideo(event: Event) {
   const input = event.target as HTMLInputElement;
   const file = input.files?.[0];
   input.value = "";
-  if (!file || uploading.value || exporting.value || enhancementAttempt.value) return;
+  if (!file || uploading.value || exporting.value || isEnhancement.value) return;
   const mimeType = getMediaMimeType(file);
   if (!mimeType.startsWith("video/")) return void ElMessage.error("请选择视频文件");
   if (!file.size || file.size > 100 * 1024 * 1024) return void ElMessage.error("视频不能为空且不能超过 100 MB");
@@ -298,7 +323,8 @@ function showError(error: unknown, fallback: string) {
     overflow-wrap: anywhere;
     p { margin: 0; }
     video { width: 100%; max-height: 240px; background: #000; }
-    progress { width: 100%; accent-color: var(--el-color-primary); }
+    .enhancementProgress { display: flex; align-items: center; gap: 8px; }
+    progress { flex: 1; min-width: 0; accent-color: var(--el-color-primary); }
     .enhancementButtons { display: flex; gap: 4px; flex-wrap: wrap; }
     .enhancementButtons .el-button { margin-left: 0; }
     .enhancementError { color: var(--el-color-danger); }

@@ -8,7 +8,8 @@ import buildRoute from "@/core";
 import { errorFromCause } from "@/lib/responseFormat";
 import desktopRequest from "@/lib/desktop";
 import { getRuntimePlatform } from "@/lib/platform";
-import initializePlugins, { installNewBuiltinDirectories } from "@/utils/plugins/initialize";
+import initializePlugins, { installNewBuiltins } from "@/utils/plugins/initialize";
+import { installBundledMediaProviders } from "@/utils/media/bundledProviders";
 import { languageRequest, resolveRequestLocale, runWithLocale, setLocaleFallback, translateError, translateMessage } from "@/lib/i18n";
 import { detectLocale, normalizeLocale } from "@lum/i18n";
 
@@ -20,6 +21,7 @@ export async function createApp({
   nodesRoot,
   extRoot,
   skillsRoot,
+  mediaProvidersRoot,
   agentsRoot,
   pluginRevision,
 }: {
@@ -30,6 +32,7 @@ export async function createApp({
   nodesRoot?: string;
   extRoot?: string;
   skillsRoot?: string;
+  mediaProvidersRoot?: string;
   agentsRoot?: string;
   pluginRevision?: string;
 }) {
@@ -51,7 +54,8 @@ export async function createApp({
   }
   // ACT: 技能和团队只补首次安装，保留用户修改。
   if (dataDirectory && skillsRoot) await initializePlugins(resolve(dataDirectory, "skills"), skillsRoot);
-  if (dataDirectory && skillsRoot) await installNewBuiltinDirectories(resolve(dataDirectory, "skills"), skillsRoot);
+  if (dataDirectory && skillsRoot) await installNewBuiltins(resolve(dataDirectory, "skills"), skillsRoot);
+  if (dataDirectory && mediaProvidersRoot) await installBundledMediaProviders(resolve(dataDirectory, "providers"), mediaProvidersRoot);
   if (dataDirectory && agentsRoot) await initializePlugins(resolve(dataDirectory, "agents"), agentsRoot);
   const app = express();
   app.locals.appVersion = appVersion;

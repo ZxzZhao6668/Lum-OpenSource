@@ -22,6 +22,11 @@ export function hasEnhancementConfiguration(rules: readonly ApiKeyRule[], config
   const apiKey = Object.hasOwn(config, "apiKey") ? config.apiKey : rule.value;
   return typeof apiKey === "string" && !!apiKey.trim();
 }
+// The shipped legacy adapter calculates its receipt locally, without calling a pricing API.
+export function legacyFlashUnitPrice(id: string, model: string, revision: string | undefined) {
+  return id === "a7w" && model === "flashvsr" && revision === "8bf8dca4acbf1fb7039ce63e857a0de1ec92b89665e94b38f8c39213b20f1c18"
+    ? { pointsPerSecond: 8, minimumSeconds: 5, pointsPerQuery: 2 } : undefined;
+}
 function invalid(message: string): never { throw Object.assign(new Error(message), { status: 409 }); }
 function stable(value: unknown): string { return JSON.stringify(value, (_key, item) => item && typeof item === "object" && !Array.isArray(item) ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b))) : item); }
 export async function enhancementProvider(cwd: string, type: "video", request: MediaGenerationRequest,
@@ -41,42 +46,72 @@ export async function enhancementProvider(cwd: string, type: "video", request: M
   const configRevision = createHash("sha256").update(stable(config)).digest("hex");
   if (frozen && (frozen.revision !== revision || frozen.configRevision !== configRevision || stable(frozen.capabilities) !== stable(capabilities))) invalid("供应商代码、配置或模型能力已变化，不能推进原任务");
   const source = await inspectEnhancementFile(cwd, request.enhancement!.source.path, type, Math.min(500000000, capabilities.maxInputBytes), signal);
-  if (request.enhancement.sourceSha256 && request.enhancement.sourceSha256 !== source.metadata.sha256) invalid("原视频内容已变化，请重新读取源并准备报价");
+  if (request.enhancement.sourceSha256 && request.enhancement.sourceSha256 !== source.metadata.sha256) invalid("原视频内容已变化，请重新读取源视频");
   if (frozen && stable(source) !== stable(frozen.source)) invalid("增强源已变化，不能提交或恢复原任务");
   validateEnhancementOptions(source.metadata, request.enhancement!.options, capabilities, type);
   await resolveWorkspacePath(cwd, request.outputDirectory ?? "assets/generated", true);
-  const scoped = await createEnhancementSource(cwd, source, signal);
+  const allowA7wUpload = info.id === "a7w" || (info.id === "a7wSeedance25" && model.id === "flashvsr");
+  const temporaryUploadKey = allowA7wUpload && typeof config.apiKey === "string" ? config.apiKey.trim().replace(/^Bearer\s+/i, "") : undefined;
+  const scoped = await createEnhancementSource(cwd, source, signal, fetch, temporaryUploadKey);
   const provider = await loadMediaProviderSource(info.source, config, signal, undefined, cwd, save, scoped);
-  if (typeof provider.resumeTask !== "function" || (typeof provider.upscaleVideo !== "function" || typeof provider.prepareVideoUpscale !== "function")) invalid("供应商缺少实际增强或同 ID 恢复方法");
+  const direct = !!capabilities.unitPricing;
+  const executable = direct ? typeof provider.startVideoUpscale === "function"
+    : typeof provider.upscaleVideo === "function" && typeof provider.prepareVideoUpscale === "function";
+  if (!executable || typeof provider.resumeTask !== "function") invalid("供应商缺少实际增强或同 ID 恢复方法");
   return { provider, source, scoped, revision, configRevision, capabilities };
 }
 
 export async function executeEnhancement(cwd: string, type: "video", request: MediaGenerationRequest, frozen: FrozenEnhancement,
   task: MediaGenerationTask, signal?: AbortSignal): Promise<GeneratedMedia[]> {
-  const context = await enhancementProvider(cwd, type, request, data => task.save({ providerData: data }), frozen, signal);
+  const context = await enhancementProvider(cwd, type, request, data => {
+    const previous = task.checkpoint.providerData;
+    if (data.kind === "a7wFlashVsr" && previous?.kind === data.kind && previous.taskId === data.taskId
+      && data.stage === "poll" && data.remoteStatus === undefined && previous.remoteStatus === "processing") {
+      data = { ...data, remoteStatus: previous.remoteStatus };
+    }
+    return task.save({ providerData: data, enhancementFileStage: undefined });
+  }, frozen, signal);
+  const source = context.scoped.uploadTemporary ? { ...context.scoped, uploadTemporary: async () => {
+    await task.save({ enhancementFileStage: "upload" });
+    const result = await context.scoped.uploadTemporary!();
+    await task.save({ enhancementFileStage: "accept" });
+    return result;
+  } } : context.scoped;
   const options = request.enhancement!.options;
   const saved = task.checkpoint.files;
   if (saved?.length) {
     const file = saved[0]!;
     const checked = await inspectEnhancementFile(cwd, file.path, type, Math.min(2000000000, frozen.capabilities.maxOutputBytes), signal);
     if (checked.metadata.sha256 !== file.hash) invalid("已验证的增强输出已变化");
-    return [{ path: file.path, mediaType: type, mimeType: checked.metadata.mimeType }];
+    return [{ path: file.path, mediaType: type, mimeType: checked.metadata.mimeType, width: checked.metadata.width, height: checked.metadata.height }];
   }
   let assets: MediaAsset[];
-  if (task.resume) {
+  if (task.resume && task.checkpoint.assets?.length === 1) {
+    assets = task.checkpoint.assets;
+  } else if (task.resume) {
     if (!task.checkpoint.providerData) invalid("缺少同 ID 恢复凭据；不得重新提交增强任务");
     assets = await context.provider.resumeTask!(task.checkpoint.providerData);
+  } else if (context.capabilities.unitPricing) {
+    assets = await context.provider.startVideoUpscale!({ operation: "upscale", model: request.modelId, source, options });
+  } else if (!frozen.quote && legacyFlashUnitPrice(request.providerId, request.modelId, context.revision)) {
+    const input = { operation: "upscale" as const, model: request.modelId, source, options };
+    const preparation = await context.provider.prepareVideoUpscale!(input);
+    assets = await context.provider.upscaleVideo!({ ...input, preparation });
   } else {
     if (!frozen.quote) invalid("缺少已准备的供应商报价");
-    assets = await context.provider.upscaleVideo!({ operation: "upscale", model: request.modelId, source: context.scoped, options, preparation: frozen.quote });
+    assets = await context.provider.upscaleVideo!({ operation: "upscale", model: request.modelId, source, options, preparation: frozen.quote });
   }
   if (assets.length !== 1 || assets[0]?.type !== "url" || assets[0].mediaType !== type) invalid("增强供应商须返回一个可流式下载的结果 URL");
   await task.save({ assets: [assets[0]], assetCount: 1 });
   const output = await downloadEnhancementOutput(cwd, request.outputDirectory ?? "assets/generated", assets[0].url, type,
     frozen.source.metadata, options, frozen.capabilities,
     path => task.save({ partialPaths: [...(task.checkpoint.partialPaths ?? []), path], enhancementFileStage: "download" }), signal,
-    () => task.save({ enhancementFileStage: "validate" }));
+    () => task.save({ enhancementFileStage: "validate" })).catch(async error => {
+      // On the next explicit retry only, ask the original upstream task for a fresh download link.
+      if (task.checkpoint.providerData && /HTTP (401|403|404|410)\b/.test(String(error))) await task.save({ assets: undefined });
+      throw error;
+    });
   const file = { path: output.path, mimeType: output.metadata.mimeType, mediaType: type, index: 0, hash: output.metadata.sha256 };
   await task.save({ files: [file] });
-  return [{ path: file.path, mimeType: file.mimeType, mediaType: type }];
+  return [{ path: file.path, mimeType: file.mimeType, mediaType: type, width: output.metadata.width, height: output.metadata.height }];
 }
