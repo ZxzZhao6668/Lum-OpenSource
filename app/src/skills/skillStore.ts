@@ -1,6 +1,6 @@
 import { writingWorkspace } from '../projects/projectIdentity';
 import { db,loadDoc,saveDoc } from '../data/db';
-import corpus from './lum-writing-prompts.json';
+import corpus from './laper-public.json';
 import {advisorSkills} from './advisorSkills';
 import characterAssetSkills from './characterAssetSkills.json';
 import {creativeSkills} from './creativeSkills';
@@ -16,7 +16,7 @@ const styleSkillIds = new Set(['local-original', ...Object.keys(corpus.stylePres
 const builtins:WritingSkill[]=[
  ...advisorSkills,
  {id:'local-original',name:'保持原文风格',description:'延续现有语气与事实',instruction:'延续原文人称、时态、事实与人物口吻，遵守本次操作要求。',uses:writing,source:'local'},
- ...Object.entries(corpus.stylePresets).map(([id,s])=>({id:`laper-${id}`,name:s.name,description:'Lum 写作文风预设',instruction:s.prompt,uses:writing,source:'local' as const})),
+ ...Object.entries(corpus.stylePresets).map(([id,s])=>({id:`laper-${id}`,name:s.name,description:'Laper 客户端公开文风预设',instruction:s.prompt,uses:writing,source:'laper-public' as const})),
  ...(['character','location','prop'] as const).map(kind=>({id:`local-${kind}`,name:({character:'人物设定图',location:'场景空间图',prop:'道具设计图'})[kind],description:'本地生图 Skill',instruction:({character:'根据人物设定制作清晰人物设定图，明确五官、年龄、发型、衣着与辨识特征，单个人物主体，不添加文字水印。',location:'根据地点设定制作场景空间图，明确建筑、地形、时代、光线和空间层次，不擅自加入主角，不添加文字水印。',prop:'根据道具设定制作道具设计图，明确材质、比例、结构、使用痕迹与辨识特征，简洁背景，不添加文字水印。'})[kind],uses:[`${kind}-image` as SkillUse],source:'local' as const})),
  {id:'local-storyboard',name:'单镜头电影分镜',description:'参考共用资产图，保持人物、地点和道具一致',instruction:'将当前镜头转化为一张电影感单帧画面。严格对应参考图中的人物五官、服饰、地点结构和道具外观，按镜头描述安排景别、机位、构图、动作和光线。只描绘当前镜头，不生成多格漫画、拼贴分镜板、镜头表、字幕或文字水印；不把整场剧情塞进一张图。',uses:['storyboard-image'],source:'local'},
  ...characterAssetSkills as WritingSkill[],

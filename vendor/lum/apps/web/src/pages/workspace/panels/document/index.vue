@@ -14,7 +14,7 @@ import { ElMessage } from "element-plus";
 import type { ExtResource } from "@lum/ext-scaffold/runtime";
 import { useWorkspaceStore } from "@/stores/workspace";
 import { settings, settingsStorage } from "@/stores/settings";
-import useWorkspaceFiles from "@/lib/workspaceFiles";
+import useWorkspaceFiles, { isStoryboardStoragePath } from "@/lib/workspaceFiles";
 import { waitForControlValue } from "@/lib/mcpControl";
 import { isCanvasFile } from "@/pages/workspace/canvasFile";
 import type { DocumentNode, DocumentNodeOptions } from "../canvas/canvasFiles";
@@ -251,6 +251,7 @@ async function openSelectionNow(selection: TreeSelection, signal: AbortSignal, f
   const resource: ExtResource = "filePath" in selection
     ? { kind: "file", directory, path: relativePath(selection.filePath), label: selection.label }
     : { kind: "canvasNode", directory, path: relativePath(selection.canvasPath), nodeId: selection.nodeId, label: selection.label };
+  if (resource.kind === "file" && isStoryboardStoragePath(resource.path, directory)) throw new Error("请在分镜面板打开分镜作品");
   if (resource.kind === "file" && /\.json$/i.test(resource.path) && await isCanvasFile(useWorkspaceFiles(directory), resource.path)) {
     throw new Error("画布文件请展开后打开节点，不能作为普通文本编辑");
   }
@@ -473,6 +474,7 @@ async function openSearchResult(location: { path: string; line: number; column: 
 async function replaceSearchFile(path: string, expectedText: string, nextText: string) {
   if (!directory || workspace.project?.directory !== directory || changingFiles) throw new Error("工作区或文件正在变更，请重新搜索");
   path = relativePath(path);
+  if (isStoryboardStoragePath(path, directory)) throw new Error("请在分镜面板修改分镜作品");
   changingFiles = true;
   fileRevision++;
   try {
@@ -670,7 +672,7 @@ defineExpose({ ready, flushSave, cancelSave, getDocument, openDocument, writeDoc
   box-sizing: border-box;
   width: 100%;
   height: 100%;
-  padding-top: 60px;
+  padding-top: var(--workspace-panel-top, 60px);
   padding-right: var(--agentWidth, 0px);
   overflow: hidden;
   background: var(--el-bg-color);

@@ -22,7 +22,7 @@ export async function syncSceneCards(root: HTMLElement, episodeId = 'ep_001') {
     const description = node('p');
     description.dataset.sceneDescription = '';
     const actions = node('div', '', 'lumSceneActions');
-    for (const [id, label] of [['preview', '查看剧本片段'], ['edit', '编辑'], ['canvas', '打开画布']]) {
+    for (const [id, label] of [['preview', '查看剧本片段'], ['edit', '编辑'], ['canvas', '去画布制作']]) {
       const button = node('button', label, 'localButton');
       button.type = 'button';
       button.dataset.sceneAction = id;

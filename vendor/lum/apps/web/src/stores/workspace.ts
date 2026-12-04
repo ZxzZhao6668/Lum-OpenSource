@@ -55,7 +55,11 @@ export const useWorkspaceStore = defineStore("workspace", () => {
   }
 
   function activateEmbeddedProject(directory: string) {
-    embeddedProject.value = { directory, name: directory.split(/[\\/]/).filter(Boolean).at(-1) || directory, lastOpenedAt: Date.now() };
+    const folder = directory.split(/[\\/]/).filter(Boolean).at(-1);
+    const savedName = projectList.value.find(project => project.directory === directory)?.name.trim();
+    // 关联项目的目录末段是内部编号，名称由主界面或已保存的项目记录提供。
+    const name = savedName && savedName !== folder ? savedName : "";
+    embeddedProject.value = { directory, name, lastOpenedAt: Date.now() };
     pendingAgentMessage.value = null;
   }
 

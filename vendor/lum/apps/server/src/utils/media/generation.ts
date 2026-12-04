@@ -1,4 +1,5 @@
 import { t, translateMessage } from "@/lib/i18n";
+import { hasDirectEnhancementPricing } from "@lum/tools-scaffold/runtime";
 import { mkdir, readFile, realpath, stat, unlink } from "@lum/file";
 import { join, relative } from "node:path";
 import { createHash } from "node:crypto";
@@ -7,12 +8,14 @@ import type { GeneratedMedia, MediaGenerationRequest, MediaModel, MediaReference
 import { isSeedance25Model } from "@lum/node-shared/mediaTypes";
 import conf from "@/utils/conf";
 import { withDefaultModels } from "@/lib/defaultModels";
-import { getMediaProvider, listMediaProviders, loadMediaProviderSource } from "@/utils/media/provider";
+import { accountVideoUpscaleModels, getMediaProvider, listMediaProviders, loadMediaProviderSource } from "@/utils/media/provider";
 import { lockWorkspaceFiles, resolveWorkspacePath, writeWorkspaceFile } from "@/utils/workspace/files";
 import { beginGeneration, getProviderPrice } from "@/utils/media/billing";
 import { detectMimeType, readPriceReference, readVideoEditReference } from "@/utils/media/priceReference";
 import { hasEnhancementConfiguration, legacyFlashUnitPrice } from "./enhancement";
 import { prepareVideoReferenceImage } from "./videoReferenceImage";
+import { generateMcpImages, listMcpImageModels, mcpImageProviderId, resolveMcpImageModel } from "./mcpImages";
+import { downloadPublicFile } from "@/utils/workspace/download";
 
 const maxMediaSize = 100 * 1024 * 1024;
 export type MediaGenerationCheckpoint = {
@@ -51,13 +54,30 @@ function imageOptions(value: unknown, pattern: RegExp) {
   return Array.isArray(value) ? [...new Set(value.filter((item): item is string => typeof item === "string" && item.length <= 64 && item === item.trim() && pattern.test(item)))] : undefined;
 }
 
-export async function listMediaModels(): Promise<MediaModel[]> {
+export async function listMediaModels(operation?: MediaOperation, warnings: string[] = []): Promise<MediaModel[]> {
   const installedProviders = await listMediaProviders();
   const configs = conf.get("settings", {}).mediaProviderConfigs as Record<string, Record<string, unknown>> | undefined;
-  return withDefaultModels(installedProviders.flatMap(provider => provider.models.flatMap(model => {
+  const catalogs = await Promise.all(installedProviders.map(async provider => {
+    if (!("supportsUpscaleCatalog" in provider) || !provider.supportsUpscaleCatalog) return provider;
+    const config = configs?.[provider.id] ?? {};
+    if (!hasEnhancementConfiguration(provider.rules, config)) return provider;
+    const other = provider.models.filter(model => model.operation !== "upscale");
+    if (operation !== "upscale") return { ...provider, models: other };
+    try {
+      const info = await getMediaProvider(provider.id);
+      if (provider.revision !== info.revision) throw new Error("供应商已更新，请刷新");
+      const authorized = await accountVideoUpscaleModels(info, config);
+      if (!authorized.length) warnings.push(`${provider.label}：当前账号没有可用的超分模型。`);
+      return { ...provider, models: [...other, ...authorized] };
+    } catch (error) {
+      warnings.push(`${provider.label}：${error instanceof Error ? error.message : "读取账号超分模型失败，请刷新"}`);
+      return { ...provider, models: other };
+    }
+  }));
+  const installedModels = catalogs.flatMap(provider => provider.models.flatMap(model => {
     if (model.type !== "image" && model.type !== "video" && model.type !== "audio") return [];
     if (model.operation === "upscale" && model.type !== "video") return [];
-    const direct = "supportsDirectUpscale" in provider && provider.supportsDirectUpscale === true && !!model.enhancementCapabilities?.unitPricing;
+    const direct = "supportsDirectUpscale" in provider && provider.supportsDirectUpscale === true && hasDirectEnhancementPricing(model.enhancementCapabilities);
     const prepared = "supportsUpscaleVideo" in provider && provider.supportsUpscaleVideo && "supportsEnhancementPreparation" in provider && provider.supportsEnhancementPreparation;
     const legacyPrice = legacyFlashUnitPrice(provider.id, model.id, "revision" in provider ? provider.revision : undefined);
     const capability = model.enhancementCapabilities;
@@ -75,7 +95,9 @@ export async function listMediaModels(): Promise<MediaModel[]> {
         imageRatios: imageOptions(model.imageRatios, /^[1-9]\d{0,3}:[1-9]\d{0,3}$/),
       } : {}),
     } as MediaModel];
-  })));
+  }));
+  const models = withDefaultModels([...installedModels, ...listMcpImageModels()]);
+  return operation ? models.filter(model => (model.operation ?? "generate") === operation) : models;
 }
 
 async function readReferenceBytes(cwd: string, reference: MediaReference, mediaType: string, signal?: AbortSignal) {
@@ -153,11 +175,15 @@ async function downloadAsset(url: string, signal?: AbortSignal) {
   return { bytes: Buffer.concat(chunks, size), mimeType: response.headers.get("content-type") ?? "" };
 }
 
-async function assetBytes(asset: MediaAsset, mediaType: "image" | "video" | "audio", signal?: AbortSignal) {
+async function assetBytes(asset: MediaAsset, mediaType: "image" | "video" | "audio", signal?: AbortSignal, mcpImage = false) {
   if (!asset || asset.mediaType !== mediaType) invalid("供应商返回的媒体类型不正确");
   let bytes: Uint8Array;
   let mimeType = asset.mimeType ?? "";
-  if (asset.type === "url") {
+  if (asset.type === "url" && mcpImage) {
+    const deadline = AbortSignal.timeout(120_000);
+    bytes = await downloadPublicFile(asset.url, { signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
+      maxBytes: maxMediaSize, label: "MCP 生成图片", httpsOnly: true, accept: "image/*" });
+  } else if (asset.type === "url") {
     const result = await downloadAsset(asset.url, signal);
     bytes = result.bytes;
     const responseMimeType = result.mimeType.split(";")[0].trim().toLowerCase();
@@ -172,9 +198,17 @@ async function assetBytes(asset: MediaAsset, mediaType: "image" | "video" | "aud
     bytes = asset.data;
   } else { return invalid("供应商返回了无效的媒体结果"); }
   if (!bytes.byteLength || bytes.byteLength > maxMediaSize) invalid("生成文件为空或超过 100 MB");
-  mimeType = detectMimeType(bytes, mimeType);
+  mimeType = mcpImage ? await verifyMcpImage(bytes) : detectMimeType(bytes, mimeType);
   if (!mimeType.startsWith(`${mediaType}/`) || !mediaExtensions[mimeType]) invalid("生成结果不是支持的图片、视频或音频格式");
   return { bytes, mimeType };
+}
+
+async function verifyMcpImage(bytes: Uint8Array) {
+  const mimeType = detectMimeType(bytes, "");
+  if (!mimeType.startsWith("image/") || !mediaExtensions[mimeType]) invalid("MCP 图片内容不是可识别的图片格式");
+  const metadata = await new Bun.Image(bytes).metadata();
+  if (!metadata.width || !metadata.height) invalid("无法读取 MCP 图片的尺寸");
+  return mimeType;
 }
 
 function resumableAssets(assets: MediaAsset[], mediaType: "image" | "video" | "audio") {
@@ -272,6 +306,10 @@ async function preparePriceRequest(directory: string | undefined, mediaType: "im
 
 export async function getMediaPrice(directory: string | undefined, mediaType: "image" | "video" | "audio", request: MediaGenerationRequest, signal?: AbortSignal) {
   signal?.throwIfAborted();
+  if (request.providerId === mcpImageProviderId) {
+    resolveMcpImageModel(request, mediaType);
+    return null;
+  }
   if (request.operation === "upscale") {
     if (mediaType !== "video") invalid("当前仅支持视频超分");
     return null;
@@ -313,7 +351,9 @@ export async function generateMedia(
     return Array.from({ length: checkpoint.assetCount }, (_, index) => saved.get(index)!);
   }
   let finish = () => {};
+  const mcpImage = request.providerId === mcpImageProviderId;
   const resumeAssets = async () => {
+    if (mcpImage) invalid("此 MCP 图片任务没有可继续下载的结果，请先核对服务端任务状态");
     const provider = await configuredProvider(request, mediaType, signal, directory, task, true);
     if (!checkpoint?.providerData || !provider.resumeTask) invalid("该任务没有可恢复的供应商凭据，不能重新提交生成");
     finish();
@@ -329,6 +369,17 @@ export async function generateMedia(
     let assets: MediaAsset[] | undefined;
     if (task?.resume) {
       assets = checkpoint?.assets ?? await resumeAssets();
+    } else if (mcpImage) {
+      const binding = resolveMcpImageModel(request, mediaType);
+      const images: string[] = [];
+      for (const reference of request.images ?? []) {
+        const { bytes } = await readReferenceBytes(directory, reference, "image", signal);
+        const mimeType = await verifyMcpImage(bytes);
+        images.push(`data:${mimeType};base64,${bytes.toString("base64")}`);
+      }
+      signal?.throwIfAborted();
+      providerInvoked = true;
+      assets = await generateMcpImages(binding, request, binding.inputs.images ? images : undefined, signal);
     } else {
       const provider = await configuredProvider(request, mediaType, signal, directory, task);
       const generate = mediaType === "image" ? provider.generateImage : mediaType === "video" ? request.operation === "edit" ? provider.editVideo : provider.generateVideo : provider.generateAudio;
@@ -366,7 +417,7 @@ export async function generateMedia(
       const existing = saved.get(index);
       if (existing) { result.push(existing); continue; }
       let content: Awaited<ReturnType<typeof assetBytes>>;
-      try { content = await assetBytes(assets[index]!, mediaType, signal); }
+      try { content = await assetBytes(assets[index]!, mediaType, signal, mcpImage); }
       catch (cause) {
         if (refreshed || !checkpoint?.providerData || (cause as { code?: string } | null)?.code !== "MEDIA_ASSET_URL_EXPIRED") throw cause;
         // 下载地址过期时只重新查询原任务一次，不重提生成，也不无限重试同一失效地址。

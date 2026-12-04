@@ -13,6 +13,7 @@
     "./media/apiMart": "./src/media/apiMart.ts",
     "./media/metaso": "./src/media/metaso.ts",
     "./media/compshare": "./src/media/compshare.ts",
-    "./media/officialTopaz": "./src/media/officialTopaz.ts"
+    "./media/officialTopaz": "./src/media/officialTopaz.ts",
+    "./media/a7w": "./src/media/a7w.ts"
   }
 }

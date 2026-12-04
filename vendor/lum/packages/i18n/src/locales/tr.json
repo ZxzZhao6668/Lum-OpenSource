@@ -1,4 +1,12 @@
 {
+  "火山引擎 TOS": "Volcengine TOS",
+  "使用星立方超分时，提交后会将没有公网链接的原片上传到此存储桶。": "Starcube ile çözünürlük artırma isteği gönderdiğinizde herkese açık bağlantısı olmayan kaynak videolar bu depolama alanına yüklenir.",
+  "地域 (Region)": "Bölge",
+  "存储桶 (Bucket)": "Depolama alanı (bucket)",
+  "对象前缀 (Prefix)": "Nesne ön eki",
+  "两项密钥留空可沿用已保存的凭据。": "Kayıtlı kimlik bilgilerini kullanmaya devam etmek için her iki anahtar alanını da boş bırakın.",
+  "移除 TOS 配置并停用自动上传？": "TOS yapılandırması kaldırılsın ve otomatik yükleme kapatılsın mı?",
+  "移除配置": "Yapılandırmayı kaldır",
   "\n…响应已截断": "\n…yanıt kesildi",
   "\n[结果过长，已截断；请读取工作区产物]": "\n[Sonuç çok uzun olduğu için kesildi; lütfen çalışma alanındaki çıktı dosyasını okuyun]",
   "\n[模型输出达到长度限制，任务可能未完成]": "\n[Model çıktısı uzunluk sınırına ulaştığından görev tamamlanamayabilir]",

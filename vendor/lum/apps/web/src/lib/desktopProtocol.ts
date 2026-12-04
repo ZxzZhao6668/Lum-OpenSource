@@ -3,6 +3,7 @@ import { t, translate } from "@lum/i18n/vue";
 import { h } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { invalidateNodeModels } from "@lum/nodes-scaffold/nodeAi";
+import { showNodeSetup } from "../components/settings/installPluginFile";
 import type { PluginInstallRequest, PluginInstallType } from "@lum/server/desktop";
 
 declare global {
@@ -54,6 +55,7 @@ export function registerDesktopProtocol() {
       if (data?.code !== 200) throw new Error(typeof data?.message === "string" && data.message.trim() ? data.message : "安装接口返回的响应无效，无法确认安装结果。请先检查插件列表，若未安装，请重启或更新 Lum 后重试。");
       if (typeof data.data?.name !== "string" || !data.data.name.trim()) throw new Error("安装接口未返回有效的插件名称，请先检查插件列表，确认插件是否已安装。");
       if (request.type === "provider") invalidateNodeModels("media");
+      showNodeSetup(request.type, data.data.name);
       window.dispatchEvent(new CustomEvent("lum:plugin-installed", { detail: { type: request.type, name: data.data.name } }));
       if (request.type === "ext") window.dispatchEvent(new CustomEvent("lum:ext-updated", { detail: { name: data.data.name } }));
       ElMessage({ type: "success", message: `${labels[request.type]}已安装` });

@@ -1,20 +1,13 @@
-.dsh-lum-header .canvasProjectTrigger {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  max-width: min(45vw, 280px);
-  font-weight: 600;
-  color: var(--lum-text, #171a19);
-}
-.canvasProjectTrigger span:first-child,
 .canvasProjectCard strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .canvasProjectDialog {
   position: fixed;
-  inset: var(--picker-top, 48px) auto auto min(var(--picker-left, 12px), max(12px, calc(100vw - 388px)));
+  --picker-clamped-top: min(var(--picker-top, 54px), 40dvh);
+  inset-block-start: var(--picker-clamped-top);
+  inset-inline-end: 12px;
   box-sizing: border-box;
   width: min(376px, calc(100vw - 24px));
   max-width: none;
-  max-height: calc(100dvh - var(--picker-top, 48px) - 12px);
+  max-height: calc(100dvh - var(--picker-clamped-top) - 12px);
   margin: 0;
   padding: 14px;
   border: 1px solid var(--lum-line, #dce4df);
@@ -47,7 +40,10 @@
 .canvasProjectDialog button:focus-visible { outline: 2px solid var(--lum-link, #398353); outline-offset: 1px; }
 .canvasProjectDialog button:disabled { cursor: default; }
 .canvasProjectList { max-height: min(42dvh, 330px); overflow-y: auto; }
+.canvasProjectRow { display: flex; align-items: center; gap: 6px; }
 .canvasProjectDialog .canvasProjectCard {
+  flex: 1;
+  min-width: 0;
   width: 100%;
   display: grid;
   grid-template-columns: 54px minmax(0, 1fr) auto;
@@ -55,7 +51,9 @@
   gap: 9px;
   padding: 6px;
   text-align: start;
+  border-radius: 8px;
 }
+.canvasProjectDialog .canvasProjectCard:hover:not(:disabled) { background: var(--lum-hover, #f3f6f4); }
 .canvasProjectDialog .canvasProjectCard[aria-current="true"] { background: var(--lum-hover, #f3f6f4); }
 .canvasProjectCard strong, .canvasProjectCard small { display: block; }
 .canvasProjectCard small, .canvasProjectCurrent { color: var(--lum-muted, #59675f); font-size: 11px; }
@@ -70,3 +68,35 @@
   background: var(--lum-hover, #f3f6f4);
 }
 .canvasProjectCover img { width: 100%; height: 100%; object-fit: cover; }
+
+.canvasProjectTrashAction,
+.canvasProjectTrashConfirm {
+  flex: none;
+  min-height: 32px;
+  border-radius: 8px;
+  padding: 5px 8px;
+  white-space: nowrap;
+}
+.canvasProjectTrashAction {
+  color: var(--lum-muted, #59675f);
+  font-size: 11px;
+}
+.canvasProjectTrashAction:hover:not(:disabled),
+.canvasProjectTrashConfirm {
+  color: var(--lum-danger, light-dark(#a42d26, #ff938b));
+  background: color-mix(in srgb, currentColor 11%, transparent);
+}
+.canvasProjectTrashConfirm:hover:not(:disabled) { background: color-mix(in srgb, currentColor 19%, transparent); }
+.canvasProjectTrashAction:disabled,
+.canvasProjectTrashConfirm:disabled { opacity: .55; }
+.canvasProjectDialog footer { flex-wrap: wrap; }
+
+@media (max-width: 420px) {
+  .canvasProjectDialog .canvasProjectCard {
+    grid-template-columns: 40px minmax(0, 1fr);
+    column-gap: 6px;
+    row-gap: 2px;
+  }
+  .canvasProjectCover { width: 40px; height: 34px; }
+  .canvasProjectCurrent { grid-column: 2; }
+}

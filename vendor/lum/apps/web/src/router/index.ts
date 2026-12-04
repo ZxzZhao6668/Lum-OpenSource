@@ -21,9 +21,9 @@ const router = createRouter({
     {
       path: "/embeddedWorkspace",
       component: () => import("@/pages/home/index.vue"),
-      beforeEnter: async () => {
+      beforeEnter: async (to) => {
         useWorkspaceStore().activateEmbeddedProject(await prepareEmbeddedWorkspace(embeddedProjectId()));
-        return { path: "/workspace", replace: true };
+        return { path: "/workspace", query: { linkedProject: "1", ...(to.query.panel === "storyboard" ? { panel: "storyboard" } : {}) }, replace: true };
       },
     },
     {
@@ -33,9 +33,10 @@ const router = createRouter({
     {
       path: "/workspace",
       component: () => import("@/pages/workspace/index.vue"),
-      beforeEnter: async () => {
+      beforeEnter: async (to) => {
         const workspace = useWorkspaceStore();
-        if (embeddedHostOrigin() && !workspace.embeddedProject) {
+        const linkedProject = to.query.linkedProject === "1" && new URLSearchParams(location.search).has("project");
+        if ((embeddedHostOrigin() || linkedProject) && !workspace.embeddedProject) {
           workspace.activateEmbeddedProject(await prepareEmbeddedWorkspace(embeddedProjectId()));
         }
       },

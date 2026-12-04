@@ -1,6 +1,8 @@
 <template>
   <nodeSkeleton
     v-bind="nodeProps"
+    mediaFrame
+    :mediaFrameSrc="previewUrl"
     v-model:bottomVisible="node.selected"
     :topVisible="node.selected"
     topWidth="max-content"
@@ -8,7 +10,7 @@
     :downloadName="outputFile?.url.split(/[\\/]/).at(-1)"
     @fullscreen="player?.enterFullscreen()"
     :bottomWidth="660"
-    :style="{ width: previewUrl && videoWidth ? `${videoWidth + 18}px` : undefined }">
+    :style="{ width: previewUrl && videoWidth ? `${videoWidth + 2}px` : undefined }">
     <template #topActions>
       <videoEnhancementEntry :node="node" :file="outputFile" :disabled="generating || deleting || uploading || actions?.processing" />
       <el-button :icon="IconMusic" text :disabled="!outputFile || generating || deleting || uploading || actions?.processing" @click.stop="actions?.open('extractAudio')">提取音轨</el-button>

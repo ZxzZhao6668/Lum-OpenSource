@@ -18,8 +18,6 @@ html[data-lum-theme][data-lum-glass] {
   .el-dropdown-menu__item:not(.is-disabled):hover,.el-select-dropdown__item.is-hovering { background:var(--lum-selected-glass);color:var(--lum-text);box-shadow:inset 0 0 0 1px var(--lum-glass-line); }
   .settings .settingsItem:hover,.settings .settingsItem[aria-pressed="true"],.el-select-dropdown__item.is-selected { background:var(--lum-selected-glass);color:var(--lum-text);box-shadow:inset 0 0 0 1px var(--lum-glass-line),inset 0 1px var(--lum-glass-highlight); }
   .nodeSkeleton .contentCard { background:var(--lum-glass-sheen),var(--lum-glass-panel);border-color:var(--lum-glass-line);box-shadow:var(--lum-glass-shadow); }
-  .virtualStagePage { background:radial-gradient(ellipse at 15% 0%,var(--lum-selected-glass),transparent 65%),var(--lum-canvas); }
-  .virtualStagePage .stageCreate,.virtualStagePage .stageCard,.virtualStagePage .stageEmpty { background:var(--lum-glass-sheen),var(--lum-glass-panel);border-color:var(--lum-glass-line);box-shadow:var(--lum-glass-shadow);backdrop-filter:var(--lum-glass-filter); }
 }
 
 html[data-lum-theme] {

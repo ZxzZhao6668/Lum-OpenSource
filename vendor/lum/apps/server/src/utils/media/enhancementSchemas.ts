@@ -1,13 +1,22 @@
 import { z } from "zod";
 
 export const enhancementCapabilitiesSchema = z.strictObject({
+  requiresPublicSourceUrl: z.boolean().optional(),
   outputSize: z.literal("provider").optional(),
   unitPricing: z.strictObject({
     pointsPerSecond: z.number().finite().nonnegative(), minimumSeconds: z.number().finite().nonnegative(), pointsPerQuery: z.number().finite().nonnegative(),
   }).optional(),
+  routePricing: z.strictObject({
+    currency: z.literal("CNY"), minimumAmount: z.number().finite().nonnegative(), minimumSeconds: z.number().finite().nonnegative(),
+    sourceTiers: z.array(z.strictObject({ id: z.string().min(1).max(80), minPixels: z.number().int().nonnegative().max(1024000000) })).min(2).max(64),
+    rates: z.record(z.string().min(1).max(80), z.record(z.string().min(1).max(80), z.number().finite().nonnegative())),
+  }).refine(({ sourceTiers }) => sourceTiers.some(tier => tier.minPixels === 0)
+    && new Set(sourceTiers.map(tier => tier.id)).size === sourceTiers.length
+    && new Set(sourceTiers.map(tier => tier.minPixels)).size === sourceTiers.length).optional(),
   outputPresets: z.array(z.strictObject({
     id: z.string().min(1).max(80), label: z.string().min(1).max(100),
-    pointsPerSecond: z.number().finite().nonnegative(), scale: z.number().finite().min(1).max(16).optional(),
+    pointsPerSecond: z.number().finite().nonnegative().optional(), scale: z.number().finite().min(1).max(16).optional(),
+    shortEdge: z.number().int().positive().max(32000).optional(),
   })).min(1).max(64).refine(items => new Set(items.map(item => item.id)).size === items.length).optional(),
   bitRateRange: z.strictObject({ min: z.number().int().positive(), max: z.number().int().positive(), default: z.number().int().positive() })
     .refine(range => range.min <= range.default && range.default <= range.max).optional(),
@@ -24,7 +33,9 @@ export const enhancementCapabilitiesSchema = z.strictObject({
   interpolation: z.array(z.enum(["none", "apollo"])).min(1).max(2),
   slowMotion: z.array(z.number().int().min(1).max(16)).min(1).max(16),
   audio: z.array(z.enum(["preserve", "mute"])).min(1).max(2),
-}).refine(value => value.minFps <= value.maxFps);
+}).refine(value => value.minFps <= value.maxFps)
+  .refine(({ routePricing, outputPresets, unitPricing }) => !routePricing || (!unitPricing && !!outputPresets?.length
+    && outputPresets.every(preset => routePricing.sourceTiers.some(tier => tier.id === preset.id))));
 
 export const enhancementOptionsSchema = z.strictObject({
   outputPreset: z.string().min(1).max(80).optional(), bitRate: z.number().int().positive().optional(),

@@ -125,8 +125,10 @@
         "@lum/i18n": "workspace:*",
         "@lum/model-icons": "workspace:*",
         "@lum/node-shared": "workspace:*",
+        "@lum/node-shot-script": "workspace:*",
         "@lum/node-text": "workspace:*",
         "@lum/node-video": "workspace:*",
+        "@lum/node-video-generation": "workspace:*",
         "@lum/nodes-scaffold": "workspace:*",
         "@lum/providers": "workspace:*",
         "@lum/server": "workspace:*",
@@ -724,7 +726,7 @@
     },
     "packages/nodes/videoGenerationNode": {
       "name": "@lum/node-video-generation",
-      "version": "2.3.2",
+      "version": "2.3.7",
       "dependencies": {
         "@tabler/icons-vue": "^3.46.0",
       },
@@ -744,7 +746,7 @@
     },
     "packages/nodes/videoNode": {
       "name": "@lum/node-video",
-      "version": "2.0.1",
+      "version": "2.0.3",
       "dependencies": {
         "@tabler/icons-vue": "^3.46.0",
       },

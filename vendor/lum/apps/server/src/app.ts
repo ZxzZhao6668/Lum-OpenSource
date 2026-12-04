@@ -83,6 +83,10 @@ export async function createApp({
   app.use(["/api/workspaces/files/write", "/api/assets/save"], express.raw({ type: "application/octet-stream", limit: "100mb" }));
   app.use(express.json({ limit: "100mb" }));
   app.use(express.urlencoded({ extended: true, limit: "100mb" }));
+  // body-parser 的错误可携带原始请求体，TOS 凭据不能进入错误日志或响应。
+  app.use("/api/config/tos", (err: Error & { status?: number }, _req: Request, _res: Response, next: NextFunction) => {
+    next(Object.assign(new Error("无法解析 TOS 配置请求"), { status: err.status ?? 400 }));
+  });
   app.use("/api/desktop", desktopRequest);
 
   const router = await import("@/router");

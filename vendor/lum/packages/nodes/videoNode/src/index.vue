@@ -1,12 +1,17 @@
 <template>
   <nodeSkeleton
     v-bind="nodeProps"
-    :topVisible="node.selected"
+    mediaFrame
+    :mediaFrameSrc="previewUrl"
+    :mediaFrameSize="enhancementMediaSize"
+    :class="{ enhancementNode: isEnhancement }"
+    :label="displayLabel"
+    :topVisible="node.selected && (!isEnhancement || enhancementReady)"
     topWidth="max-content"
     :downloadUrl="exporting ? '' : previewUrl"
     :downloadName="outputFile?.url.split(/[\\/]/).at(-1)"
-    :fullscreenVisible="!isEnhancement"
-    :style="{ width: isEnhancement ? '340px' : previewUrl && videoWidth ? `${videoWidth + 18}px` : undefined }"
+    :fullscreenVisible="!isEnhancement || enhancementReady"
+    :style="{ width: isEnhancement ? '350px' : previewUrl && videoWidth ? `${videoWidth + 2}px` : undefined }"
     @fullscreen="player?.enterFullscreen()">
     <template #topActions>
       <videoEnhancementEntry v-if="!isEnhancement || enhancementReady" :node="node" :file="outputFile" :disabled="uploading || exporting || actions?.processing" />
@@ -38,16 +43,60 @@
         </template>
       </el-dropdown>
     </template>
-    <div class="videoContent nopan">
+    <template #canvasOverlay>
+      <div v-if="isEnhancement" v-show="node.selected" class="floatingSlot enhancementBelow nodrag nopan nowheel" @pointerdown.stop @mousedown.stop @dblclick.stop @keydown.stop @contextmenu.stop>
+        <div v-if="editorSource && (editorStartedHere || showEditor) && (enhancementData.videoEnhancementDraft || enhancementOwned)" v-show="showEditor">
+          <videoEnhancementEntry :node="editorSource" :file="editorSourceFile" :target="node" inline />
+        </div>
+        <p v-if="!enhancementAttempt && !editorSource" class="enhancementHint" role="status">连接一个有视频输出的源节点，或等待源视频生成。</p>
+        <div v-if="enhancementReady" class="enhancementResultActions">
+          <videoEnhancementEntry :node="node" :file="outputFile" editable />
+          <el-button size="small" text @click="revealEnhancementResult">打开所在文件夹</el-button>
+          <span v-if="previewUrl && previewError" class="enhancementError" role="status">{{ previewError }}</span>
+        </div>
+        <details v-if="enhancementAttempt" class="enhancementDetails">
+          <summary>任务详情</summary>
+          <div>
+            <p>{{ enhancementAttempt.modelLabel }} · {{ enhancementSize }}</p>
+            <p v-if="enhancementAttempt.unitPricing">{{ enhancementAttempt.unitPricing.pointsPerSecond }} 点/秒 · 最低 {{ enhancementAttempt.unitPricing.minimumSeconds }} 秒 · 供应商查询 {{ enhancementAttempt.unitPricing.pointsPerQuery }} 点/次</p>
+            <p v-if="enhancementSnapshot?.externalTaskId">供应商任务号 {{ enhancementSnapshot.externalTaskId }}</p>
+            <template v-if="enhancementOwned && !enhancementReady">
+              <el-button v-if="enhancementAttempt.direct && enhancementView.missing && !enhancementSnapshot && !enhancementData.videoEnhancementIntent" size="small" :disabled="!getCanvasActive() || enhancementView.busy" @click="runEnhancementAction('start')">开始超分</el-button>
+              <el-button size="small" :disabled="!getCanvasActive() || enhancementView.busy || enhancementView.saving" @click="runEnhancementAction('read')">查看本地状态</el-button>
+              <el-button v-if="enhancementSnapshot?.state === 'interrupted' && enhancementSnapshot.resumable" size="small" :disabled="!getCanvasActive() || enhancementView.busy" @click="runEnhancementAction('resume')">恢复原任务</el-button>
+            </template>
+          </div>
+        </details>
+      </div>
+    </template>
+    <div class="videoContent nopan" :class="{ enhancementPreview: isEnhancement }">
       <div v-if="exporting" class="exportLoading" role="status" aria-label="视频导出中">
         <el-progress type="circle" :percentage="exportProgress" :width="64" :strokeWidth="3" />
         <span>正在导出视频</span>
       </div>
       <videoPlayer
-        v-else-if="previewUrl && !enhancementAttempt"
+        v-else-if="previewUrl"
         ref="player"
         :src="previewUrl"
+        :label="isEnhancement ? '已保存的超分视频' : '节点视频'"
         @loadedmetadata="resizeVideo" />
+      <div v-else-if="isEnhancement" class="enhancementPlaceholder">
+        <template v-if="enhancementAttempt">
+          <div class="enhancementState" role="status" aria-live="polite">
+            <span v-if="enhancementProcessing" class="enhancementSignal" aria-hidden="true"></span>
+            <strong>{{ enhancementReady ? (previewLoading ? '正在打开超分视频' : '超分视频已保存') : enhancementOwned ? enhancementStatus(node) : '此节点不拥有原超分任务' }}</strong>
+            <template v-if="enhancementPercent !== undefined">
+              <span class="enhancementPercent">{{ enhancementPercent }}%</span>
+              <progress :value="enhancementPercent" max="100" aria-label="超分进度" />
+            </template>
+            <span v-if="enhancementMessage" class="enhancementError">{{ enhancementMessage }}</span>
+            <button v-if="enhancementReady && !previewLoading" class="previewAction nodrag nopan" type="button" @click.stop="openEnhancementPreview">打开预览</button>
+          </div>
+          <button v-if="canAbandon" class="cancelEnhancement nodrag nopan" type="button" :disabled="!getCanvasActive() || enhancementView.busy"
+            title="停止本地追踪，供应商可能继续处理和计费" @click.stop="runEnhancementAction('abandon')">取消任务</button>
+        </template>
+        <span v-else class="emptyVideoHint">配置参数生成高清视频</span>
+      </div>
       <input v-if="!isEnhancement" ref="fileInput" class="fileInput" type="file" accept="video/*" aria-label="选择视频" :disabled="uploading || exporting" @change="uploadVideo" />
       <el-button
         v-if="!isEnhancement && !exporting && !outputs.video"
@@ -59,34 +108,6 @@
         aria-label="上传视频"
         @dblclick.stop
         @click.stop="fileInput?.click()">上传</el-button>
-      <div v-if="isEnhancement" class="enhancementCard nodrag nopan nowheel" @pointerdown.stop @keydown.stop>
-        <div v-if="editorSource && (editorStartedHere || showEditor) && (enhancementData.videoEnhancementDraft || enhancementOwned)" v-show="showEditor">
-          <videoEnhancementEntry :node="editorSource" :file="editorSourceFile" :target="node" inline />
-        </div>
-        <p v-if="!enhancementAttempt && !editorSourceFile" role="status">连接一个有视频输出的源节点，或等待源视频生成。</p>
-        <p v-if="enhancementAttempt">{{ enhancementAttempt.modelLabel }} · {{ enhancementSize }}</p>
-        <p v-if="enhancementAttempt?.unitPricing">{{ enhancementAttempt.unitPricing.pointsPerSecond }} 点/秒 · 最低 {{ enhancementAttempt.unitPricing.minimumSeconds }} 秒 · 供应商查询 {{ enhancementAttempt.unitPricing.pointsPerQuery }} 点/次</p>
-        <p v-if="enhancementSnapshot?.externalTaskId">供应商任务号 {{ enhancementSnapshot.externalTaskId }}</p>
-        <p v-if="enhancementAttempt" role="status">{{ !enhancementOwned && !enhancementReady ? '此节点不拥有原超分任务' : enhancementStatus(node) }}</p>
-        <p v-if="enhancementMessage" class="enhancementError" role="status">{{ enhancementMessage }}</p>
-        <div v-if="enhancementSnapshot?.state === 'running'" class="enhancementProgress">
-          <progress :value="enhancementView.progress?.percent" max="100" aria-label="超分进度" />
-          <span v-if="enhancementView.progress?.percent !== undefined">{{ enhancementView.progress.percent }}%</span>
-        </div>
-        <div v-if="enhancementReady" class="enhancementButtons">
-          <videoEnhancementEntry :node="node" :file="outputFile" editable />
-          <el-button v-if="!previewUrl" size="small" :loading="previewLoading" @click="openEnhancementPreview">预览结果</el-button>
-          <el-button v-else size="small" @click="closeEnhancementPreview">关闭预览</el-button>
-          <el-button size="small" text @click="revealEnhancementResult">打开所在文件夹查看</el-button>
-        </div>
-        <video v-if="previewUrl" :key="previewUrl" :src="previewUrl" controls preload="metadata" playsinline aria-label="已保存的超分视频" @error="decodeError = '当前浏览器不能播放该视频，可在本地播放器查看。'" />
-        <div v-if="enhancementOwned && !enhancementReady" class="enhancementButtons">
-          <el-button v-if="enhancementAttempt?.direct && enhancementView.missing && !enhancementSnapshot && !enhancementData.videoEnhancementIntent" size="small" :disabled="!getCanvasActive() || enhancementView.busy" @click="runEnhancementAction('start')">开始超分</el-button>
-          <el-button size="small" :disabled="!getCanvasActive() || enhancementView.busy || enhancementView.saving" @click="runEnhancementAction('read')">查看本地状态</el-button>
-          <el-button v-if="enhancementSnapshot?.state === 'interrupted' && enhancementSnapshot.resumable" size="small" :disabled="!getCanvasActive() || enhancementView.busy" @click="runEnhancementAction('resume')">恢复原任务</el-button>
-          <el-button v-if="!['failed', 'succeeded', 'cancelled'].includes(enhancementSnapshot?.state ?? '')" size="small" text :disabled="!getCanvasActive() || enhancementView.busy" @click="runEnhancementAction('abandon')">放弃任务</el-button>
-        </div>
-      </div>
     </div>
   </nodeSkeleton>
   <videoActions ref="actions" :file="outputFile" :src="previewUrl" :disabled="uploading || exporting" />
@@ -175,6 +196,27 @@ const enhancementSize = computed(() => {
 const { attempt: enhancementAttempt, ready: enhancementReady, owned: enhancementOwned, view: enhancementView, action: enhancementAction } = useVideoEnhancementChild(node, output => {
   outputs.value.video = output ? { dataType: "VIDEO", value: output } : undefined;
 });
+const enhancementMediaSize = computed(() => {
+  const file = enhancementSnapshot.value?.result?.data?.[0];
+  return enhancementReady.value && file?.width && file.height ? { width: file.width, height: file.height } : undefined;
+});
+const displayLabel = computed(() => {
+  const label = nodeProps.value.label;
+  if (!isEnhancement.value || (label !== "视频超分" && label !== "高清" && label !== `${enhancementAttempt.value?.label} · 视频超分`)) return label;
+  const settings = enhancementData.value.videoEnhancementSettings;
+  const preset = enhancementAttempt.value?.request.enhancement.options.outputPreset || settings?.preset;
+  const resolution = settings?.resolutionLabel || (preset === "default" ? "2×" : preset?.toUpperCase()) || enhancementSize.value;
+  return resolution ? `高清（${resolution}）` : "高清";
+});
+const enhancementProcessing = computed(() => enhancementOwned.value && (enhancementView.saving ||
+  ["running", "preparing"].includes(enhancementSnapshot.value?.state ?? "") ||
+  enhancementView.busy && !!enhancementData.value.videoEnhancementIntent));
+const enhancementPercent = computed(() => {
+  const percent = enhancementView.progress?.percent;
+  return enhancementSnapshot.value?.state === "running" && typeof percent === "number" && Number.isFinite(percent) && percent >= 0 && percent <= 100 ? percent : undefined;
+});
+const canAbandon = computed(() => enhancementOwned.value && !enhancementReady.value &&
+  !["failed", "succeeded", "cancelled"].includes(enhancementSnapshot.value?.state ?? ""));
 const regularPreview = files.useFileUrl(
   () => enhancementAttempt.value ? undefined : outputFile.value,
   (error) => showError(error, "视频读取失败")
@@ -188,13 +230,14 @@ const enhancementPreviewFile = computed(() => {
 const { url: enhancementUrl, open: openEnhancementPreview, clear: closeEnhancementPreview, reveal: revealEnhancementResult,
   loading: previewLoading, error: previewError } = useEnhancementPreview(enhancementPreviewFile, files.getWorkspaceFiles);
 const previewUrl = computed(() => enhancementAttempt.value ? enhancementUrl.value : regularPreview.value);
-const decodeError = ref("");
-const enhancementMessage = computed(() => previewError.value || decodeError.value || enhancementView.error
-  || enhancementSnapshot.value?.result?.message || enhancementData.value.videoEnhancementIssue);
-watch([getCanvasActive, () => getPersistence?.()?.directory, () => getPersistence?.()?.canvasPath, enhancementUrl], ([active, directory, canvasPath], previous) => {
-  decodeError.value = "";
-  if (!active || directory !== previous[1] || canvasPath !== previous[2]) closeEnhancementPreview();
-}, { flush: "sync" });
+const enhancementMessage = computed(() => previewError.value || enhancementView.error || enhancementData.value.videoEnhancementIssue
+  || (enhancementSnapshot.value?.state === "failed" ? enhancementSnapshot.value.result?.message : undefined));
+watch([enhancementPreviewFile, () => nodeProps.value.previewReady, getCanvasActive,
+  () => getPersistence?.()?.directory, () => getPersistence?.()?.canvasPath], ([file, visible, active, directory, canvasPath], _previous, cleanup) => {
+  if (!file || !visible || !active || !directory || !canvasPath) return;
+  void openEnhancementPreview();
+  cleanup(closeEnhancementPreview);
+}, { immediate: true, flush: "post" });
 
 async function runEnhancementAction(action: "start" | "read" | "resume" | "abandon") {
   if (!getCanvasActive()) return;
@@ -313,21 +356,97 @@ function showError(error: unknown, fallback: string) {
     display: none;
   }
 
-  .enhancementCard {
-    box-sizing: border-box;
-    width: 100%;
-    min-width: 0;
-    display: grid;
-    gap: 8px;
-    padding: 10px;
-    overflow-wrap: anywhere;
-    p { margin: 0; }
-    video { width: 100%; max-height: 240px; background: #000; }
-    .enhancementProgress { display: flex; align-items: center; gap: 8px; }
-    progress { flex: 1; min-width: 0; accent-color: var(--el-color-primary); }
-    .enhancementButtons { display: flex; gap: 4px; flex-wrap: wrap; }
-    .enhancementButtons .el-button { margin-left: 0; }
-    .enhancementError { color: var(--el-color-danger); }
-  }
 }
+
+.enhancementNode {
+  .enhancementPreview {
+    min-height: 0;
+    width: 100%;
+    aspect-ratio: 1;
+    box-sizing: border-box;
+    --nodeMediaHeight: 100%;
+  }
+
+  .enhancementPlaceholder {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    padding: 36px 20px;
+    box-sizing: border-box;
+    background: var(--el-fill-color-dark);
+  }
+
+  .emptyVideoHint { color: var(--el-text-color-secondary); font-size: 12px; }
+
+  .enhancementState {
+    display: grid;
+    justify-items: center;
+    gap: 10px;
+    max-width: 100%;
+    max-height: 100%;
+    overflow: auto;
+    text-align: center;
+    font-size: 13px;
+    line-height: 1.45;
+    strong { font-weight: 500; }
+    progress { width: 128px; height: 3px; accent-color: currentColor; }
+  }
+
+  .enhancementPercent { font-variant-numeric: tabular-nums; }
+  .enhancementError { overflow-wrap: anywhere; color: var(--el-color-danger); }
+  .enhancementSignal {
+    width: 20px;
+    height: 20px;
+    border: 2px solid var(--el-border-color);
+    border-top-color: var(--el-text-color-primary);
+    border-radius: 50%;
+    animation: enhancementSpin 0.85s linear infinite;
+  }
+
+  .cancelEnhancement, .previewAction {
+    padding: 5px 14px;
+    border: 1px solid var(--el-border-color);
+    border-radius: 999px;
+    background: var(--el-fill-color-dark);
+    color: var(--el-text-color-primary);
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+    &:hover:not(:disabled) { background: var(--el-fill-color); }
+    &:disabled { opacity: .55; cursor: default; }
+  }
+
+  .cancelEnhancement { position: absolute; bottom: 18px; left: 50%; transform: translateX(-50%); }
+
+  .enhancementBelow {
+    position: absolute;
+    top: calc(100% + 14px);
+    left: 50%;
+    width: min(420px, calc(100vw - 32px));
+    transform: translateX(-50%);
+    z-index: 2;
+    text-align: left;
+    font-size: 12px;
+  }
+
+  .enhancementHint, .enhancementDetails, .enhancementResultActions {
+    box-sizing: border-box;
+    padding: 9px 12px;
+    border: 1px solid var(--el-border-color);
+    border-radius: var(--el-border-radius-base);
+    background: var(--el-bg-color);
+    color: var(--el-text-color-secondary);
+  }
+  .enhancementDetails {
+    margin-top: 6px;
+    overflow-wrap: anywhere;
+    summary { cursor: pointer; }
+    p { margin: 8px 0; }
+  }
+  .enhancementResultActions { display: flex; flex-wrap: wrap; gap: 6px; }
+  &.documentNode .enhancementBelow { position: relative; top: auto; left: auto; width: 100%; order: 2; transform: none; }
+}
+@keyframes enhancementSpin { to { transform: rotate(1turn); } }
+@media (prefers-reduced-motion: reduce) { .enhancementNode .enhancementSignal { animation: none; } }
 </style>

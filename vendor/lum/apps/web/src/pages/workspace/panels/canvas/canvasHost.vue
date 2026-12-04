@@ -14,8 +14,12 @@
       :active="active && entry.key === activeKey"
       :settingsVisible="settingsVisible"
       :activateCanvas="activateCanvas"
+      :discardMissingCanvas="discardMissingCanvas"
       :resolveCanvasContext="resolveCanvasContext"
-      :flushCanvases="flushSave" />
+      :mentionNodeInAgent="mentionNodeInAgent"
+      :flushCanvases="flushSave">
+      <template #projectMenu><slot v-if="entry.key === activeKey" name="projectMenu" /></template>
+    </canvasPanel>
   </div>
 </template>
 
@@ -25,6 +29,8 @@ import axios from "axios";
 import type { CanvasContext } from "@lum/tool-canvas/runtime";
 import { waitForControlValue } from "@/lib/mcpControl";
 import canvasPanel from "./index.vue";
+import { imageOutputPaths, type ProjectImageNavigation } from "./nodeRelations";
+import type { WritingScene } from "./writingScene";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 import { useWorkspaceStore } from "@/stores/workspace";
 import { createCanvasMention, mentionNodeOutputs, queryMentionNodes, type MentionCanvasSource } from "@lum/server/agent/mentionSources";
@@ -32,10 +38,13 @@ import type { NodeDocumentState } from "@lum/nodes-scaffold/nodeDocument";
 import { galleryMediaBlob, galleryMediaPath } from "./galleryMedia";
 import { galleryCanvasCopy, galleryFileStem, type GalleryCanvas } from "./galleryCanvas";
 import { copyCanvasFiles, findRemainingCanvas, readCanvasFiles, type DocumentNode, type DocumentNodeOptions } from "./canvasFiles";
-import { createVirtualStage, listVirtualStages, virtualStagePath } from "./virtualStages";
 import { virtualStageOutputKey, validateVirtualStageOutput, type PublishVirtualStageOutput } from "@lum/node-shared/virtualStageOutput";
 
-const props = withDefaults(defineProps<{ active?: boolean; settingsVisible?: boolean }>(), { active: true, settingsVisible: false });
+const props = withDefaults(defineProps<{
+  active?: boolean;
+  settingsVisible?: boolean;
+  mentionNodeInAgent: (canvasId: string, nodeId: string) => Promise<void>;
+}>(), { active: true, settingsVisible: false });
 const selectedTool = defineModel<"move" | "hand">("selectedTool", { default: "move" });
 type CanvasInstance = InstanceType<typeof canvasPanel>;
 const entries = shallowRef<{ key: string; fileName?: string }[]>([{ key: crypto.randomUUID() }]);
@@ -50,6 +59,25 @@ const workspaceStore = useWorkspaceStore();
 const canvases = shallowRef<{ id: string; name: string }[]>([]);
 let fileActionBusy = false;
 provide("canvasList", canvases);
+provide<ProjectImageNavigation>("projectImageNavigation", {
+  async find(directory, path, signal) {
+    const sources = await readDocumentCanvases(directory, { signal });
+    const key = (value: string) => /^[a-z]:|^\\\\/i.test(directory) ? value.replaceAll("\\", "/").toLowerCase() : value;
+    const wanted = key(path);
+    return [...sources.values()].flatMap(source => source.nodes.filter(node =>
+      !node.hidden && imageOutputPaths(node).some(output => key(output) === wanted)
+    ).map(node => ({ canvasPath: source.path, nodeId: node.id, label: String(node.data?.label || node.id) })));
+  },
+  async locate(directory, path, match) {
+    await focusDocumentNode(directory, match.canvasPath, match.nodeId);
+    const panel = activeInstance.value;
+    const node = panel?.findMentionNode(match.nodeId);
+    if (panel?.canvasId !== canonicalCanvasPath(match.canvasPath) || !node || !imageOutputPaths(node).some(output =>
+      output === path || (/^[a-z]:|^\\\\/i.test(directory) && output.replaceAll("\\", "/").toLowerCase() === path.toLowerCase())
+    )) throw new Error("图片引用已变化，请重新查找。");
+    await panel.focusRelations(match.nodeId);
+  },
+});
 provide("canvasFolders", shallowRef([]));
 provide("canvasLoadedDirectories", shallowRef<string[]>([]));
 provide("canvasAssetNodes", (id: string) => [...instances.values()].find(panel => panel.canvasId === id)?.getRetainedNodes() ?? []);
@@ -126,59 +154,62 @@ async function activateCanvas(fileName: string, signal?: AbortSignal) {
   await ensureCanvas(fileName, signal, true);
 }
 
-let previousCanvasId = "";
-provide<PublishVirtualStageOutput>(virtualStageOutputKey,async output=>{
+provide<PublishVirtualStageOutput>(virtualStageOutputKey, async (output, prepare) => {
   validateVirtualStageOutput(output);
-  const directory=workspaceStore.project?.directory;
-  if(!directory || fileActionBusy || !canvasId.value.startsWith("virtualStages/") || !activeInstance.value?.getRetainedNodes().some(node=>node.id===output.sourceId && node.data.virtualStage===true)) throw new Error("请在当前片场内导出，或等待画布切换完成");
-  const target=previousCanvasId || canvases.value.find(item=>!item.id.startsWith("virtualStages/"))?.id;
-  if(!target)throw new Error("请先创建一个普通画布，再把片场输出加入画布");
-  const panel=await ensureCanvas(target);checkDirectory(directory);
-  return panel.addStageOutput(output);
+  const directory = workspaceStore.project?.directory;
+  const source = activeInstance.value;
+  const validSource = () => source === activeInstance.value && source?.canvasId.startsWith("virtualStages/")
+    && source.getMentionNodes().some(node => node.id === output.sourceId && node.data.virtualStage === true);
+  if (!directory || fileActionBusy || !validSource()) throw new Error("请在当前片场内导出，或等待画布切换完成");
+  const target = canvases.value.find(item => !item.id.startsWith("virtualStages/"))?.id;
+  if (!target) throw new Error("请先创建一个普通画布，再把片场输出加入画布");
+  fileActionBusy = true;
+  try {
+    const panel = await ensureCanvas(target);
+    checkDirectory(directory);
+    if (!validSource()) throw new Error("来源片场已切换，请重新导出");
+    return await panel.addStageOutput(output, prepare);
+  } finally { fileActionBusy = false; }
 });
-async function getVirtualStages() {
-  const directory = workspaceStore.project?.directory;
-  if (!directory) throw new Error("请先打开项目");
-  const result = await listVirtualStages(directory);
-  checkDirectory(directory);
-  return result;
-}
-async function openVirtualStage(id?: string, name?: string) {
-  if (fileActionBusy) throw new Error("片场正在切换，请稍后重试");
-  const directory = workspaceStore.project?.directory;
-  if (!directory) throw new Error("请先打开项目");
-  fileActionBusy = true;
-  try {
-    await activeInstance.value?.closePrevisEditors(); checkDirectory(directory);
-    await flushSave(); checkDirectory(directory);
-    if (canvasId.value && !canvasId.value.startsWith("virtualStages/")) previousCanvasId = canvasId.value;
-    const stageId = id ?? await createVirtualStage(directory, name ?? "未命名片场");
-    checkDirectory(directory);
-    const panel = await ensureCanvas(virtualStagePath(stageId), undefined, true);
-    checkDirectory(directory);
-    await panel.openVirtualStageEditor();
-    checkDirectory(directory);
-    return stageId;
-  } finally { fileActionBusy = false; }
-}
-async function leaveVirtualStage() {
-  if (fileActionBusy) throw new Error("片场正在切换，请稍后重试");
-  const directory = workspaceStore.project?.directory;
-  if (!directory) throw new Error("请先打开项目");
-  fileActionBusy = true;
-  try {
-    await activeInstance.value?.closePrevisEditors(); checkDirectory(directory);
-    await flushSave(); checkDirectory(directory);
-    const target = previousCanvasId || canvases.value.find(item => !item.id.startsWith("virtualStages/"))?.id;
-    if (canvasId.value.startsWith("virtualStages/") && target) await ensureCanvas(target, undefined, true);
-    checkDirectory(directory);
-  } finally { fileActionBusy = false; }
-}
 async function closeEditors() {
   if (fileActionBusy) throw new Error("画布正在保存或切换，请稍后重试");
   for (const panel of instances.values()) await panel.closePrevisEditors();
 }
 
+async function adoptBoardVideo(...args: Parameters<CanvasInstance["adoptBoardVideo"]>) {
+  const [directory, link, shotId, title, version, commit] = args;
+  checkDirectory(directory);
+  if (fileActionBusy) throw new Error("工作区文件正在操作，请稍后再采纳");
+  const ordinary = (path: string) => !path.toLowerCase().startsWith("virtualstages/");
+  const current = canvasId.value;
+  let target = current && ordinary(current) ? current : canvases.value.find(item => ordinary(item.id))?.id;
+  fileActionBusy = true;
+  try {
+    if (link) {
+      const files = useWorkspaceFiles(directory), path = canonicalCanvasPath(link.canvasPath);
+      const ownsNode = (nodes: { id?: unknown; type?: unknown; data?: { storyboardShotId?: unknown } }[]) => nodes.some(node =>
+        node?.id === link.nodeId && node.type === "remote-videoNode" && node.data?.storyboardShotId === shotId);
+      const stored = await files.readJson<{ lumCanvas?: true; toonflowCanvas?: true; nodes?: Parameters<typeof ownsNode>[0] }>(path, lifetime.signal).catch(error => {
+        if (error instanceof SyntaxError || axios.isAxiosError(error) && error.response?.data?.data?.code === "ENOENT") return undefined;
+        throw error;
+      });
+      if (ordinary(path) && (stored?.lumCanvas || stored?.toonflowCanvas) && Array.isArray(stored.nodes) && ownsNode(stored.nodes)) {
+        target = path;
+      } else {
+        let unreadable = false;
+        const matches = (await readCanvasFiles(files, "", { signal: lifetime.signal, onError: () => { unreadable = true; } }))
+          .filter(canvas => ordinary(canvas.id) && ownsNode(canvas.data.nodes));
+        if (unreadable || matches.length !== 1) throw new Error("无法确认原视频节点的唯一位置，请在画布中核对移动后的文件及节点，再重新采用。");
+        target = matches[0]!.id;
+      }
+    }
+    checkDirectory(directory);
+    if (!target || !ordinary(target)) throw new Error("请先打开普通画布，再采用视频版本");
+    const panel = await ensureCanvas(target);
+    checkDirectory(directory);
+    return await panel.adoptBoardVideo(directory, link ? { ...link, canvasPath: panel.canvasId } : undefined, shotId, title, version, commit);
+  } finally { fileActionBusy = false; }
+}
 async function openProductionCanvas(value: unknown) {
   if (!value || typeof value !== "object") throw new Error("胶卷参数无效");
   const clip = value as { id?: unknown; canvasId?: unknown; batchId?: unknown };
@@ -217,6 +248,36 @@ async function openProductionCanvas(value: unknown) {
       return owner?.clipId && (clip.batchId ? owner.batchId !== clip.batchId : owner.clipId !== clip.id);
     })) throw new Error("此画布属于其他胶卷或分镜批次，未写入素材");
     return panel.canvasId;
+  } finally { fileActionBusy = false; }
+}
+
+async function openSceneCanvas(groupId: string, boundPath?: unknown) {
+  if (fileActionBusy) throw new Error("画布文件正在操作，请稍后重试");
+  const directory = workspaceStore.project?.directory;
+  if (!directory) throw new Error("请先打开当前项目");
+  const files = useWorkspaceFiles(directory);
+  fileActionBusy = true;
+  try {
+    await flushSave(); checkDirectory(directory);
+    let path = canvasId.value;
+    if (boundPath !== undefined) {
+      if (typeof boundPath !== "string") throw new Error("来源画布记录无效");
+      path = relativePath(boundPath);
+      const previous = await files.readJson<{ nodes?: {id:string}[] }>(path).catch(error => {
+        if (!axios.isAxiosError(error) || error.response?.data?.data?.code !== "ENOENT") throw error;
+        return undefined;
+      });
+      if (!previous?.nodes?.some(node => node.id === groupId)) {
+        let unreadable = false;
+        const matches = (await readCanvasFiles(files, "", {signal: lifetime.signal, onError: () => { unreadable = true; }}))
+          .filter(canvas => canvas.data.nodes.some(node => node.id === groupId));
+        if (unreadable || matches.length > 1 || (!matches.length && !previous)) throw new Error("无法唯一定位来源场次画布，请核对原画布文件");
+        if (matches.length) path = matches[0]!.id;
+      }
+    }
+    if (!path || /^virtualStages[\\/]/i.test(path)) throw new Error("请先打开项目中的工作流画布");
+    checkDirectory(directory);
+    await ensureCanvas(path, undefined, true); checkDirectory(directory);
   } finally { fileActionBusy = false; }
 }
 
@@ -290,10 +351,15 @@ async function readDocumentCanvases(directory: string, options: DocumentNodeOpti
 
 async function readDocumentNodes(directory: string, options: DocumentNodeOptions = {}): Promise<DocumentNode[]> {
   const sources = await readDocumentCanvases(directory, options);
-  return [...sources.values()].flatMap(source => source.nodes.filter(node => options.includeGroups || node.type !== "canvasGroup").map(node => ({
-    canvasPath: source.path, nodeId: node.id, nodeType: node.type, parentNode: node.parentNode,
-    label: typeof node.data?.label === "string" && node.data.label.trim() ? node.data.label : node.id,
-  })));
+  return [...sources.values()].flatMap(source => source.nodes.filter(node => options.includeGroups || node.type !== "canvasGroup").map(node => {
+    const artifact = node.type === "remote-frameAnalysisNode" ? node.data?.frameAnalysis?.availableShortDramaArtifact : undefined;
+    return {
+      canvasPath: source.path, nodeId: node.id, nodeType: node.type, parentNode: node.parentNode,
+      label: typeof node.data?.label === "string" && node.data.label.trim() ? node.data.label : node.id,
+      shortDramaArtifact: typeof artifact?.sourcePath === "string" && typeof artifact?.subtitlePath === "string"
+        ? { sourcePath: artifact.sourcePath, subtitlePath: artifact.subtitlePath } : undefined,
+    };
+  }));
 }
 
 function resolveCanvasContext(fileName: string): CanvasContext | undefined {
@@ -324,6 +390,27 @@ function relativePath(path: string) {
 
 function containsPath(parent: string, path: string) { return path === parent || path.startsWith(`${parent}/`); }
 function canvasName(path: string) { return path.split("/").at(-1)!.replace(/\.json$/i, ""); }
+
+async function discardMissingCanvas(directory: string, path: string) {
+  checkDirectory(directory);
+  if (fileActionBusy) throw new Error("工作区文件正在操作，请稍后重新载入");
+  fileActionBusy = true;
+  try {
+    const replacement = await findRemainingCanvas(useWorkspaceFiles(directory), path, lifetime.signal);
+    checkDirectory(directory);
+    // 文件已在别处移动或删除；其它保留画布继续使用各自的已载入状态。
+    canvases.value = canvases.value.filter(canvas => canvas.id !== path);
+    if (!activeKey.value && replacement) {
+      if (!canvases.value.some(canvas => canvas.id === replacement.id)) canvases.value = [...canvases.value, replacement];
+      await ensureCanvas(replacement.id, lifetime.signal, true);
+    }
+    if (!activeKey.value) {
+      const key = crypto.randomUUID();
+      entries.value = [{ key }];
+      activeKey.value = key;
+    }
+  } finally { fileActionBusy = false; }
+}
 function checkDirectory(directory: string) {
   lifetime.signal.throwIfAborted();
   if (!directory || workspaceStore.project?.directory !== directory) throw new Error("工作目录已切换，本次文件操作已停止");
@@ -562,14 +649,21 @@ defineExpose({
     return activeInstance.value.captureGallery(...args);
   },
   adoptionContext: () => { if (!activeInstance.value) throw new Error('请打开来源画布'); return activeInstance.value.adoptionContext(); },
+  verifySceneImage: async (...args: Parameters<CanvasInstance['verifySceneImage']>) => {
+    const panel = activeInstance.value;
+    if (!panel) throw new Error('请打开场次来源画布');
+    const proof = await panel.verifySceneImage(...args);
+    if (panel !== activeInstance.value) throw new Error('来源画布已切换');
+    return proof;
+  },
   verifyAdoption: async (...args: Parameters<CanvasInstance['verifyAdoption']>) => {
     const instance = activeInstance.value; if (!instance) throw new Error('请打开来源画布');
     const result = await instance.verifyAdoption(...args);
     if (activeInstance.value !== instance) throw new Error('来源画布已切换');
     return result;
   }, canvasId, canvasReady, canvasListReady, getCanvasContext, readDocumentNode, readDocumentNodes, focusDocumentNode, saveDocumentNode, mountDocumentNode, observeDocumentNode, resolveDocumentNodeFile, performFileAction, flushSave, cancelSave,
-  openProductionCanvas, getVirtualStages, openVirtualStage, leaveVirtualStage, closeEditors,
-  importWritingMaterials: (value: unknown, production?: unknown) => { if (!activeInstance.value) throw new Error("请先打开制片画布"); return activeInstance.value.importWritingMaterials(value, production); },
+  adoptBoardVideo, openProductionCanvas, openSceneCanvas, closeEditors,
+  importWritingMaterials: (value: unknown, production?: unknown, scene?: WritingScene) => { if (!activeInstance.value) throw new Error("请先打开制片画布"); return activeInstance.value.importWritingMaterials(value, production, false, scene); },
   importStorySources: (value: unknown, context: { directory: string; canvasPath: string }) => {
     if (!activeInstance.value) throw new Error("请先打开来源画布");
     return activeInstance.value.importStorySources(value, context);
@@ -577,6 +671,8 @@ defineExpose({
   addNodeAtPointer: () => activeInstance.value?.addNodeAtPointer(),
   openScriptSetup: () => activeInstance.value?.openScriptSetup(),
   openNodeSearch: () => activeInstance.value?.openNodeSearch(),
+  toggleFeedback: () => activeInstance.value?.toggleFeedback(),
+  feedbackActive: computed(() => !!activeInstance.value?.feedbackActive),
   mentionSource,
   get saveBusy() { return fileActionBusy || [...instances.values()].some(panel => panel.saveBusy); },
 });

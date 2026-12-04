@@ -1,38 +1,47 @@
 <template>
-  <el-dialog v-model="visible" width="min(1080px, calc(100vw - 32px))" alignCenter appendToBody class="scriptSetupDialog" :showClose="false">
+  <el-dialog v-model="visible" title="剧本设定器" width="min(1240px, calc(100vw - 32px))" alignCenter appendToBody class="scriptSetupDialog" :showClose="false">
     <div class="setupLayout">
       <aside v-if="showPresets" class="presetPanel" aria-label="爆款预设">
         <h3>爆款预设 Top 8</h3>
-        <button v-for="(preset, index) in presets" :key="preset.label" type="button" class="presetItem" :class="{ active: activePreset === preset.label }" :aria-pressed="activePreset === preset.label" @click="applyPreset(preset.label)">
-          <span class="rank">{{ index + 1 }}</span>{{ preset.label }}
-        </button>
+        <div class="presetList">
+          <button v-for="(preset, index) in presets" :key="preset.label" type="button" class="presetItem" :class="{ active: activePreset === preset.label }" :aria-pressed="activePreset === preset.label" @click="applyPreset(preset.label)">
+            <span class="presetBackdrop" :style="presetArtStyle(index)" aria-hidden="true"></span>
+            <span class="rank" aria-hidden="true">{{ index + 1 }}</span>
+            <span class="presetLabel">{{ preset.label }}</span>
+          </button>
+        </div>
       </aside>
       <section class="setupMain">
         <header class="setupHeader">
           <h2>剧本设定器</h2>
-          <el-button text :icon="IconX" aria-label="关闭" @click="visible = false" />
+          <el-button class="closeButton" text :icon="IconX" aria-label="关闭剧本设定器" @click="visible = false" />
         </header>
         <div class="genreStage">
-          <genreWheel class="mainWheel" label="主题材" :selected="mainGenre.label" :options="mainOptions" @select="selectMain" />
-          <div class="genrePreview">
-            <img :src="artUrl(mainGenre)" :alt="describeGenre(mainGenre)" :title="describeGenre(mainGenre)" />
-            <div class="fusionPreview">
-              <img v-if="fusionGenre" :src="artUrl(fusionGenre)" :alt="describeGenre(fusionGenre)" :title="describeGenre(fusionGenre)" />
-              <button type="button" :class="fusionGenre ? 'removeFusion' : 'addFusion'"
-                :aria-label="fusionAction" :title="fusionAction" @click="selectFusion(fusionGenre ? noFusion.label : nextFusion)">
-                <icon-minus v-if="fusionGenre" :size="15" />
-                <icon-plus v-else :size="24" />
+          <genreWheel class="mainWheel" side="left" label="主题材" :selected="mainGenre.label" :options="mainOptions" :artUrl="artUrl" @select="selectMain" />
+          <div class="genrePreview" :class="{ hasFusion: fusionGenre }">
+            <genreFusion v-if="fusionGenre" :key="fusionKey" :mainImage="artUrl(mainGenre)" :fusionImage="artUrl(fusionGenre)"
+              :label="describeGenre(mainGenre) + '，融合' + describeGenre(fusionGenre)">
+              <button type="button" ref="fusionAction" class="removeFusion" aria-label="取消融合" title="取消融合" @click="toggleFusion">
+                <icon-minus :size="15" aria-hidden="true" />
               </button>
-            </div>
+            </genreFusion>
+            <template v-else>
+              <div class="mainCover">
+                <div class="genreOrb"><img :src="artUrl(mainGenre)" :alt="describeGenre(mainGenre)" :title="describeGenre(mainGenre)" /></div>
+              </div>
+              <button type="button" ref="fusionAction" class="addFusion" aria-label="添加融合题材" title="添加融合题材" @click="toggleFusion">
+                <icon-plus :size="24" aria-hidden="true" />
+              </button>
+            </template>
           </div>
-          <genreWheel class="fusionWheel" label="副题材" :selected="fusionGenre?.label ?? noFusion.label" :options="fusionOptions" @select="selectFusion" />
+          <genreWheel class="fusionWheel" side="right" label="副题材" :selected="fusionGenre?.label ?? noFusion.label" :options="fusionOptions" :artUrl="artUrl" @select="selectFusion" />
         </div>
         <div class="settingCards">
-          <el-popover v-for="field in fields" :key="field.key" trigger="click" placement="top" :width="380">
+          <el-popover v-for="field in fields" :key="field.key" trigger="click" placement="top" width="min(380px, calc(100vw - 32px))">
             <template #reference>
-              <button type="button" class="settingCard">
-                <component :is="field.icon" :size="20" />
-                <span><small>{{ field.label }}</small><strong>{{ field.summary() }}</strong></span>
+              <button type="button" class="settingCard" :title="field.summary()">
+                <span class="settingIcon" aria-hidden="true"><component :is="field.icon" :size="17" /></span>
+                <span class="settingLabel"><small>{{ field.label }}</small><strong>{{ field.summary() }}</strong></span>
               </button>
             </template>
             <div class="fieldPopover">
@@ -41,23 +50,24 @@
                 <label>集数 <el-slider v-model="value.episodes" :min="1" :max="30" showInput size="small" /></label>
                 <label>每集分钟 <el-slider v-model="value.episodeMinutes" :min="1" :max="15" showInput size="small" /></label>
                 <div class="tagList">
-                  <el-check-tag v-for="item in structures" :key="item" :checked="value.structure === item" @change="value.structure = item">{{ item }}</el-check-tag>
+                  <button v-for="item in structures" :key="item" type="button" class="tagChoice" :aria-pressed="value.structure === item" @click="value.structure = item">{{ item }}</button>
                 </div>
               </template>
               <template v-else-if="field.key === 'style'">
-                <div class="styleList">
-                  <button v-for="item in styles" :key="item.label" type="button" class="styleItem" :class="{ active: value.style === item.label }" @click="value.style = value.style === item.label ? '' : item.label">
-                    <span class="swatches"><i v-for="color in item.swatches" :key="color" :style="{ background: color }" /></span>{{ item.label }}
+                <div class="styleList" :style="{ '--style-thumbnails': `url(${styleThumbnails})` }">
+                  <button v-for="item in styles" :key="item.label" type="button" class="styleItem" :aria-pressed="value.style === item.label" @click="value.style = value.style === item.label ? '' : item.label">
+                    <span class="styleThumbnail" :style="{ backgroundPosition: styleThumbnailPosition(item.thumbnailIndex) }" aria-hidden="true"></span>
+                    <span class="styleLabel">{{ item.label }}</span>
                   </button>
                 </div>
-                <el-input v-model="customStyle" size="small" placeholder="其他：自己描述画风，回车确定" @keydown.enter.prevent="useCustomStyle" />
+                <el-input v-model="customStyle" size="small" placeholder="其他：自己描述画风，回车确定" aria-label="自定义画风" @keydown.enter="useCustomStyle" />
               </template>
               <template v-else>
                 <div class="tagList">
-                  <el-check-tag v-for="item in field.options" :key="item.label" :checked="value[field.key].includes(item.label)" @change="toggle(field.key, item.label)">{{ item.label }}</el-check-tag>
-                  <el-check-tag v-for="item in value[field.key].filter(item => !field.options!.some(option => option.label === item))" :key="item" checked @change="toggle(field.key, item)">{{ item }}</el-check-tag>
+                  <button v-for="item in field.options" :key="item.label" type="button" class="tagChoice" :aria-pressed="value[field.key].includes(item.label)" @click="toggle(field.key, item.label)">{{ item.label }}</button>
+                  <button v-for="item in value[field.key].filter(item => !field.options!.some(option => option.label === item))" :key="item" type="button" class="tagChoice" aria-pressed="true" @click="toggle(field.key, item)">{{ item }}</button>
                 </div>
-                <el-input v-model="custom[field.key]" size="small" placeholder="其他：自己填写，回车添加" @keydown.enter.prevent="addCustom(field.key)" />
+                <el-input v-model="custom[field.key]" size="small" placeholder="其他：自己填写，回车添加" :aria-label="'自定义' + field.label" @keydown.enter="addCustom(field.key, $event)" />
               </template>
             </div>
           </el-popover>
@@ -75,9 +85,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from "vue";
+import { computed, nextTick, reactive, ref, watch } from "vue";
 import { IconClockHour4, IconMinus, IconMovie, IconPalette, IconPlus, IconSparkles, IconUsers, IconUserCircle, IconX } from "@tabler/icons-vue";
+import genreFusion from "./genreFusion.vue";
 import genreWheel from "./genreWheel.vue";
+import presetArt from "./presetArt.webp";
+import styleThumbnails from "./styleThumbnails.webp";
 import { audiences, emptySetup, eras, genres, highlights, limits, presets, roles, structures, styles, toScriptSetup, type SetupOption, type SetupValue } from "./scriptSetupCatalog";
 
 const visible = defineModel<boolean>({ default: false });
@@ -92,11 +105,17 @@ type ListKey = "audience" | "roles" | "era" | "highlights";
 
 const genreArt = import.meta.glob<string>("./genreArt/*.webp", { eager: true, import: "default", query: "?url" });
 const artUrl = (item: SetupOption) => genreArt[`./genreArt/${item.label}.webp`];
+const presetArtStyle = (index: number) => ({
+  backgroundImage: `url("${presetArt}")`,
+  backgroundPosition: `${index % 2 * 100}% ${Math.floor(index / 2) / 3 * 100}%`,
+});
+const styleThumbnailPosition = (index: number) => `${(index % 4) / 3 * 100}% ${Math.floor(index / 4) * 50}%`;
 const describeGenre = (item: SetupOption) => `${item.label} · ${item.hint}`;
 const noFusion = { label: "无融合", hint: "仅使用主题材" };
 const mainGenre = computed(() => genres.find(item => item.label === value.genres[0])!);
 const fusionGenre = computed(() => genres.find(item => item.label === value.genres[1]));
-const fusionAction = computed(() => fusionGenre.value ? "取消融合" : "添加融合题材");
+const fusionAction = ref<HTMLButtonElement>();
+const fusionKey = computed(() => value.genres.join("|"));
 const mainOptions = computed(() => genres.filter(item => item.label !== value.genres[1]));
 const fusionOptions = computed(() => [noFusion, ...genres.filter(item => item.label !== value.genres[0])]);
 const nextFusion = computed(() => genres[(genres.indexOf(mainGenre.value) + 1) % genres.length]!.label);
@@ -105,6 +124,13 @@ function selectMain(label: string) {
 }
 function selectFusion(label: string) {
   value.genres = label === noFusion.label ? [mainGenre.value.label] : [mainGenre.value.label, label];
+}
+async function toggleFusion() {
+  const restoreFocus = document.activeElement === fusionAction.value;
+  selectFusion(fusionGenre.value ? noFusion.label : nextFusion.value);
+  if (!restoreFocus) return;
+  await nextTick();
+  fusionAction.value?.focus({ preventScroll: true });
 }
 // 同步清除手动编辑后的高亮，应用预设时再在所有字段填充完成后选中。
 watch(value, () => { activePreset.value = ""; }, { flush: "sync" });
@@ -124,15 +150,20 @@ function toggle(key: ListKey, label: string) {
   const limit = limits[key];
   value[key] = list.length >= limit ? [...list.slice(1), label] : [...list, label];
 }
-function addCustom(key: string) {
-  const label = custom[key]?.trim();
+function addCustom(key: ListKey, event: Event) {
+  if (!(event instanceof KeyboardEvent) || event.isComposing || event.keyCode === 229) return;
+  event.preventDefault();
+  const label = custom[key]?.trim().slice(0, 20);
   if (!label) return;
-  toggle(key as ListKey, label.slice(0, 20));
+  if (!value[key].includes(label)) toggle(key, label);
   custom[key] = "";
 }
-function useCustomStyle() {
-  if (!customStyle.value.trim()) return;
-  value.style = customStyle.value.trim().slice(0, 60);
+function useCustomStyle(event: Event) {
+  if (!(event instanceof KeyboardEvent) || event.isComposing || event.keyCode === 229) return;
+  event.preventDefault();
+  const label = customStyle.value.trim().slice(0, 60);
+  if (!label) return;
+  value.style = label;
   customStyle.value = "";
 }
 function applyPreset(label: string) {
@@ -152,145 +183,243 @@ function confirm() {
 </script>
 
 <style lang="scss" scoped>
+:global(.scriptSetupDialog) {
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+:global(.scriptSetupDialog > .el-dialog__header) { display: none; }
+
 .setupLayout {
-  display: flex;
-  gap: 16px;
-  min-height: 520px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  max-height: calc(100dvh - 32px);
+  padding: 2px;
+  overflow: auto;
+  overscroll-behavior: contain;
+
+  &:has(.presetPanel) { grid-template-columns: clamp(180px, 18vw, 232px) minmax(0, 1fr); }
+
+  .presetPanel, .setupMain {
+    min-width: 0;
+    border: 1px solid var(--el-border-color);
+    border-radius: 16px;
+    background: var(--el-bg-color-overlay);
+  }
 
   .presetPanel {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    width: 220px;
-    flex-shrink: 0;
+    padding: 16px;
+    align-content: start;
 
-    h3 { margin: 0 0 4px; font-size: 16px; }
+    h3 { margin: 0 0 14px; font-size: 15px; font-weight: 650; }
 
-    .presetItem {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      padding: 10px 12px;
-      border: 1px solid var(--el-border-color);
-      border-radius: 12px;
-      background: var(--el-fill-color-lighter);
-      color: var(--el-text-color-primary);
-      font: inherit;
-      text-align: left;
-      cursor: pointer;
+    .presetList {
+      display: grid;
+      gap: 7px;
 
-      .rank {
-        display: inline-grid;
-        place-items: center;
-        width: 22px;
-        height: 22px;
-        border-radius: 50%;
-        background: var(--el-fill-color-dark);
-        font-size: 12px;
+      .presetItem {
+        position: relative;
+        isolation: isolate;
+        display: flex;
+        align-items: center;
+        gap: 9px;
+        min-width: 0;
+        height: 54px;
+        padding: 0 9px;
+        overflow: hidden;
+        border: 1px solid rgb(255 255 255 / 13%);
+        border-radius: 8px;
+        background: #23262b;
+        color: #f6f7fa;
+        font: inherit;
+        font-size: 13px;
+        font-weight: 600;
+        text-align: left;
+        cursor: pointer;
+
+        .presetBackdrop {
+          position: absolute;
+          z-index: -2;
+          top: 50%;
+          left: 50%;
+          width: max(100%, 162px);
+          transform: translate(-50%, -50%);
+          aspect-ratio: 3;
+          background-repeat: no-repeat;
+          background-size: 200% 400%;
+          pointer-events: none;
+        }
+
+        &::after {
+          position: absolute;
+          z-index: -1;
+          inset: 0;
+          background: linear-gradient(90deg, rgb(11 13 17 / 93%) 3%, rgb(11 13 17 / 76%) 55%, rgb(11 13 17 / 25%));
+          content: "";
+          pointer-events: none;
+        }
+
+        .rank {
+          display: inline-grid;
+          flex: 0 0 22px;
+          place-items: center;
+          height: 22px;
+          border: 1px solid rgb(255 255 255 / 22%);
+          border-radius: 6px;
+          background: rgb(21 25 31 / 72%);
+          font-size: 11px;
+        }
+
+        .presetLabel { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+        &:hover, &.active { border-color: var(--el-color-primary-light-3); }
+        &:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: 2px; }
+        &.active .rank { border-color: var(--el-color-primary); }
       }
-
-      &:hover, &.active { border-color: var(--el-color-primary); }
-      &.active .rank { background: var(--el-color-primary); color: var(--el-color-white); }
     }
   }
 
   .setupMain {
+    --setupSecondaryText: color-mix(in srgb, var(--el-text-color-secondary) 85%, var(--el-text-color-primary));
+    container-type: inline-size;
     display: flex;
-    flex: 1;
     flex-direction: column;
     gap: 16px;
-    min-width: 0;
+    padding: 17px clamp(12px, 3vw, 22px) 18px;
 
     .setupHeader {
       display: flex;
       align-items: center;
       justify-content: space-between;
+      gap: 10px;
 
-      h2 { margin: 0; font-size: 18px; }
+      h2 { margin: 0; color: var(--el-text-color-primary); font-size: 18px; }
+      .closeButton { flex: 0 0 34px; height: 34px; padding: 0; border-radius: 8px; }
     }
 
     .genreStage {
       display: grid;
-      grid-template-columns: minmax(74px, 1fr) minmax(0, 2.4fr) minmax(74px, 1fr);
+      grid-template-columns: clamp(64px, 21cqw, 232px) minmax(0, 1fr) clamp(64px, 21cqw, 232px);
       align-items: center;
-      gap: clamp(10px, 2vw, 26px);
-      padding: 8px 0 16px;
+      flex: 1;
+      gap: clamp(5px, 2cqw, 25px);
+      padding: 12px 0 20px;
       border-bottom: 1px solid var(--el-border-color-lighter);
 
       .genrePreview {
         display: flex;
         align-items: center;
         justify-content: center;
-        gap: clamp(5px, 0.8vw, 12px);
+        gap: clamp(4px, 0.8vw, 12px);
         min-width: 0;
+        padding: 24px clamp(0px, 1cqw - 4px, 5px);
 
-        img, .fusionPreview {
-          display: block;
-          width: calc(50% - 6px);
-          max-width: 158px;
+        &.hasFusion { padding-block: 0; }
+
+        .mainCover, .addFusion {
+          flex: none;
           aspect-ratio: 1;
           border-radius: 50%;
         }
 
-        img {
-          object-fit: cover;
-          background: var(--el-fill-color-light);
-          box-shadow: 0 4px 16px rgb(0 0 0 / 16%);
+        .mainCover {
+          width: 52%;
+          max-width: 215px;
         }
 
-        .fusionPreview {
+        .genreOrb {
           position: relative;
-          img { width: 100%; }
-          button {
-            display: grid;
-            place-items: center;
-            border-radius: 50%;
-            color: var(--el-text-color-regular);
-            cursor: pointer;
-            &:hover { border-color: var(--el-color-primary); color: var(--el-color-primary); }
-          }
-          .addFusion {
-            width: 100%;
-            height: 100%;
-            border: 1px dashed var(--el-border-color-dark);
-            background: var(--el-fill-color-light);
-          }
-          .removeFusion {
+          width: 100%;
+          height: 100%;
+          overflow: hidden;
+          border-radius: 50%;
+          background: var(--el-fill-color-light);
+          box-shadow: 0 10px 24px rgb(0 0 0 / 26%), 0 0 15px rgb(153 204 240 / 19%);
+
+          img { display: block; width: 100%; height: 100%; object-fit: cover; }
+
+          &::before {
             position: absolute;
-            top: 1%;
-            right: 1%;
-            width: 28px;
-            height: 28px;
-            padding: 0;
-            border: 1px solid var(--el-border-color);
-            background: var(--el-bg-color-overlay);
+            inset: 0;
+            border: 1px solid rgb(194 225 248 / 43%);
+            border-radius: inherit;
+            background:
+              radial-gradient(ellipse 56% 26% at 25% 11%, rgb(240 250 255 / 63%), transparent 78%),
+              radial-gradient(ellipse at 48% 43%, transparent 59%, rgb(3 17 32 / 41%) 100%);
+            box-shadow: inset 2px 4px 8px rgb(222 242 255 / 43%), inset -2px -4px 9px rgb(81 161 215 / 46%);
+            content: "";
+            pointer-events: none;
           }
+        }
+
+        .addFusion, .removeFusion {
+          display: grid;
+          place-items: center;
+          padding: 0;
+          border-radius: 50%;
+          cursor: pointer;
+          &:hover { border-color: var(--el-color-primary); color: var(--el-color-primary); }
+          &:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: 3px; }
+        }
+
+        .addFusion {
+          width: 42%;
+          max-width: 176px;
+          border: 1px dashed var(--el-border-color-dark);
+          background: radial-gradient(ellipse at 26% 18%, rgb(129 188 224 / 14%), transparent 63%), var(--el-fill-color-lighter);
+          color: var(--el-text-color-regular);
+          box-shadow: inset 0 2px 8px rgb(173 211 238 / 15%);
+        }
+
+        .removeFusion {
+          width: clamp(26px, 5cqw, 30px);
+          height: clamp(26px, 5cqw, 30px);
+          border: 1px solid rgb(174 218 246 / 44%);
+          background: rgb(19 35 51 / 74%);
+          color: #e0eef7;
+          box-shadow: inset 0 1px 3px rgb(188 222 246 / 25%);
         }
       }
     }
 
     .settingCards {
       display: grid;
-      grid-template-columns: repeat(3, 1fr);
-      gap: 10px;
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+      gap: 7px;
 
       .settingCard {
         display: flex;
         align-items: center;
-        gap: 10px;
-        padding: 12px;
+        gap: 7px;
+        min-width: 0;
+        min-height: 60px;
+        padding: 8px;
         border: 1px solid var(--el-border-color);
-        border-radius: 12px;
+        border-radius: 9px;
         background: var(--el-fill-color-lighter);
         color: var(--el-text-color-primary);
         font: inherit;
         text-align: left;
         cursor: pointer;
 
-        span { display: flex; flex-direction: column; min-width: 0; }
-        small { color: var(--el-text-color-secondary); font-size: 12px; }
-        strong { overflow: hidden; font-size: 14px; text-overflow: ellipsis; white-space: nowrap; }
-        &:hover { border-color: var(--el-color-primary); }
+        .settingIcon {
+          display: grid;
+          flex: 0 0 29px;
+          place-items: center;
+          height: 29px;
+          border-radius: 7px;
+          background: var(--el-fill-color);
+          color: var(--el-text-color-regular);
+        }
+        .settingLabel { display: flex; flex: 1; flex-direction: column; min-width: 0; gap: 4px; }
+        small, strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        small { color: var(--setupSecondaryText); font-size: 11px; }
+        strong { font-size: 12px; }
+        &:hover { border-color: var(--el-color-primary-light-3); }
+        &:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: 2px; }
       }
     }
 
@@ -306,79 +435,109 @@ function confirm() {
   }
 }
 
+@container (max-width: 730px) {
+  .setupLayout .setupMain .settingCards { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+
+@container (max-width: 430px) {
+  .setupLayout .setupMain .settingCards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 .fieldPopover {
   display: flex;
   flex-direction: column;
   gap: 10px;
 
-  header { display: flex; align-items: baseline; gap: 8px; small { color: var(--el-text-color-secondary); } }
-  label { display: flex; flex-direction: column; gap: 4px; color: var(--el-text-color-secondary); font-size: 12px; }
-  .tagList { display: flex; flex-wrap: wrap; gap: 6px; }
+  header { display: flex; align-items: baseline; gap: 8px; small { color: var(--el-text-color-regular); } }
+  label { display: flex; flex-direction: column; gap: 4px; color: var(--el-text-color-regular); font-size: 12px; }
+  .tagList {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+
+    .tagChoice {
+      min-height: 28px;
+      padding: 4px 8px;
+      border: 1px solid var(--el-border-color-light);
+      background: var(--el-fill-color-light);
+      color: var(--el-text-color-regular);
+      font: inherit;
+      font-size: 12px;
+      cursor: pointer;
+
+      &:hover { border-color: var(--el-color-primary-light-3); }
+      &[aria-pressed="true"] {
+        border-color: var(--el-color-primary-light-5);
+        background: var(--el-color-primary-light-9);
+        color: var(--el-text-color-primary);
+      }
+    }
+  }
+
+  button:focus-visible {
+    outline: 2px solid var(--el-color-primary);
+    outline-offset: -2px;
+  }
 
   .styleList {
     display: grid;
-    grid-template-columns: repeat(2, 1fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 6px;
-    max-height: 260px;
-    overflow: auto;
+    max-height: min(320px, 52dvh);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
 
     .styleItem {
       display: flex;
       align-items: center;
+      min-width: 0;
       gap: 8px;
-      padding: 6px 8px;
+      padding: 4px 7px;
       border: 1px solid var(--el-border-color-lighter);
       border-radius: 8px;
       background: transparent;
       color: var(--el-text-color-primary);
       font: inherit;
       font-size: 13px;
+      text-align: left;
       cursor: pointer;
 
-      .swatches { display: flex; i { width: 10px; height: 18px; } i:first-child { border-radius: 3px 0 0 3px; } i:last-child { border-radius: 0 3px 3px 0; } }
-      &.active { border-color: var(--el-color-primary); background: var(--el-color-primary-light-9); }
+      .styleThumbnail {
+        flex: 0 0 38px;
+        height: 38px;
+        border-radius: 5px;
+        background: var(--el-fill-color-darker) var(--style-thumbnails) no-repeat;
+        background-size: 400% 300%;
+      }
+
+      .styleLabel { min-width: 0; overflow-wrap: anywhere; }
+      &:hover { border-color: var(--el-color-primary-light-3); }
+      &[aria-pressed="true"] { border-color: var(--el-color-primary); background: var(--el-color-primary-light-9); }
     }
   }
 }
 
-@media (max-width: 820px) {
+@media (max-width: 850px) {
   .setupLayout {
-    flex-direction: column;
-    min-height: 0;
-    max-height: calc(100dvh - 100px);
-    overflow-y: auto;
-    overscroll-behavior: contain;
-
+    &:has(.presetPanel) { grid-template-columns: minmax(0, 1fr); }
     .presetPanel {
-      display: grid;
-      grid-template-columns: repeat(8, max-content);
-      gap: 6px;
-      width: auto;
-      padding-bottom: 4px;
-      overflow-x: auto;
-      h3 { grid-column: 1 / -1; }
-      .presetItem { padding: 5px 8px; }
-    }
-  }
-}
-
-@media (max-width: 540px) {
-  .setupLayout .setupMain {
-    gap: 12px;
-
-    .genreStage {
-      grid-template-columns: minmax(68px, 1fr) minmax(64px, 1.2fr) minmax(68px, 1fr);
-      gap: 6px;
-      .genrePreview {
-        flex-direction: column;
-        img, .fusionPreview { width: min(100%, 78px); }
+      padding: 12px;
+      h3 { margin-bottom: 9px; }
+      .presetList {
+        grid-auto-flow: column;
+        grid-auto-columns: 176px;
+        padding: 3px 2px 6px;
+        overflow-x: auto;
+        overscroll-behavior-inline: contain;
       }
     }
-    .settingCards {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 6px;
-      .settingCard { padding: 8px; gap: 6px; }
-    }
+  }
+}
+
+@media (max-width: 560px) {
+  .setupLayout .setupMain {
+    gap: 12px;
+    padding-block: 12px;
     .setupFooter { flex-wrap: wrap; }
   }
 }

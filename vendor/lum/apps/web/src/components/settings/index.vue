@@ -25,7 +25,7 @@
               <component
                 :is="activePanel.component"
                 v-bind="
-                  ['pluginMarket', 'languageModel', 'mediaModel', 'personalization', 'deviceLink', 'about'].includes(activePanel.id) ? { visible } : {}
+                  ['chineseClip', 'pluginMarket', 'languageModel', 'mediaModel', 'personalization', 'deviceLink', 'about'].includes(activePanel.id) ? { visible } : {}
                 " />
             </keep-alive>
           </transition>
@@ -38,7 +38,7 @@
 <script setup lang="ts">
 import { defineAsyncComponent, shallowRef } from "vue";
 import { hasDesktopUpdate } from "@/stores/desktopUpdate";
-import { isMobile } from "@/lib/platform";
+import { isLocalWorkspacePage, isMobile } from "@/lib/platform";
 import {
   IconSettings,
   IconPhotoVideo,
@@ -62,6 +62,9 @@ const settingsPanels = [
     component: defineAsyncComponent(() => import("./panels/languageModel/index.vue")),
   },
   { id: "mediaModel", label: "媒体模型", icon: IconPhotoVideo, component: defineAsyncComponent(() => import("./panels/mediaModel/index.vue")) },
+  ...(!isMobile && isLocalWorkspacePage
+    ? [{ id: "chineseClip", label: "Chinese-CLIP", groupLabel: "本地模型", icon: IconPhotoVideo, component: defineAsyncComponent(() => import("./panels/chineseClip/index.vue")) }]
+    : []),
   {
     id: "pluginMarket",
     label: "插件市场",

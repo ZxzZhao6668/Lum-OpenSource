@@ -19,6 +19,7 @@ export interface ExportOptions { episodes:string[]; contents:Content[]; fields:S
 type Section = { title:string; paragraphs?:string[]; screenplayBlocks?:ScriptBlock[]; columns?:string[]; rows?:Array<{ cells:string[]; image?:string }> };
 export interface WritingExport { title:string; sections:Section[]; watermark:string; warnings:string[] }
 const plain = (html:string) => { const doc=new DOMParser().parseFromString(html,'text/html');doc.querySelectorAll('script,style').forEach(n=>n.remove());doc.querySelectorAll('br').forEach(n=>n.replaceWith('\n'));doc.querySelectorAll('p,div,h1,h2,h3,li,blockquote').forEach(n=>n.append('\n'));return doc.body.textContent?.trim()??''; };
+// oxlint-disable-next-line no-control-regex -- Strip characters that Windows filenames cannot contain.
 const safeName=(name:string)=>name.replace(/[\\/:*?"<>|\x00-\x1f]/g,'_').slice(0,100)||'写作项目';
 const downloadBlob=(blob:Blob,name:string)=>{const url=URL.createObjectURL(blob),link=node('a');link.href=url;link.download=name;link.click();setTimeout(()=>URL.revokeObjectURL(url),30000);};
 

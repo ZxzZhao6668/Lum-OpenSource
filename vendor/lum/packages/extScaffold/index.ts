@@ -32,7 +32,7 @@ export function createExtConfig(config: ExtMetadata, configUrl: string) {
   defineExt({ ...config, load: async () => ({ default: {} }) });
   const root = fileURLToPath(new URL(".", configUrl));
   const fileName = `${config.id}.umd.js`;
-  const outDir = fileURLToPath(new URL("../../build/ext", import.meta.url));
+  const outDir = process.env.LUM_DESKTOP_BUILD_ROOT ? resolve(process.env.LUM_DESKTOP_BUILD_ROOT, "ext") : fileURLToPath(new URL("../../build/ext", import.meta.url));
   const dataDir = fileURLToPath(new URL("../../data/ext", import.meta.url));
   let syncToData = process.env.NODE_ENV === "dev";
 

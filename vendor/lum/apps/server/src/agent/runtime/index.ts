@@ -8,10 +8,11 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 import type { CanvasContext, QuestionContext } from "@lum/tools-scaffold/runtime";
+import { canvasRevisionPlan, revisionReadNames, type CanvasRevisionScope } from "@lum/tool-canvas/runtime";
 import type { AgentEvent, AgentMention, AgentPeerMessage, AgentToolCall } from "@/agent/runtime/types";
 import { agentMentionsSchema, mentionPrompt, snapshotMentions, validateMentionTokens } from "@/agent/runtime/mentions";
 import { readAiReferences, referenceContent } from "@/utils/ai";
-import { createAgentTools } from "@/agent/tools";
+import { createAgentTools, createAgentPluginTools } from "@/agent/tools";
 import { createAgentResources } from "@/agent/runtime/resources";
 import { expandQueuedSkill } from "@/agent/skills";
 import { createAgentModel, getAgentModelConfiguration } from "@/agent/runtime/model";
@@ -21,6 +22,8 @@ import { getAgentImageReference, getOffloadedImageText, readAgentImage } from "@
 import { createSubAgentTool } from "@/agent/tools/subAgent";
 import { createMemoryTool } from "@/agent/tools/memory";
 import { createReportTool } from "@/agent/tools/report";
+import { createProjectProgressTool } from "@/agent/tools/projectProgress";
+import { projectProgressToolName } from "./projectProgress";
 import { agentMessageContent, createAgentTeamTools } from "@/agent/tools/agentTeam";
 import { runDelegatedAgent } from "@/agent/runtime/delegation";
 import {
@@ -49,6 +52,7 @@ type AgentOptions = {
   resendFrom?: string;
   streamingBehavior?: "steer" | "followUp";
   canvas?: CanvasContext;
+  revisionScope?: CanvasRevisionScope;
   question?: QuestionContext;
   signal?: AbortSignal;
   onCancel?: () => void;
@@ -71,6 +75,7 @@ export async function run(
     resendFrom,
     streamingBehavior,
     canvas,
+    revisionScope,
     question,
     signal,
     onCancel,
@@ -110,6 +115,7 @@ export async function run(
     throw Object.assign(new Error("当前任务已变化或正在停止，请刷新对话后重试"), { status: 409 });
   }
   if (streamingBehavior && !active) throw Object.assign(new Error("当前回复已结束，请重新发送消息"), { status: 409 });
+  if (active && revisionScope) throw Object.assign(new Error("请等当前回复结束后再发送新的画布范围请求"), { status: 409 });
   if (active && !streamingBehavior && hasPendingAgentQuestion(active)) {
     // ACT: 新消息结束旧提问，必须等旧执行释放文件锁后再继续，避免并发写入同一会话。
     await active.abort();
@@ -136,7 +142,9 @@ export async function run(
     send({ type: "accepted", runId: active.runId, message: { id: queueId, content: prompt.trim(), mode } });
     return;
   }
-  const { provider, runtime, effectiveThinkingLevel } = await createAgentModel(providerId, modelId, thinkingLevel);
+  const { provider, runtime, effectiveThinkingLevel, binding } = await createAgentModel(providerId, modelId, thinkingLevel);
+  const supportsTools = !binding || !!binding.inputs.tools;
+  if (!supportsTools && revisionScope) throw Object.assign(new Error("画布修改预览需要工具调用。请为此 MCP 模型映射消息和工具参数或选择其他模型"), { status: 400 });
   if (sessionPath) {
     const file = await stat(sessionPath).catch((error: NodeJS.ErrnoException) => {
       if (error.code === "ENOENT") throw Object.assign(new Error("会话不存在，请重新打开对话"), { status: 404 });
@@ -158,6 +166,18 @@ export async function run(
     signal.throwIfAborted();
     const history = newHistory ?? SessionManager.open(sessionPath!, sessionsDir, cwd);
     const file = basename(history.getSessionFile()!);
+    if (revisionScope && runId) {
+      const prior = history.getBranch().findLast(entry => entry.type === "custom" && normalizeSessionType(entry.customType) === "lumUserMessage"
+        && (entry.data as { revisionRequestId?: string })?.revisionRequestId === runId);
+      if (prior?.type === "custom") {
+        const saved = getAgentUserMessage(history, (prior.data as { messageId: string }).messageId);
+        if (saved?.revisionRequestId === runId) {
+          send({ type: "session", file, runId });
+          send({ type: "userMessage", id: saved.messageId, revisionRequestId: runId, content: saved.content, attachments: saved.attachments, mentions: saved.mentions });
+          return;
+        }
+      }
+    }
     const parentFile = getParentSessionFile(history);
     const child = getSubAgentInfo(history)?.data;
     const liveTools = new Map<string, AgentToolCall>();
@@ -178,16 +198,8 @@ export async function run(
     };
     unregister = registerAgentSession(history.getSessionFile()!, active);
     if (!runId) unregisterRun = registerAgentRun({ runId: active.runId, directory: Promise.resolve(cwd), abort: active.abort, finished: finished.promise });
-    const tools = (await createAgentTools(cwd, canvas, question)).filter(tool => useSkills || tool.name !== "skillOperator");
-    if (isMemoryEnabled()) {
-      const memoryTool = createMemoryTool();
-      if (tools.some(tool => tool.name === memoryTool.name)) throw new Error("工具名称 memory 已被内置全局记忆工具占用");
-      tools.push(memoryTool);
-    }
-    if (parentFile && child) {
-      if (tools.some(tool => tool.name === "report")) throw new Error("工具名称 report 已被内置上报工具占用");
-      tools.push(createReportTool(cwd, parentFile, file, child.name, send));
-    }
+    const systemTools = isMemoryEnabled() ? [createMemoryTool()] : [];
+    if (parentFile && child) systemTools.push(createReportTool(cwd, parentFile, file, child.name, send));
     const teamTools = createAgentTeamTools(cwd, file, async (member, message, onReady, taskSignal) => {
       if (!member.providerId || !member.modelId) throw new Error("目标 Agent 没有可用的模型配置，请先在其会话中选择模型");
       active.waitingForAgent = member.file;
@@ -200,25 +212,46 @@ export async function run(
         });
       } finally { active.waitingForAgent = undefined; }
     }, useSkills);
-    for (const tool of teamTools) {
-      if (tools.some(existing => existing.name === tool.name)) throw new Error(t`工具名称 ${tool.name} 已被内置团队通讯工具占用`);
-      tools.push(tool);
+    systemTools.push(...teamTools);
+    const reservedNames = [...systemTools.map(tool => tool.name), "subAgent"];
+    const tools = !supportsTools ? [] : revisionScope
+      ? (await createAgentPluginTools(cwd, "canvas", canvas, signal)).filter(tool => revisionReadNames.includes(tool.name) || tool.name === "nodeTools")
+      : (await createAgentTools(cwd, canvas, question, signal, reservedNames)).filter(tool => useSkills || tool.name !== "skillOperator");
+    if (revisionScope) {
+      if (!canvas) throw new Error("修改预览必须连接目标画布");
+      tools.push({
+        name: "proposeCanvasRevision", label: "提交修改预览",
+        description: "将一批逐节点或逐镜头操作放入审阅面板。工具只创建预览。用户勾选并确认后在画布执行。生成操作需要用户明确要求，每个需要重生的媒体节点分别列出。",
+        parameters: z.toJSONSchema(canvasRevisionPlan, { io: "input", target: "draft-07" }),
+        executionMode: "sequential",
+        async execute(_id, params, signal) {
+          const result = await canvas.call({ name: "proposeCanvasRevision", args: canvasRevisionPlan.parse(params) }, signal);
+          return { content: [{ type: "text", text: JSON.stringify(result) }], details: {} };
+        },
+      });
+    } else if (supportsTools) {
+      tools.push(...systemTools);
+      tools.push(await createSubAgentTool({
+        cwd, tools, canvas, useSkills, modelRuntime: runtime, model: runtime.getModel(providerId, modelId), thinkingLevel: effectiveThinkingLevel,
+        runTask: (name, task, taskSignal, onProgress) => runDelegatedAgent({
+          cwd, parentFile: file, name, task, providerId, modelId, thinkingLevel, canvas, signal: taskSignal, send, onProgress, useSkills,
+          onCanvasCancel: reason => { controller.abort(reason); onCanvasCancel?.(reason); },
+        }),
+      }));
     }
-    tools.push(await createSubAgentTool({
-      cwd, tools, canvas, useSkills, modelRuntime: runtime, model: runtime.getModel(providerId, modelId), thinkingLevel: effectiveThinkingLevel,
-      runTask: (name, task, taskSignal, onProgress) => runDelegatedAgent({
-        cwd, parentFile: file, name, task, providerId, modelId, thinkingLevel, canvas, signal: taskSignal, send, onProgress, useSkills,
-        onCanvasCancel: reason => { controller.abort(reason); onCanvasCancel?.(reason); },
-      }),
-    }));
-    const resources = await createAgentResources(cwd, tools, undefined, child
+    if (supportsTools && !tools.some(tool => tool.name === projectProgressToolName)) tools.push(createProjectProgressTool(active.runId));
+    const scopeInstructions = revisionScope && `当前请求绑定画布 ${JSON.stringify(canvas?.id)}，范围 ${revisionScope.kind}。${revisionScope.kind === "canvas" ? "读取当前画布定位目标。" : "已选目标 ID：" + JSON.stringify(revisionScope.nodeIds)}。普通问答直接回复。需要修改或生成时先读取实际节点、引用和数据，只用 proposeCanvasRevision 提交拟执行的操作。分镜脚本先用 node:getShots 获取镜头 ID。用户明确要求重生且有对应生成节点时为每个目标列出相应生成操作；只改提示词时不要附加生成。预览不会改变画布，不要声称已经执行。nodeTools 仅可读取范围内的分镜表。`;
+    const childInstructions = child
       ? `## 子 Agent 职责\n你正在执行委派任务：${JSON.stringify({ file, name: child.name, task: child.task })}。遵守当前工作区规则与授权，用户可以进入此子会话补充要求。需要其他 Agent 配合时使用 listAgents 与 sendAgentMessage 直接沟通。重要进展与最终结论使用 report 上报父 Agent。`
-      : "", useSkills);
+      : "";
+    const rangeInstructions = revisionScope?.textRange ? "只修改冻结的文字选区，使用 replaceSelection 提交该段替换后的文字。原选区：" + JSON.stringify(revisionScope.textRange) : "";
+    const resources = await createAgentResources(cwd, tools, undefined, [scopeInstructions, rangeInstructions, childInstructions].filter(Boolean).join("\n"), useSkills);
     const resendEntry = resendFrom ? history.getBranch().find((item) => item.id === resendFrom) : undefined;
     if (resendFrom && (resendEntry?.type !== "message" || resendEntry.message.role !== "user")) {
       throw Object.assign(new Error("重发消息不在当前对话中，请重新打开对话"), { status: 400 });
     }
     const originalMessage = resendFrom ? getAgentUserMessage(history, resendFrom) : undefined;
+    if (originalMessage?.revisionRequestId) throw new Error("这条修改意见绑定了画布范围，请回到画布的「提修改意见」重新选择原目标");
     const snapshots = await snapshotMentions(cwd, mentions, originalMessage?.mentions ?? [], signal);
     mentionFiles = snapshots.created;
     mentions = agentMentionsSchema.parse(snapshots.mentions);
@@ -247,7 +280,7 @@ export async function run(
     let messageIndex = 0;
     configureAgentRequests(session, undefined, signal, replyTo => send({ type: "retry", blockPrefix: `${messageIndex}:`, replyTo }));
     const delivery = configureAgentDelivery(session, peerMessage ? undefined : {
-      content: prompt.trim(), attachments, mentions, delivery: originalMessage?.delivery,
+      content: prompt.trim(), attachments, mentions, delivery: originalMessage?.delivery, revisionRequestId: revisionScope ? active.runId : undefined,
     }, peerMessage?.id);
     active.forgetQueuedMessage = delivery.forgetQueuedMessage;
     active.queueMessage = delivery.queueMessage;
@@ -350,7 +383,7 @@ export async function run(
       }
       const original = getAgentUserMessage(history, entry.id);
       const content = entry.type === "message" && entry.message.role === "user" ? entry.message.content : "";
-      send({ type: "userMessage", id: entry.id, queueId: original?.queueId, content: original?.content ?? (typeof content === "string" ? content : getToolResultText(content)), attachments: original?.attachments, mentions: original?.mentions, delivery: original?.delivery });
+      send({ type: "userMessage", id: entry.id, revisionRequestId: original?.revisionRequestId, queueId: original?.queueId, content: original?.content ?? (typeof content === "string" ? content : getToolResultText(content)), attachments: original?.attachments, mentions: original?.mentions, delivery: original?.delivery });
     }
     session.agent.subscribe(event => {
       if (event.type === "message_end" && event.message.role === "user") sendUserMessage();

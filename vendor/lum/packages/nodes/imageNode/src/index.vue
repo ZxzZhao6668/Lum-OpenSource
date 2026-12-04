@@ -1,6 +1,8 @@
 <template>
   <nodeSkeleton
     v-bind="nodeProps"
+    mediaFrame
+    :mediaFrameSrc="previewUrl"
     :topVisible="node.selected"
     :bottomVisible="node.selected && (lightingVisible || multiAngleVisible || editor?.mode === 'inpaint')"
     :bottomWidth="660"
@@ -8,7 +10,7 @@
     :downloadUrl="previewUrl"
     :downloadName="outputFile?.url.split(/[\\/]/).at(-1)"
     @fullscreen="previewVisible = true"
-    :style="{ width: previewUrl && imageWidth ? `${imageWidth + 18}px` : undefined }">
+    :style="{ width: previewUrl && imageWidth ? `${imageWidth + 2}px` : undefined }">
     <template v-if="editor?.mode" #top><div ref="paintToolbar" /></template>
     <template #topActions>
       <el-button text title="图像工具" aria-label="图像工具" :disabled="workbenchUnavailable" @click.stop="openWorkbench">图像工具</el-button>

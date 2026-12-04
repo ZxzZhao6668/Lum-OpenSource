@@ -144,7 +144,7 @@ import { desktopUpdateSnapshot } from "@/stores/desktopUpdate";
 import type { updateSnapshot } from "@lum/server/desktop";
 import saveFile from "@/lib/saveFile";
 import { actualPlatform, isRemoteConnection, platformSimulation, setPlatformSimulation } from "@/lib/platform";
-import { installPluginFile } from "../../installPluginFile";
+import { installPluginFile, showNodeSetup } from "../../installPluginFile";
 import { ElMessage } from "element-plus";
 import axios from "axios";
 import { IconCode, IconTerminal2, IconFileUpload, IconFileText, IconDownload, IconRefresh, IconEdit, IconTrash } from "@tabler/icons-vue";
@@ -374,6 +374,7 @@ async function installPlugin(sourceType: "file" | "url", file?: File) {
       const { data } = await axios.post(`/api/${type === "ext" ? "ext" : `${type}s`}/install`, { url: pluginUrl.value.trim(), force: forceInstall.value }, { headers: { "x-lum-workspace": "1" } });
       if (data.code !== 200) throw new Error(data.message || "安装失败");
       installedName.value = data.data.name;
+      showNodeSetup(type, data.data.name);
       window.dispatchEvent(new CustomEvent("lum:plugin-installed", { detail: { type, name: data.data.name } }));
       if (type === "ext") window.dispatchEvent(new CustomEvent("lum:ext-updated", { detail: { name: data.data.name } }));
     }

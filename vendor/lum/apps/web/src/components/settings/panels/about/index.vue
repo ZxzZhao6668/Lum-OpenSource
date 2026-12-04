@@ -224,7 +224,7 @@ import { computed, defineAsyncComponent, onMounted, onBeforeUnmount, ref } from 
 import axios from "axios";
 import { ElMessage } from "element-plus";
 import { actualPlatform, isMobile, isLocalDesktop, isRemoteConnection } from "@/lib/platform";
-const wechatContact = import.meta.env.VITE_LUM_WECHAT_QR;
+import { wechatContactUrl as wechatContact } from "@/assets/contactQr";
 import {
   IconRefresh,
   IconBrandGithub,

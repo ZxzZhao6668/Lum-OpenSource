@@ -1,5 +1,7 @@
-import { onBeforeUnmount, watchEffect } from "vue";
+import { onBeforeUnmount, ref, watchEffect } from "vue";
 import { uiSettings } from "@/stores/settings";
+
+export const lumMotionOff = ref(false);
 
 export function useLumAppearance() {
   const hostOrigins = new Set(["http://localhost:5178", "http://127.0.0.1:5178", "http://127.0.0.1:6178"]);
@@ -15,7 +17,9 @@ export function useLumAppearance() {
     try { localStorage.setItem("lum:appearance:v1", JSON.stringify(appearance)); } catch { /* Cached appearance is optional; persistent settings stay authoritative. */ }
     const root = document.documentElement;
     root.dataset.lumTheme = theme;
-    root.dataset.lumMotion = reduced.matches ? "off" : settings.lumMotion;
+    const motion = reduced.matches ? "off" : settings.lumMotion;
+    root.dataset.lumMotion = motion;
+    lumMotionOff.value = motion === "off";
     root.dataset.lumGlass = settings.lumGlass ? "on" : "off";
     root.dataset.lumStartup = settings.startupAnimation ? "on" : "off";
     root.style.setProperty("--lum-radius", `${settings.radius}px`);

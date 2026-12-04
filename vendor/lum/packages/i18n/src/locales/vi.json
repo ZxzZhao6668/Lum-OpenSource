@@ -1,4 +1,12 @@
 {
+  "火山引擎 TOS": "Volcengine TOS",
+  "使用星立方超分时，提交后会将没有公网链接的原片上传到此存储桶。": "Khi bạn gửi yêu cầu nâng độ phân giải qua Starcube, video gốc chưa có liên kết công khai sẽ được tải lên bucket này.",
+  "地域 (Region)": "Khu vực",
+  "存储桶 (Bucket)": "Bucket",
+  "对象前缀 (Prefix)": "Tiền tố đối tượng",
+  "两项密钥留空可沿用已保存的凭据。": "Để trống cả hai trường khóa để giữ thông tin xác thực đã lưu.",
+  "移除 TOS 配置并停用自动上传？": "Xóa cấu hình TOS và tắt tính năng tự động tải lên?",
+  "移除配置": "Xóa cấu hình",
   "\n…响应已截断": "\n…phản hồi bị cắt ngắn",
   "\n[结果过长，已截断；请读取工作区产物]": "\n[Kết quả quá dài nên đã bị cắt bớt; hãy đọc tệp kết quả trong không gian làm việc]",
   "\n[模型输出达到长度限制，任务可能未完成]": "\n[Đầu ra của mô hình đạt đến giới hạn độ dài, nhiệm vụ có thể không hoàn thành]",

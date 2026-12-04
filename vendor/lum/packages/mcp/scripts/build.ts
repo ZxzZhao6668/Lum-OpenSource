@@ -2,7 +2,7 @@ import { cp, mkdir, writeFile } from "@lum/file";
 import { resolve } from "node:path";
 
 const packageRoot = resolve(import.meta.dir, "..");
-const output = resolve(packageRoot, "../../build/mcp");
+const output = resolve(process.env.LUM_DESKTOP_BUILD_ROOT || resolve(packageRoot, "../../build"), "mcp");
 const result = await Bun.build({
   entrypoints: [resolve(packageRoot, "src/index.ts"), resolve(packageRoot, "src/stdio.ts")],
   outdir: output,

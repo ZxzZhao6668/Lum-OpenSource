@@ -1,5 +1,5 @@
 import { startEnhancement, prepareEnhancement, submitEnhancement, readEnhancement } from "@/utils/media/tasks";
-import { t } from "@/lib/i18n";
+import { t, translateError } from "@/lib/i18n";
 import { listMediaModels, generateMedia } from "@/utils/media/generation";
 import { createWorkspaceFfmpeg, executeWorkspaceFfmpeg } from "@/utils/ffmpeg";
 import { createBrowserContext } from "@/utils/browser";
@@ -16,7 +16,7 @@ import {
 import type { CanvasContext, QuestionContext, ToolContext, ToolFiles } from "@lum/tools-scaffold/runtime";
 import { asrRequestSchema } from "@lum/tools-scaffold/runtime";
 import conf from "@/utils/conf";
-import { isWithin, resolveWorkspacePath, writeWorkspaceFile, renameWorkspaceFile, removeWorkspaceFile, lockWorkspaceFiles, protectWorkspaceRoot } from "@/utils/workspace/files";
+import { isWithin, resolveWorkspacePath, writeWorkspaceFile, renameWorkspaceFile, removeWorkspaceFile, lockWorkspaceFiles, protectStoryboardStorage, protectWorkspaceRoot } from "@/utils/workspace/files";
 import { listTools, loadTool, validateToolConfig } from "@/utils/plugins/tools";
 import { createSkillContext } from "@/agent/skills";
 import { createAssetContext } from "@/agent/assets";
@@ -82,10 +82,12 @@ export function createAgentToolContext(cwd: string, config: Record<string, unkno
       return withFileAccess([target], "read", () => detectSupportedImageMimeTypeFromFile(target));
     },
     writeFile: (path, content, exclusive = false) => withWritePaths([path], async ([target]) => {
+      protectStoryboardStorage(cwd, target);
       await writeWorkspaceFile(target, content, exclusive);
     }),
     mkdir: async (path, recursive = false) => {
       const target = await resolvePath(path);
+      protectStoryboardStorage(cwd, target);
       // ACT: 递归创建已有目录无需修改，锁父目录会与 Agent 自己持有的会话文件锁冲突。
       if (recursive && (await stat(target).catch((error: NodeJS.ErrnoException) => {
         if (error.code === "ENOENT") return null;
@@ -98,13 +100,17 @@ export function createAgentToolContext(cwd: string, config: Record<string, unkno
     rename: (path, target) => withWritePaths([path, target], async ([source, destination]) => {
       protectWorkspaceRoot(cwd, source);
       protectWorkspaceRoot(cwd, destination);
+      protectStoryboardStorage(cwd, source);
+      protectStoryboardStorage(cwd, destination);
       await renameWorkspaceFile(source, resolve(dirname(destination), basename(resolve(cwd, target))));
     }),
     remove: (path, recursive = false) => withWritePaths([path], async ([target]) => {
       protectWorkspaceRoot(cwd, target);
+      protectStoryboardStorage(cwd, target);
       await removeWorkspaceFile(cwd, target, recursive);
     }),
     copyFile: (path, target, exclusive = false) => withWritePaths([path, target], async ([source, destination]) => {
+      protectStoryboardStorage(cwd, destination);
       await copyFile(source, destination, exclusive ? constants.COPYFILE_EXCL : 0);
     }),
   };
@@ -130,7 +136,7 @@ export function createAgentToolContext(cwd: string, config: Record<string, unkno
     ffmpeg: signal => { requireWorkspace(); return createWorkspaceFfmpeg(cwd, signal); },
     executeFfmpeg: (request, emit, signal) => { requireWorkspace(); return executeWorkspaceFfmpeg(cwd, request, emit, signal); },
     media: workspaceAvailable ? {
-      listModels: async (operation = "generate") => (await listMediaModels()).filter(model => (model.operation ?? "generate") === operation),
+      listModels: (operation = "generate") => listMediaModels(operation),
       startEnhancement: (type, request, owner) => startEnhancement(cwd, owner.taskId, type, request, owner),
       prepareEnhancement: (type, request, owner) => prepareEnhancement(cwd, owner.taskId, type, request, owner),
       submitEnhancement: (type, request, owner, preparationId) => submitEnhancement(cwd, owner.taskId, preparationId, type, request, owner),
@@ -162,29 +168,73 @@ export function createAgentToolContext(cwd: string, config: Record<string, unkno
   };
 }
 
-export async function createAgentTools(cwd: string, canvas?: CanvasContext, question?: QuestionContext, includeMcp = true): Promise<ToolDefinition[]> {
-  const tools: ToolDefinition[] = [];
+type InstalledTool = Awaited<ReturnType<typeof listTools>>[number];
+
+async function loadAgentPluginTools(item: InstalledTool, context: ToolContext, knownNames: ReadonlySet<string>, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  if (item.loadError) throw new Error(item.loadError);
+  const { plugin, metadata } = await loadTool(item.name);
+  signal?.throwIfAborted();
+  const config = validateToolConfig(plugin, item.config);
+  const definitions = await plugin.createTools({ ...context, config });
+  signal?.throwIfAborted();
   const names = new Set<string>();
+  return definitions.map(tool => {
+    if (typeof tool?.name !== "string" || !tool.name.trim() || typeof tool.execute !== "function" || !tool.parameters || typeof tool.parameters !== "object") {
+      throw new Error(t`${item.displayName} 返回了无效的工具`);
+    }
+    if (knownNames.has(tool.name) || names.has(tool.name)) throw new Error(t`工具名称重复：${tool.name}`);
+    names.add(tool.name);
+    return {
+      ...tool,
+      promptGuidelines: [
+        ...(metadata.prompt ? [metadata.prompt] : []),
+        ...(tool.promptGuidelines ?? []),
+      ],
+    };
+  });
+}
+
+export async function discoverAgentPluginTools(cwd: string, canvas?: CanvasContext, question?: QuestionContext, signal?: AbortSignal, reservedNames: Iterable<string> = []) {
+  signal?.throwIfAborted();
+  const plugins = new Map<string, ToolDefinition[]>();
+  const loadErrors = new Map<string, string>();
+  const names = new Set(reservedNames);
   const context = createAgentToolContext(cwd, {}, canvas, question);
   for (const item of await listTools()) {
     if (!item.enabled) continue;
-    if (item.loadError) throw new Error(`${item.displayName}：${item.loadError}`);
-    const { plugin, metadata } = await loadTool(item.name);
-    const config = validateToolConfig(plugin, item.config);
-    const definitions = await plugin.createTools({ ...context, config });
-    for (const tool of definitions) {
-      if (!tool.name || typeof tool.execute !== "function") throw new Error(t`${item.displayName} 返回了无效的工具`);
-      if (names.has(tool.name)) throw new Error(t`工具名称重复：${tool.name}`);
-      names.add(tool.name);
-      tools.push({
-        ...tool,
-        promptGuidelines: [
-          ...(metadata.prompt ? [metadata.prompt] : []),
-          ...(tool.promptGuidelines ?? []),
-        ],
-      });
+    try {
+      const definitions = await loadAgentPluginTools(item, context, names, signal);
+      for (const tool of definitions) names.add(tool.name);
+      plugins.set(item.name, definitions);
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (error instanceof Error && error.name === "AbortError") throw error;
+      loadErrors.set(item.name, `${item.displayName}：${translateError(error)}`);
     }
   }
-  if (includeMcp) tools.push(...await createMcpAgentTools());
+  signal?.throwIfAborted();
+  return { plugins, loadErrors };
+}
+
+export async function createAgentPluginTools(cwd: string, pluginName: string, canvas?: CanvasContext, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  const item = (await listTools()).find(tool => tool.name === pluginName);
+  signal?.throwIfAborted();
+  if (!item?.enabled) throw new Error(t`工具插件 ${pluginName} 未安装或未启用`);
+  try {
+    return await loadAgentPluginTools(item, createAgentToolContext(cwd, {}, canvas), new Set(), signal);
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (error instanceof Error && error.name === "AbortError") throw error;
+    throw new Error(`${item.displayName}：${translateError(error)}`, { cause: error });
+  }
+}
+
+export async function createAgentTools(cwd: string, canvas?: CanvasContext, question?: QuestionContext, signal?: AbortSignal, reservedNames?: Iterable<string>): Promise<ToolDefinition[]> {
+  const { plugins, loadErrors } = await discoverAgentPluginTools(cwd, canvas, question, signal, reservedNames);
+  for (const error of loadErrors.values()) console.warn(error);
+  const tools = [...plugins.values()].flat().concat(await createMcpAgentTools());
+  signal?.throwIfAborted();
   return tools;
 }

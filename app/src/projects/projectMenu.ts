@@ -85,6 +85,7 @@ async function openPublication() {
   body.append(contentChecks,action('生成阅读版',async()=>{
     await flushWorkspace();const options:ExportOptions={episodes:[...episodes],contents:[...contents],fields:['no','desc','type','angle','movement','lens','duration'],watermark:''};
     const data=await collectWritingExport(options);if(!dialog.isConnected)return;
+    // oxlint-disable-next-line no-control-regex -- Strip characters that Windows filenames cannot contain.
     rendered=writingExportHtml(data);filename=`${data.title.replace(/[\\/:*?"<>|\x00-\x1f]/g,'_').slice(0,100)}-阅读版.html`;
     const frame=node('iframe');frame.title='阅读版预览';frame.setAttribute('sandbox','');frame.srcdoc=rendered;preview.replaceChildren(frame);download.disabled=false;
   }),download,preview);

@@ -45,8 +45,9 @@ import { modelChoices } from "@/stores/settings";
 import { useWorkspaceStore } from "@/stores/workspace";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 import { stopAgent } from "@/lib/agentControl";
+import { waitForControlValue } from "@/lib/mcpControl";
 import type { AgentConversation, AgentHistory, AgentMessage } from "./types";
-import type { AgentEvent, AgentSubAgent } from "@lum/server/agent/types";
+import type { AgentEvent, AgentMention, AgentSubAgent } from "@lum/server/agent/types";
 import agentMenu from "./menu.vue";
 import conversation from "./conversation.vue";
 
@@ -363,6 +364,49 @@ watch(visible, active => {
   if (active && !initialized.value) void loadHistory(true);
 });
 let prepareNodeTask: Promise<void> | undefined;
+async function addNodeMention(mention: AgentMention) {
+  const directory = projectDirectory;
+  if (!directory) return false;
+  visible.value = true;
+  await nextTick();
+  if (loading.value) await waitForControlValue(() => !loading.value ? true : undefined, AbortSignal.timeout(15000));
+  await nextTick();
+  if (directory !== projectDirectory || !visible.value || !initialized.value) return false;
+  return await conversationRefs.get(conversationKey.value)?.addNodeMention(mention) ?? false;
+}
+async function openFeedbackAgent() {
+  const directory = projectDirectory;
+  if (!directory) throw new Error("请先打开项目");
+  visible.value = true;
+  await nextTick();
+  await waitForControlValue(() => !loading.value && !historyLoading.value ? true : undefined, AbortSignal.timeout(15000));
+  if (!initialized.value) await loadHistory(true);
+  const checkProject = () => {
+    if (directory !== projectDirectory || !visible.value || !initialized.value) throw new Error("当前项目或对话已切换，请重新提交意见");
+  };
+  checkProject();
+  const ancestors = new Set<string>();
+  while (selectedConversation.value?.parentFile) {
+    const parent = selectedConversation.value.parentFile;
+    if (ancestors.has(parent)) throw new Error("对话的父会话关系无效");
+    ancestors.add(parent);
+    await selectConversation(parent);
+    checkProject();
+    if (selectedConversation.value?.file !== parent) throw new Error("未能打开对应的主会话，请重新提交意见");
+  }
+  const item = selectedConversation.value;
+  if (!item) throw new Error("总 Agent 对话尚未就绪");
+  if (!item.file) {
+    const { data } = await axios.post<{ code: number; data: AgentConversation; message?: string }>("/api/agent/create", { directory }, { headers: { "x-lum-workspace": "1" } });
+    checkProject();
+    if (data.code !== 200 || !data.data?.file || item.key !== conversationKey.value) throw new Error(data.message || "未能准备意见所属的主会话");
+    setSessionFile(item, data.data.file);
+  }
+  await nextTick();
+  checkProject();
+  if (item.key !== conversationKey.value || !conversationRefs.get(item.key)) throw new Error("总 Agent 对话尚未就绪");
+}
+defineExpose({ getSelectedModel: () => conversationRefs.get(conversationKey.value)?.getSelectedModel(), addNodeMention, openFeedbackAgent });
 function prepareNodeAgent(event: Event) {
   const detail = (event as CustomEvent).detail;
   if ((detail?.scope !== "lum.previs" && detail?.scope !== "toonflow.previs") || detail.directory !== projectDirectory || detail.prepare) return;

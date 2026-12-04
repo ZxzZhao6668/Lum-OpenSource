@@ -3,6 +3,7 @@ import { request, type ClientRequest, type IncomingMessage } from "node:http";
 import { request as requestSecure } from "node:https";
 import { BlockList, isIP } from "node:net";
 import { t, translateMessage } from "@/lib/i18n";
+import { httpsDownloadProxy } from "../network/transport";
 
 const privateAddresses = new BlockList();
 for (const [address, prefix] of [
@@ -36,46 +37,51 @@ export function remoteAddress(value: string, httpsOnly = false) {
   return url;
 }
 
-function requestFile(url: URL, signal: AbortSignal, accept: string) {
+async function requestFile(url: URL, signal: AbortSignal, accept: string) {
+  signal.throwIfAborted();
+  const hostname = url.hostname.replace(/^\[|\]$/g, "");
+  let addresses = isIP(hostname) ? [{ address: hostname, family: isIP(hostname) }] : await lookup(hostname, { all: true, verbatim: true });
+  signal.throwIfAborted();
+  if (addresses.length && addresses.every(item => /^198\.(18|19)\./.test(item.address))) {
+    // ACT: 仅兼容 TUN 的 fake-IP 答案；固定 DoH 查回真实公网地址，不允许将特殊网段直接作为下载目标。
+    const dnsUrl = new URL("https://dns.alidns.com/resolve");
+    dnsUrl.searchParams.set("name", hostname);
+    dnsUrl.searchParams.set("type", "A");
+    const response = await fetch(dnsUrl, { signal, redirect: "error" });
+    if (!response.ok) invalid("无法解析下载文件的真实公网地址，请稍后重试", 502);
+    const answer = await response.json() as { Status?: number; Answer?: { type?: number; data?: unknown }[] };
+    addresses = answer.Status === 0 && Array.isArray(answer.Answer) ? answer.Answer.filter(item => item.type === 1 && typeof item.data === "string").map(item => ({ address: item.data as string, family: 4 })) : [];
+    signal.throwIfAborted();
+  }
+  if (!addresses.length || addresses.some(item => !isPublicAddress(item.address))) invalid("不能下载解析到本机、内网或特殊网络地址的文件", 403);
+  const address = addresses[0]!;
+  const connection = new URL(url);
+  connection.hostname = address.family === 6 ? `[${address.address}]` : address.address;
+  const headers = { host: url.host, accept };
+  const proxy = httpsDownloadProxy(url);
+  if (proxy) {
+    // CONNECT 使用已校验的公网 IP，Host 保留签名原文，并为 TLS 提供原始域名。
+    const { body, headers: received, statusCode } = await proxy.request({
+      origin: connection.origin, path: url.pathname + url.search, method: "GET", headers, signal,
+    });
+    return Object.assign(body, { headers: received, statusCode });
+  }
   return new Promise<IncomingMessage>((resolve, reject) => {
-    let outgoing: ClientRequest | undefined;
     let incoming: IncomingMessage | undefined;
     const abort = () => { outgoing?.destroy(); incoming?.destroy(); reject(signal.reason); };
     const cleanup = () => signal.removeEventListener("abort", abort);
+    const outgoing: ClientRequest = (url.protocol === "https:" ? requestSecure : request)(connection, {
+      method: "GET", agent: false, servername: hostname, headers,
+    }, response => {
+      incoming = response;
+      response.once("close", cleanup);
+      if (signal.aborted) { abort(); return; }
+      resolve(response);
+    });
+    outgoing.once("error", error => { cleanup(); reject(error); });
     signal.addEventListener("abort", abort, { once: true });
-    void (async () => {
-      signal.throwIfAborted();
-      const hostname = url.hostname.replace(/^\[|\]$/g, "");
-      let addresses = isIP(hostname) ? [{ address: hostname, family: isIP(hostname) }] : await lookup(hostname, { all: true, verbatim: true });
-      signal.throwIfAborted();
-      if (addresses.length && addresses.every(item => /^198\.(18|19)\./.test(item.address))) {
-        // ACT: 仅兼容 TUN 的 fake-IP 答案；固定 DoH 查回真实公网地址，不允许将特殊网段直接作为下载目标。
-        const dnsUrl = new URL("https://dns.alidns.com/resolve");
-        dnsUrl.searchParams.set("name", hostname);
-        dnsUrl.searchParams.set("type", "A");
-        const response = await fetch(dnsUrl, { signal, redirect: "error" });
-        if (!response.ok) invalid("无法解析下载文件的真实公网地址，请稍后重试", 502);
-        const answer = await response.json() as { Status?: number; Answer?: { type?: number; data?: unknown }[] };
-        addresses = answer.Status === 0 && Array.isArray(answer.Answer) ? answer.Answer.filter(item => item.type === 1 && typeof item.data === "string").map(item => ({ address: item.data as string, family: 4 })) : [];
-        signal.throwIfAborted();
-      }
-      if (!addresses.length || addresses.some(item => !isPublicAddress(item.address))) invalid("不能下载解析到本机、内网或特殊网络地址的文件", 403);
-      const address = addresses[0];
-      const connection = new URL(url);
-      connection.hostname = address.family === 6 ? `[${address.address}]` : address.address;
-      // ACT: 固定已校验 IP，保留原 Host 和 TLS 证书域名；Bun 的 request signal 不保证及时结束，改为显式销毁并 reject。
-      outgoing = (url.protocol === "https:" ? requestSecure : request)(connection, {
-        method: "GET", agent: false, servername: hostname, headers: { Host: url.host, Accept: accept },
-      }, response => {
-        incoming = response;
-        response.once("close", cleanup);
-        if (signal.aborted) { abort(); return; }
-        resolve(response);
-      });
-      outgoing.once("error", error => { cleanup(); reject(error); });
-      if (signal.aborted) abort();
-      else outgoing.end();
-    })().catch(error => { cleanup(); reject(error); });
+    if (signal.aborted) abort();
+    else outgoing.end();
   });
 }
 
@@ -88,7 +94,7 @@ export async function openPublicFile(value: string, options: { signal: AbortSign
     if ([301, 302, 303, 307, 308].includes(response.statusCode ?? 0)) {
       const location = response.headers.location;
       response.destroy();
-      if (!location || redirects === 5) invalid("下载重定向无效或超过 5 次，请使用文件直接地址", 502);
+      if (typeof location !== "string" || !location || redirects === 5) invalid("下载重定向无效或超过 5 次，请使用文件直接地址", 502);
       url = remoteAddress(new URL(location, url).href, httpsOnly);
       continue;
     }

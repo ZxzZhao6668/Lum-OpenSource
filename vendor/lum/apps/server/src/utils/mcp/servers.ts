@@ -129,7 +129,10 @@ export async function removeMcpServer(id: string) {
   conf.set("mcpServers", servers.map(server => server.id === id ? { ...server, enabled: false } : server));
   await closeServer(id);
   await removeMcpBundle(id);
-  conf.set("mcpServers", conf.get("mcpServers", []).filter(server => server.id !== id));
+  conf.set({
+    mcpServers: conf.get("mcpServers", []).filter(server => server.id !== id),
+    mcpModelBindings: conf.get("mcpModelBindings", []).filter(binding => binding.serverId !== id),
+  });
 }
 
 async function readTools(connection: Connection) {
@@ -184,6 +187,34 @@ async function getConnection(server: SavedMcpServer) {
   };
   connections.set(server.id, entry);
   return entry.pending;
+}
+
+export function enabledMcpServer(serverId: string) {
+  const server = conf.get("mcpServers", []).find(item => item.id === serverId);
+  if (!server?.enabled) throw Object.assign(new Error("请先启用已保存的 MCP 服务。"), { status: 409 });
+  return server;
+}
+
+export async function getMcpModelTools(serverId: string) {
+  const server = enabledMcpServer(serverId);
+  try { return await readTools(await getConnection(server)); }
+  catch (error) { throw Object.assign(new Error(getMcpError(error, server)), {status: 502}); }
+}
+
+export async function runMcpModelTool(serverId: string, name: string, args: Record<string, unknown>, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  const server = enabledMcpServer(serverId);
+  try {
+    const connection = await getConnection(server);
+    signal?.throwIfAborted();
+    if (JSON.stringify(enabledMcpServer(serverId)) !== JSON.stringify(server)) throw new Error("MCP 连接已更改，请重试。");
+    const result = await connection.client.callTool({ name, arguments: args }, { signal, timeout: 30 * 60_000 });
+    if (result.isError) throw new Error(result.content.filter(part => part.type === "text").map(part => part.text).join("\n").slice(0, 1200) || "MCP 模型工具执行失败");
+    return result;
+  } catch (error) {
+    signal?.throwIfAborted();
+    throw Object.assign(new Error(getMcpError(error, server)), {status: 502});
+  }
 }
 
 function toolName(id: string, name: string) {

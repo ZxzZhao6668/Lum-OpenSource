@@ -7,7 +7,7 @@ import type { UserMessage } from "@earendil-works/pi-ai";
 import type { AgentEvent, AgentMention, AgentMessageDelivery, AgentPeerMessage, AgentQueue, AgentQueuedMessage, AgentSubAgent, AgentToolCall } from "@/agent/runtime/types";
 import { agentMentionsSchema } from "@/agent/runtime/mentions";
 import conf from "@/utils/conf";
-import { providerSchema, getModelLimits, getConfiguredProviders } from "@/utils/ai";
+import { getConfiguredModel } from "@/utils/ai";
 import { lockWorkspaceFiles, resolveWorkspacePath, writeWorkspaceFile } from "@/utils/workspace/files";
 import { getReadableFileMimeType } from "@/lib/documentFormats";
 import { thinkingLevels } from "@/lib/modelReasoning";
@@ -32,6 +32,7 @@ export const agentAttachmentsSchema = z
 export const agentUserMessageSchema = z.object({
   messageId: z.string(), content: z.string(), attachments: agentAttachmentsSchema, mentions: agentMentionsSchema.optional(),
   queueId: z.uuid().optional(),
+  revisionRequestId: z.uuid().optional(),
   delivery: z.object({ mode: z.enum(["steer", "followUp"]), taskMessageId: z.string().min(1) }).optional(),
 });
 
@@ -69,6 +70,7 @@ type SessionMessage = {
   id: string; entryId: string; role: "user" | "assistant"; content: string; replyTo?: string; error?: string;
   streaming?: boolean;
   queueId?: string;
+  revisionRequestId?: string;
   attachments?: z.infer<typeof agentAttachmentsSchema>; report?: { file: string; name: string };
   agentMessage?: Omit<AgentPeerMessage, "id" | "content">;
   mentions?: AgentMention[];
@@ -577,6 +579,7 @@ export async function getAgentSession(cwd: string, path: string) {
         attachments,
         mentions: attachmentMessage?.mentions,
         queueId: attachmentMessage?.queueId,
+        revisionRequestId: attachmentMessage?.revisionRequestId,
         delivery,
         report: undefined,
       },
@@ -607,8 +610,14 @@ export async function getAgentSession(cwd: string, path: string) {
     lastReply?.type === "message" && lastReply.message.role === "assistant"
       ? { provider: lastReply.message.provider, modelId: lastReply.message.model }
       : context.model;
-  const provider = providerSchema.safeParse(getConfiguredProviders().find((item) => item?.id === model?.provider));
-  const configuredModel = provider.success ? provider.data.models.find((item) => item.id === model?.modelId) : undefined;
+  let contextWindow = active?.session?.model?.contextWindow;
+  if (model && !contextWindow) {
+    try { contextWindow = getConfiguredModel(model.provider, model.modelId).model.contextWindow; }
+    catch (error) {
+      // 已停用、已删除的模型仍可打开历史会话。
+      if ((error as { status?: number }).status !== 400) throw error;
+    }
+  }
   const subAgents = new Map<string, AgentSubAgent>();
   for (const entry of history.getEntries()) {
     if (entry.type !== "custom" || normalizeSessionType(entry.customType) !== "lumSubAgent") continue;
@@ -622,7 +631,7 @@ export async function getAgentSession(cwd: string, path: string) {
     name: history.getSessionName() || (firstUserMessage?.content.trim() || firstUserMessage?.attachments?.[0]?.name)?.slice(0, 60) || translateMessage("新对话"),
     messages,
     stats: getAgentStats(history),
-    contextUsage: getAgentContext(history, active?.session?.model?.contextWindow ?? (configuredModel && model ? getModelLimits(model.provider, configuredModel).contextWindow : 0)),
+    contextUsage: getAgentContext(history, contextWindow),
     providerId: model?.provider,
     modelId: model?.modelId,
     thinkingLevel: reasoningSelection.success ? reasoningSelection.data.thinkingLevel ?? undefined : context.thinkingLevel,

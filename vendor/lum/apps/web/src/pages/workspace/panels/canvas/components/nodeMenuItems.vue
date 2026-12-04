@@ -8,7 +8,7 @@
           class="menuButton"
           role="menuitem"
           :title="item.label"
-          @mouseenter="focusItem($event, item)"
+          @mouseenter="hoverItem(item)"
           @click="emit('select', item.type)">
           <component :is="nodeByType.get(item.type)?.icon ?? IconBox" class="menuIcon" :size="14" />
           <span class="menuLabel">{{ item.label }}</span>
@@ -23,6 +23,7 @@
           :width="220"
           :offset="8"
           popperClass="nodeChildMenu"
+          :popperOptions="childPopperOptions"
           :showArrow="false"
           :showAfter="0"
           :hideAfter="150"
@@ -40,7 +41,7 @@
               aria-haspopup="menu"
               :aria-expanded="openGroupId === item.id"
               :title="item.label"
-              @mouseenter="focusItem($event, item)"
+              @mouseenter="hoverItem(item)"
               @click="openGroup(item.id)">
               <component :is="openGroupId === item.id ? IconFolderOpen : IconFolder" class="menuIcon" :size="14" aria-hidden="true" />
               <span class="menuLabel">{{ item.label }}</span>
@@ -60,7 +61,7 @@
       </template>
       <template v-if="uploadDisabled !== undefined">
         <el-divider />
-        <button type="button" class="menuButton" role="menuitem" :disabled="uploadDisabled" @mouseenter="focusItem($event)" @click="emit('upload')">
+        <button type="button" class="menuButton menuUpload" role="menuitem" :disabled="uploadDisabled" @mouseenter="hoverItem()" @click="emit('upload')">
           <icon-upload class="menuIcon" :size="14" />
           <span class="menuLabel">上传</span>
         </button>
@@ -86,6 +87,7 @@ const menuHost = shallowRef<HTMLElement>();
 const openGroupId = ref<string>();
 const childMenus = new Map<string, { focusFirst: (keyboard?: boolean) => void; hasKeyboardFocus: () => boolean }>();
 let keyboardNavigation = false;
+const childPopperOptions = { modifiers: [{ name: "computeStyles", options: { gpuAcceleration: false } }] };
 const nodeByType = computed(() => new Map(props.nodes.map(node => [node.type, node])));
 
 onMounted(() => {
@@ -128,12 +130,9 @@ function hasKeyboardFocus(): boolean {
   return [...childMenus.values()].some(child => child.hasKeyboardFocus());
 }
 
-async function focusItem(event: MouseEvent, item?: NodeMenuItem) {
-  const button = event.currentTarget as HTMLButtonElement;
+function hoverItem(item?: NodeMenuItem) {
   keyboardNavigation = false;
   openGroupId.value = item && !item.type ? item.id : undefined;
-  await nextTick();
-  focusButton(button);
 }
 
 async function openGroup(id: string, keyboard = false) {
@@ -187,6 +186,7 @@ defineExpose({ focusFirst, hasKeyboardFocus });
 
   .menuEntries {
     max-height: min(480px, calc(100dvh - 100px));
+    overflow-x: hidden;
     overflow-y: auto;
     overscroll-behavior: contain;
 
@@ -195,7 +195,7 @@ defineExpose({ focusFirst, hasKeyboardFocus });
       align-items: center;
       gap: 6px;
       width: 100%;
-      min-width: 180px;
+      min-width: 0;
       max-width: 300px;
       margin: 0;
       border: 0;
@@ -209,6 +209,11 @@ defineExpose({ focusFirst, hasKeyboardFocus });
       text-align: left;
       cursor: pointer;
 
+      &.menuUpload {
+        border-end-start-radius: var(--node-menu-inner-radius, var(--el-popper-border-radius));
+        border-end-end-radius: var(--node-menu-inner-radius, var(--el-popper-border-radius));
+      }
+
       &:hover,
       &:focus-visible,
       &.expanded {
@@ -221,6 +226,13 @@ defineExpose({ focusFirst, hasKeyboardFocus });
         background: transparent;
         color: var(--el-text-color-disabled);
         cursor: not-allowed;
+      }
+
+      @media (forced-colors: active) {
+        &:focus-visible {
+          outline: 2px solid Highlight;
+          outline-offset: -2px;
+        }
       }
 
       .menuIcon,

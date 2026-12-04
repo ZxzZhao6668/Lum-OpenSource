@@ -14,6 +14,6 @@ export default Router().post("/", validateFields({
   const owner = { nodeId: body.nodeId, canvasPath: body.canvasPath };
   const result = body.preparationId
     ? await u.mediaTasks.submitEnhancement(cwd, body.taskId, body.preparationId, body.mediaType, body.request, owner)
-    : await u.mediaTasks.startEnhancement(cwd, body.taskId, body.mediaType, body.request, owner);
+    : await u.mediaTasks.startEnhancement(cwd, body.taskId, body.mediaType, body.request, owner, u.workspace.isLocalWorkspaceRequest(req));
   res.set("Cache-Control", "no-store").json(success(result));
 });

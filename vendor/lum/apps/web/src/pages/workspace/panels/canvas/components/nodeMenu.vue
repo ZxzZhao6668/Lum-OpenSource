@@ -17,7 +17,9 @@
     virtualTriggering
     :virtualRef="menuAnchor"
     placement="bottom-start"
-    :popperOptions="{ strategy: 'fixed', modifiers: [{ name: 'preventOverflow', options: { altAxis: true, padding: 8 } }] }"
+    popperClass="canvasNodeMenuPopper"
+    :popperOptions="menuPopperOptions"
+    :persistent="false"
     :showArrow="false"
     :showTimeout="0"
     :hideTimeout="0"
@@ -28,6 +30,7 @@
       <el-dropdown-menu
         ref="menuList"
         class="nodeMenu"
+        :class="{ nodeMenuWithEntries: menuLevel === 'nodes' }"
         @focus.self="menuLevel === 'nodes' && nodeMenuItemsRef?.focusFirst()"
         :aria-label="menuLevel === 'selection' ? '选区操作' : menuLevel === 'arrange' ? '整理选中节点' : menuLevel === 'actions' ? '操作菜单' : '添加节点'">
         <template v-if="menuLevel === 'selection'">
@@ -71,7 +74,6 @@
           <el-dropdown-item v-else disabled>添加节点</el-dropdown-item>
           <el-dropdown-item v-if="!menuItems.length" disabled>{{ pendingHandle || pendingGroup.length ? "没有可连接的节点" : "没有可显示的节点" }}</el-dropdown-item>
           <nodeMenuItems
-            v-if="menuVisible"
             ref="nodeMenuItemsRef"
             :items="menuItems"
             :nodes="filteredNodes"
@@ -129,7 +131,13 @@ const { remoteNodes = [], disabled = false, pasteNode, uploadFiles, canUndo = fa
 const emit = defineEmits<{ history: []; undo: []; redo: []; duplicateSelection: [] }>();
 const menu = ref<DropdownInstance>();
 const menuList = ref<{ $el: HTMLElement }>();
-const menuVisible = ref(false);
+const menuPopperOptions = {
+  strategy: "fixed" as const,
+  modifiers: [
+    { name: "computeStyles", options: { gpuAcceleration: false } },
+    { name: "preventOverflow", options: { altAxis: true, padding: 8 } },
+  ],
+};
 const nodeMenuItemsRef = ref<InstanceType<typeof nodeMenuItems>>();
 const menuContainer = computed(() => menuList.value?.$el.closest<HTMLElement>(".el-dropdown__popper") ?? undefined);
 const menuLevel = ref<"actions" | "nodes" | "selection" | "arrange">("actions");
@@ -185,7 +193,6 @@ const menuItems = computed(() => filterNodeMenu(
 ));
 
 async function onMenuVisibleChange(visible: boolean) {
-  menuVisible.value = visible;
   if (!visible) return clearConnection();
   await nextTick();
   if (menuLevel.value === "nodes") nodeMenuItemsRef.value?.focusFirst();
@@ -445,6 +452,10 @@ async function deleteSelection(selection = selectedNodes.value) {
 .nodeMenu {
   min-width: 180px;
 
+  &.nodeMenuWithEntries {
+    padding-bottom: 0;
+  }
+
   :deep(.el-divider--horizontal) {
     margin: 4px 0;
   }
@@ -452,5 +463,14 @@ async function deleteSelection(selection = selectedNodes.value) {
   .nextIcon {
     margin-left: auto;
   }
+}
+
+:global(html[data-lum-theme] .el-popper.is-light.canvasNodeMenuPopper:has(.nodeMenuWithEntries)) {
+  --node-menu-inner-radius: calc(max(12px, var(--lum-radius)) - 1px);
+  box-shadow: 0 5px 14px rgb(0 0 0 / 22%);
+}
+:global(html[data-lum-theme] .el-popper.is-light.canvasNodeMenuPopper:has(.nodeMenuWithEntries) > .el-scrollbar) {
+  border-end-start-radius: var(--node-menu-inner-radius);
+  border-end-end-radius: var(--node-menu-inner-radius);
 }
 </style>

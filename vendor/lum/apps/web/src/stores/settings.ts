@@ -99,24 +99,30 @@ export const customProviders = computed<CustomProvider[]>(() => {
     && item.models.every((model: CustomProviderModel) => !!model && typeof model.id === "string" && typeof model.label === "string"));
 });
 
-type ResolvedAiModel = { providerId: string; modelId: string; reasoningLevels: ThinkingLevel[] };
-const resolvedModelReasoning = ref<Partial<Record<string, ThinkingLevel[]>>>({});
-export const modelChoices = computed(() => customProviders.value.flatMap(provider => provider.models.map(model => ({
-  value: JSON.stringify([provider.id, model.id]), providerId: provider.id, modelId: model.id, label: model.label, contextWindow: model.contextWindow,
-  isDefault:(settings.value.modelDefaults as {language?:{providerId:string;modelId:string}}|undefined)?.language?.providerId===provider.id&&(settings.value.modelDefaults as {language?:{modelId:string}}|undefined)?.language?.modelId===model.id,
-  reasoningLevels: resolvedModelReasoning.value[JSON.stringify([provider.id, model.id])],
-}))).sort((left,right)=>Number(right.isDefault)-Number(left.isDefault)));
+type ResolvedAiModel = {
+  providerId: string; providerLabel: string; modelId: string; label: string; protocol: string;
+  contextWindow?: number; reasoningLevels: ThinkingLevel[]; isDefault?: boolean; supportsTools?: boolean;
+};
+const resolvedModels = ref<ResolvedAiModel[]>([]);
+let catalogRequest = 0;
+export const modelChoices = computed(() => resolvedModels.value.map(model => ({
+  ...model, value: JSON.stringify([model.providerId, model.modelId]),
+})));
 
-function applyModelReasoning(models: ResolvedAiModel[]) {
-  resolvedModelReasoning.value = Object.fromEntries(models.map(model => [JSON.stringify([model.providerId, model.modelId]), model.reasoningLevels]));
-}
-
-async function loadModelReasoning() {
+async function loadModelCatalog() {
+  const request = ++catalogRequest;
   const { data } = await axios.get<{ code: number; data: ResolvedAiModel[] }>(
     "/api/ai/models", { headers: { "Cache-Control": "no-cache", "x-lum-workspace": "1" } },
   );
-  if (data.code !== 200 || !Array.isArray(data.data)) throw new Error("读取模型推理等级失败");
-  applyModelReasoning(data.data);
+  if (data.code !== 200 || !Array.isArray(data.data)) throw new Error("读取模型列表失败");
+  if (request === catalogRequest) resolvedModels.value = data.data;
+}
+
+export function refreshMcpModels() {
+  invalidateNodeModels("language");
+  invalidateNodeModels("media");
+  window.dispatchEvent(new Event("lum:provider-config-changed"));
+  void loadModelCatalog().catch(() => ElMessage.error("刷新模型列表失败，请重新打开页面"));
 }
 
 export async function loadSettings() {
@@ -127,7 +133,7 @@ export async function loadSettings() {
     throw new Error("读取设置失败");
   }
   settings.value = data.data;
-  await loadModelReasoning();
+  await loadModelCatalog();
   // 等初始化引发的监听执行完，再允许自动保存。
   await nextTick();
   settingsReady = true;
@@ -142,11 +148,19 @@ export function saveSettings(update?: (current: Record<string, unknown>) => Reco
     const providerFields = ["customProviders", "mediaProviderConfigs"] as const;
     const requestedProviders = providerFields.map(field => JSON.stringify(requestedSettings[field]));
     const requestedNodeMenu = JSON.stringify(((patch?.general ?? settings.value.general) as { nodeMenu?: unknown } | undefined)?.nodeMenu);
+    const catalogVersion = catalogRequest;
     const { data } = await axios.put<{ code: number; data: { customProviders?: CustomProvider[]; mediaProviderConfigs?: Record<string, unknown>; nodeMenu?: StoredNodeMenuItem[] | null; aiModels?: ResolvedAiModel[] } | null }>(
       "/api/settings/save", { settings: requestedSettings }, { headers: { "x-lum-workspace": "1" } },
     );
     if (data.code !== 200) throw new Error("保存设置失败");
-    if (data.data?.aiModels) applyModelReasoning(data.data.aiModels);
+    if (data.data?.aiModels) {
+      if (catalogVersion === catalogRequest) {
+        ++catalogRequest;
+        resolvedModels.value = data.data.aiModels;
+      } else {
+        void loadModelCatalog().catch(() => ElMessage.error("刷新模型列表失败，请重新打开页面"));
+      }
+    }
     const savedPatch = { ...patch };
     providerFields.forEach((field, index) => {
       const value = data.data?.[field];

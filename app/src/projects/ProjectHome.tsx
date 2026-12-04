@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { createProject, listProjects, openProject, renameProject, trashProject, type ProjectKind, type ProjectSummary } from './projectStore';
 import './projectHome.css';
 
@@ -25,8 +25,23 @@ export function ProjectHome({ onSettings }: { onSettings: () => void }) {
   const [search,setSearch]=useState('');const [error,setError]=useState('');const [loading,setLoading]=useState(true);const [busy,setBusy]=useState(false);
   const [editing,setEditing]=useState<ProjectSummary|null>(null);const [kind,setKind]=useState<ProjectKind>('script');const [name,setName]=useState('');const [dialogOpen,setDialogOpen]=useState(false);
   const dialog=useRef<HTMLDialogElement>(null);const nameInput=useRef<HTMLInputElement>(null);
-  const refresh=async()=>{try{setProjects(await listProjects());setError('');}catch(e){setError(String(e));}finally{setLoading(false);}};
-  useEffect(()=>{void refresh();const focus=()=>void refresh();window.addEventListener('focus',focus);return()=>window.removeEventListener('focus',focus);},[]);
+  const loadingRequest=useRef(0);
+  const refresh=useCallback(()=>{
+    const request=++loadingRequest.current;
+    return listProjects().then(items=>{
+      if(request===loadingRequest.current){setProjects(items);setError('');}
+    },error=>{
+      if(request===loadingRequest.current)setError(String(error));
+    }).finally(()=>{
+      if(request===loadingRequest.current)setLoading(false);
+    });
+  },[]);
+  useEffect(()=>{
+    const focus=()=>void refresh();
+    focus();
+    window.addEventListener('focus',focus);
+    return()=>window.removeEventListener('focus',focus);
+  },[refresh]);
   useEffect(()=>{if(dialogOpen){dialog.current?.showModal();nameInput.current?.focus();}else dialog.current?.close();},[dialogOpen]);
   async function run(work:()=>Promise<void>) { if(busy)return;setBusy(true);setError('');try{await work();}catch(e){setError(e instanceof Error?e.message:String(e));}finally{setBusy(false);} }
   function newProject(value:ProjectKind) {setEditing(null);setKind(value);setName('');setError('');setDialogOpen(true);}

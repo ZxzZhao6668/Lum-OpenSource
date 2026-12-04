@@ -11,6 +11,7 @@ import {applyWorkspaceChange,undoWorkspaceChange} from '../writing/workspaceChan
 import {registerContentEditor} from '../writing/contentEditor';
 import {openEntityDetails} from '../entities/entityDetails';
 type BoardNode=Node<{card:ResolvedCard}>;
+// oxlint-disable-next-line react/only-export-components -- This component is mounted inside an imperative writing screen.
 function CardNode({data,selected}:NodeProps<BoardNode>){const c=data.card;return <article className={'writingCard'+(selected?' selected':'')} style={{'--writing-card-color':c.color} as CSSProperties}><Handle type="target" position={Position.Left}/><small>{{TEXT:'灵感',LABEL:'标签',CHARACTER:'共用人物',ENTITY:'共用资产',OUTLINE_PART:'关联章节',MEMO:'便笺'}[c.type]}</small><strong>{c.resolvedTitle||c.title||'未命名卡片'}</strong><p>{(c.resolvedText||c.text).slice(0,800)}</p>{c.resolvedText&&c.text&&<p className="writingCardNote">{c.text}</p>}<Handle type="source" position={Position.Right}/></article>;}
 const nodeTypes={writingCard:CardNode};
 export async function mountWritingBoard(root:HTMLElement,episodeId:string,isCurrent=()=>true){

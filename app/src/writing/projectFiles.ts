@@ -8,7 +8,11 @@ export const FILE_LIMITS={bytes:2*1024*1024,totalBytes:20*1024*1024,count:100};
 export interface ProjectFile {id:string;name:string;text:string;bytes:number;encoding:string;hash:string;revision:number;createdAt:number;updatedAt:number;advisorId?:string;archivedAt?:number}
 const idPattern=/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 export function projectFileId(value:unknown):string{if(typeof value!=='string'||!idPattern.test(value))throw Error('资料ID无效，请先列出项目资料');return value;}
-function fileName(value:unknown):string{if(typeof value!=='string'||!value.trim()||value.length>200||/[\\/:<>|"*?\u0000-\u001f]/.test(value))throw Error('资料名称无效');return value.trim();}
+function fileName(value:unknown):string{
+  // oxlint-disable-next-line no-control-regex -- Reject invalid filenames including ASCII control characters.
+  if(typeof value!=='string'||!value.trim()||value.length>200||/[\\/:<>|"*?\u0000-\u001f]/.test(value))throw Error('资料名称无效');
+  return value.trim();
+}
 function advisor(value:unknown):string|undefined{if(value===undefined||value==='')return undefined;if(typeof value!=='string'||!/^[\w-]{1,100}$/.test(value))throw Error('顾问标识无效');return value;}
 async function existingAdvisor(value:unknown){const id=advisor(value);if(id&&!writingStyles.some(s=>s.id===id))await getSkill(id,'agent');return id;}
 export function validateProjectFile(value:unknown,id?:string):ProjectFile{

@@ -9,6 +9,7 @@ import { getAgentTaskId } from "@/agent/runtime/sessions";
 import { getRequestFiles, type RequestFile } from "@/utils/ai/requestFiles";
 import { createFileTransport, FileRequestLimitError } from "@/utils/ai/files";
 import { getConfiguredProviders } from "@/utils/ai";
+import { mcpChatApi } from "@/utils/ai/mcpChat";
 import { t } from "@/lib/i18n";
 
 function contentHash(value: unknown) {
@@ -16,6 +17,8 @@ function contentHash(value: unknown) {
 }
 
 export function configureAgentRequests(session: AgentSession, limits?: { maxRequestImageBytes?: number; maxRequestBytes?: number }, runSignal?: AbortSignal, onRetry?: (replyTo?: string) => void) {
+  // MCP 工具在连接中断前可能已完成并消耗额度。用户可手动重发，不自动重放模型调用。
+  if (session.model?.api === mcpChatApi) session.setAutoRetryEnabled(false);
   for (const value of Object.values(limits ?? {})) {
     if (value !== undefined && (!Number.isSafeInteger(value) || value <= 0)) throw new Error("图片请求预算必须为正安全整数");
   }

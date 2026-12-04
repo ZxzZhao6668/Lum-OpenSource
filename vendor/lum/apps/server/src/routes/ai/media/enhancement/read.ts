@@ -4,12 +4,15 @@ import { validateFields } from "@/lib/middleware";
 import { error, success } from "@/lib/responseFormat";
 import u from "@/utils";
 import { inspectEnhancementFile } from "@/utils/media/enhancementFiles";
+import { enhancementSourceAddress } from "@/utils/media/tasks";
+import { getPublicTosSettings } from "@/utils/media/tosSettings";
 
 export default Router().post("/", validateFields({
   directory: z.string().min(1).max(4096), taskId: z.uuid().optional(),
   nodeId: z.string().min(1).max(512).optional(), canvasPath: z.string().min(1).max(4096).optional(),
   resume: z.boolean().optional(), abandon: z.boolean().optional(),
   inspect: z.string().min(1).max(4096).optional(),
+  origin: z.strictObject({ taskId: z.uuid(), nodeId: z.string().min(1).max(512), canvasPath: z.string().min(1).max(4096) }).optional(),
 }), async (req, res) => {
   const body = req.body;
   const cwd = await u.workspace.resolveWorkspace(req, body.directory);
@@ -23,7 +26,10 @@ export default Router().post("/", validateFields({
     res.once("close", cancel);
     try {
       const source = await inspectEnhancementFile(cwd, body.inspect, "video", undefined, controller.signal);
-      if (!controller.signal.aborted) res.json(success(source));
+      const hasPublicSource = body.origin && !!await enhancementSourceAddress(cwd, body.origin, source);
+      // TOS 配置异常由设置页说明；仍允许用原片直链或其他供应商。
+      const canUploadToTos = u.workspace.isLocalWorkspaceRequest(req) && await getPublicTosSettings().then(settings => settings.configured, () => false);
+      if (!controller.signal.aborted) res.json(success({ ...source, ...(hasPublicSource ? { hasPublicSource: true } : {}), canUploadToTos }));
     } finally { res.off("close", cancel); }
     return;
   }

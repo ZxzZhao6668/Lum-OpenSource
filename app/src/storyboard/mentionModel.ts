@@ -26,7 +26,7 @@ export function initializeMentions(shot: MentionedText, rows: readonly Pick<Enti
   const mentions:ShotMention[]=[];
   for(let at=0;at<shot.desc.length;at++){
     if(shot.desc[at]!=='@')continue;
-    const row=candidates.find(row=>shot.desc.startsWith('@'+row.name,at) && (at+row.name.length+1===shot.desc.length || /[\s，。！？、；：,.!?;:()（）\[\]“”"'—]/u.test(shot.desc[at+row.name.length+1])));
+    const row=candidates.find(row=>shot.desc.startsWith('@'+row.name,at) && (at+row.name.length+1===shot.desc.length || /[\s，。！？、；：,.!?;:()（）[\]“”"'—]/u.test(shot.desc[at+row.name.length+1])));
     if(row){const end=at+row.name.length+1;mentions.push({entityId:row.id,start:at,end,label:row.name});at=end-1;}
   }
   shot.descMentions=mentions;

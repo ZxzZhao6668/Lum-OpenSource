@@ -22,7 +22,8 @@ import { upgradeOutline } from "../outline/outlineDoc";
 import { mountEpisodeOverview } from '../outline/episodeOverview';
 import { LumWorkspace } from "../canvas/LumWorkspace";
 import type { CoordinateProjectSwitch } from "../canvas/CanvasProjectSwitcher";
-import { prepareWorkspaceNavigation } from "../canvas/productionBridge";
+import { prepareWorkspaceNavigation, retiredVirtualStageMessage } from "../canvas/productionBridge";
+import { requestedScene, sceneReference, sceneUrl } from '../canvas/sceneProduction';
 import type { Chapter } from "../episode/episodePanel";
 import { closeChapterDraft } from '../episode/chapterView';
 import { migrateChapterText } from '../episode/migrateChapterText';
@@ -37,7 +38,10 @@ import { createCanvasRail, createWritingWorkspace, markRailRoute } from "./works
 import { mountSharedAssetLibrary } from '../assetLibrary/libraryScreen';
 
 const SELECTED_SCRIPT_KEY = projectStorageKey("dsh:selectedScript");
-const startInCanvas = !writingWorkspace && new URLSearchParams(location.search).get('panel') === 'canvas';
+const initialPanel = new URLSearchParams(location.search).get('panel');
+const startInCanvas = !writingWorkspace && initialPanel === 'canvas';
+const legacyCanvas = new URLSearchParams(location.search).get('legacyCanvas') === '1';
+const standaloneCanvasEntry = startInCanvas && !legacyCanvas;
 const CanvasBoard = lazy(async () => ({ default: (await import("../canvas/CanvasBoard")).CanvasBoard }));
 
 async function flushWriting() {
@@ -88,14 +92,13 @@ export function WorkspaceHost({ projectKind = 'script', projectName }: { project
   const writingCleanup = useRef<(() => void) | undefined>(undefined);
   const [screen, setScreen] = useState("01-script");
   const [canvasOpened, setCanvasOpened] = useState(false);
-  const legacyCanvas = new URLSearchParams(window.location.search).get("legacyCanvas") === "1";
   const screenRef = useRef("01-script");
   useEffect(() => {
     screenRef.current = screen;
   }, [screen]);
   const openSettings = useAppSettings((s) => s.setOpen);
   const settingsOpen = useAppSettings((s) => s.open);
-  useEffect(() => { if (settingsOpen || screen === "04-storyboard") setCanvasOpened(true); }, [settingsOpen, screen]);
+  if (!canvasOpened && (settingsOpen || screen === "04-storyboard")) setCanvasOpened(true);
   useEffect(() => {
     const start = () => setCanvasOpened(true);
     window.addEventListener("dsh:requireLum", start);
@@ -123,8 +126,12 @@ export function WorkspaceHost({ projectKind = 'script', projectName }: { project
   const selectedScript = useRef({ id: "ep_001", title: "未分章草稿" });
   const go = useCallback(
     async (id: string, episodeId = selectedScript.current.id, episodeTitle = selectedScript.current.title, options: {outlineView?: 'board'|'document'; requireEpisode?: boolean; outlineDocId?: string} = {}) => {
+      if (id === 'virtualStage') {
+        showToast(retiredVirtualStageMessage);
+        return;
+      }
       if (switchingProject.current) return;
-      if (writingWorkspace && ['canvas','virtualStage','04-storyboard','16-asset-library'].includes(id)) return;
+      if (writingWorkspace && ['canvas','04-storyboard','16-asset-library'].includes(id)) return;
       if (id === 'home' && isWritingBusy()) {
         showToast('请先停止当前写作任务再返回主页');
         return;
@@ -136,9 +143,9 @@ export function WorkspaceHost({ projectKind = 'script', projectName }: { project
       try { await flushWriting(); }
       catch (error) { showToast(error instanceof Error ? error.message : "剧本保存失败，已保留当前页面"); return; }
       if (ticket !== navigation.current) return;
-      if (["canvas", "virtualStage"].includes(screenRef.current)) {
-        try { await prepareWorkspaceNavigation(id === "canvas" || id === "virtualStage" ? id : "leave"); }
-        catch (error) { showToast(error instanceof Error ? error.message : "片场保存失败，已保留当前页面"); return; }
+      if (screenRef.current === "canvas") {
+        try { await prepareWorkspaceNavigation(id === "canvas" ? "canvas" : "leave"); }
+        catch (error) { showToast(error instanceof Error ? error.message : "画布保存失败，已保留当前页面"); return; }
         if (ticket !== navigation.current) return;
       }
       if (id === 'home') {
@@ -153,11 +160,13 @@ export function WorkspaceHost({ projectKind = 'script', projectName }: { project
         if(ticket!==navigation.current)return;
         if(synced.skipped.length)showToast(synced.skipped.join('；'));
       }
-      if (id === "canvas" || id === "virtualStage") {
+      if (id === "canvas") {
         writingCleanup.current?.(); writingCleanup.current = undefined;
         setCanvasOpened(true);
         setScreen(id);
-        window.setTimeout(() => {if(ticket===navigation.current)liftRail(hostRef.current, id);}, 0);
+        if (!standaloneCanvasEntry) {
+          window.setTimeout(() => {if(ticket===navigation.current)liftRail(hostRef.current, id);}, 0);
+        }
         return;
       }
       dropRail();
@@ -258,14 +267,24 @@ export function WorkspaceHost({ projectKind = 'script', projectName }: { project
     const initialNavigation = navigation.current;
     void (async () => {
       let selected: Chapter | undefined;
+      const source = writingWorkspace ? requestedScene() : undefined;
       try {
         await initializeProjectDraft();
         const id = localStorage.getItem(SELECTED_SCRIPT_KEY);
         const panel = await loadEpisodeIndex();
-        selected = panel?.chapters.find(chapter => chapter.episodeId === id) ?? panel?.chapters[0];
+        selected = panel?.chapters.find(chapter => source && chapter.episodeId === source.episodeId)
+          ?? panel?.chapters.find(chapter => chapter.episodeId === id) ?? panel?.chapters[0];
       } catch { /* Fall back to the first episode if preferences are unavailable. */ }
       if (!cancelled && navigation.current === initialNavigation) {
         await go(writingWorkspace ? "01-script" : startInCanvas ? "canvas" : "04-storyboard", selected?.episodeId ?? "ep_001", selected?.title ?? "未分章草稿");
+        if (source && !cancelled && navigation.current === initialNavigation + 1) {
+          const row = hostRef.current?.querySelector<HTMLButtonElement>(`[data-scene-list] button[data-scene-block-id="${CSS.escape(source.sceneBlockId)}"]`);
+          if (row && selectedScript.current.id === source.episodeId) { row.click(); highlightScriptWrite([source.sceneBlockId]); }
+          else showToast('原场次已移除或归档');
+        }
+        if (!cancelled && initialPanel === 'virtualStage' && navigation.current === initialNavigation + 1) {
+          showToast(retiredVirtualStageMessage);
+        }
       }
     })();
     return () => { cancelled = true; };
@@ -350,6 +369,18 @@ export function WorkspaceHost({ projectKind = 'script', projectName }: { project
     window.addEventListener('dsh:refresh-writing',onRefreshWriting);
     window.addEventListener('dsh:script-written', onScriptWritten);
     const onSettings = () => openSettings(true);
+    const onProduceScene = async (event: Event) => {
+      const detail = (event as CustomEvent).detail;
+      const scene = sceneReference(detail?.episodeId, detail?.sceneBlockId);
+      if (!scene || scene.episodeId !== selectedScript.current.id || switchingProject.current) return;
+      if (isWritingBusy()) { showToast('请先停止写作任务再打开场次画布'); return; }
+      const host = hostRef.current;
+      if (!host || host.hasAttribute('aria-busy')) return;
+      host.inert = true; host.setAttribute('aria-busy', 'true');
+      try { await flushWriting(); location.assign(sceneUrl('canvas', scene)); }
+      catch (error) { host.inert = false; host.removeAttribute('aria-busy'); showToast(String(error)); }
+    };
+    window.addEventListener('dsh:produce-scene', onProduceScene);
     window.addEventListener("dsh:settings", onSettings);
     window.addEventListener("dsh:nav", onNav);
     return () => {
@@ -364,16 +395,20 @@ export function WorkspaceHost({ projectKind = 'script', projectName }: { project
       window.removeEventListener('dsh:script-written', onScriptWritten);
       window.removeEventListener("dsh:nav", onNav);
       window.removeEventListener("dsh:settings", onSettings);
+      window.removeEventListener('dsh:produce-scene', onProduceScene);
       writingCleanup.current?.();
       dropRail();
     };
-  }, [go]);
+  }, [go, openSettings]);
 
   return (
     <>
       <div ref={hostRef} className="lumWritingHost laper-host" data-screen={screen} />
       {(canvasOpened || settingsOpen) && (
-        <LumWorkspace active={(screen === "canvas" && !legacyCanvas) || screen === "virtualStage"} mode={screen === "virtualStage" ? "virtualStage" : "canvas"} projectName={projectName} prepareProjectSwitch={prepareProjectSwitch} settingsOpen={settingsOpen} onSettingsClose={() => { openSettings(false); window.dispatchEvent(new Event('dsh:models-changed')); }} onHome={() => { void go('home'); }} onStoryboard={() => { void go('04-storyboard'); }} />
+        <LumWorkspace active={screen === "canvas" && !legacyCanvas} standalone={standaloneCanvasEntry && screen === "canvas"}
+          projectName={projectName} prepareProjectSwitch={prepareProjectSwitch} settingsOpen={settingsOpen}
+          onSettingsClose={() => { openSettings(false); window.dispatchEvent(new Event('dsh:models-changed')); }}
+          onHome={() => { void go('home'); }} onStoryboard={standaloneCanvasEntry ? undefined : () => { void go('04-storyboard'); }} />
       )}
       {screen === "canvas" && legacyCanvas && (
         <Suspense fallback={<p role="status">正在打开旧版画布…</p>}>

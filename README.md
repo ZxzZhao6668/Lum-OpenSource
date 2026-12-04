@@ -4,6 +4,8 @@ Lum 把剧本写作、分镜和三维白模预演放在同一套创作工具中�
 
 [使用教程](docs/user-guide.md) · [反馈与联系](docs/contact.md) · [设备互联](docs/device-link.md) · [插件投稿](marketplace/README.md) · [画布作品库](canvas-gallery/README.md) · [仓库统计](docs/repository-stats.md)
 
+当前源码为 **1.0.30**。星立方超分可通过火山引擎 TOS 上传画布原片，下载超分成片时使用 Lum 的代理设置。插件市场同步提供视频节点 2.0.3 和视频生成节点 2.3.7。
+
 ## Windows 安装包
 
 Lum 1.0.27 · Windows x64。可在画布左上角切换项目，也可在「设置 → 关于」检查更新、下载安装包并重启安装。

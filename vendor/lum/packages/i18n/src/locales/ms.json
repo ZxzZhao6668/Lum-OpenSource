@@ -1,4 +1,12 @@
 {
+  "火山引擎 TOS": "Volcengine TOS",
+  "使用星立方超分时，提交后会将没有公网链接的原片上传到此存储桶。": "Apabila anda menghantar permintaan peningkatan resolusi Starcube, video sumber tanpa pautan awam dimuat naik ke dalam baldi ini.",
+  "地域 (Region)": "Rantau",
+  "存储桶 (Bucket)": "Baldi",
+  "对象前缀 (Prefix)": "Awalan objek",
+  "两项密钥留空可沿用已保存的凭据。": "Biarkan kedua-dua medan kunci kosong untuk terus menggunakan kelayakan yang disimpan.",
+  "移除 TOS 配置并停用自动上传？": "Alih keluar konfigurasi TOS dan matikan muat naik automatik?",
+  "移除配置": "Alih keluar konfigurasi",
   "\n…响应已截断": "\n…tindak balas dipotong",
   "\n[结果过长，已截断；请读取工作区产物]": "\n[Hasil terlalu panjang dan telah dipotong; sila baca fail output dalam ruang kerja]",
   "\n[模型输出达到长度限制，任务可能未完成]": "\n[Output model mencapai had panjang dan tugas mungkin tidak selesai]",

@@ -6,6 +6,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./client": "./src/client.ts",
+    "./localModel": "./src/localModel.ts",
     "./skill": {
       "types": "./src/skill.d.ts",
       "default": "./skills/lum/SKILL.md"

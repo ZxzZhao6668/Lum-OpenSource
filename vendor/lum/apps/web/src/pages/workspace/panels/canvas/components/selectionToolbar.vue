@@ -63,6 +63,7 @@
         @click="operate(action.mode)">{{ action.label }}</el-button>
       <span class="toolbarDivider" aria-hidden="true" />
       <el-button text :icon="IconCopyPlus" :disabled="busy || disabled" @click="operate('duplicate')">创建副本</el-button>
+      <el-button text :disabled="busy || disabled" @click="emit('saveWorkflow')">存为工作流</el-button>
       <el-button text :icon="IconBoxMultiple" :disabled="busy || disabled" @click="operate('group')">打组</el-button>
       <el-button text :icon="IconDeselect" :disabled="busy || disabled || !hasGroup" @click="operate('ungroup')">解组</el-button>
     </div>
@@ -82,6 +83,7 @@ import { finishGroupDrag, getSelectionRoots, getSelectionTree } from "../selecti
 import { arrangeSelection, type ArrangeSelectionMode } from "../arrangeSelection";
 import { remapNodeReferences } from "../canvasFiles";
 
+const emit = defineEmits<{ saveWorkflow: [] }>();
 const props = defineProps<{
   batchHistory: (action: () => Promise<void>) => Promise<void>;
   getSignal: () => AbortSignal;
@@ -139,7 +141,11 @@ const toolbarStyle = computed(() => {
   const height = toolbar.value?.$el.offsetHeight ?? 0;
   const left = Math.max(width / 2 + 8, Math.min(x + (bounds.x + bounds.width / 2) * zoom, flow.dimensions.value.width - width / 2 - 8));
   // ACT: 顶部导航约占 56px，留出 8px 间隔；高度变化时再按导航实际尺寸定位。
-  const top = Math.max(height + 64, Math.min(y + bounds.y * zoom - 12 - (hasGroup.value ? 30 * zoom : 0), flow.dimensions.value.height - 8));
+  // 场次组的返回与采用入口位于组顶，选区工具条贴组底显示。
+  const anchor = selectedGroups.value.some(node => node.data.writingScene)
+    ? y + (bounds.y + bounds.height) * zoom + height + 12
+    : y + bounds.y * zoom - 12 - (hasGroup.value ? 30 * zoom : 0);
+  const top = Math.max(height + 64, Math.min(anchor, flow.dimensions.value.height - 8));
   return { left: `${left}px`, top: `${top}px` };
 });
 

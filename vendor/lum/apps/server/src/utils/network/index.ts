@@ -48,6 +48,18 @@ export async function prepareNetwork(value: unknown) {
 
 export { configureNetwork };
 
+export async function childProxyEnvironment(): Promise<Record<string, string>> {
+  const network = conf.get("settings", {}).network;
+  const profile = network === undefined ? initialEnvironment : await prepareNetwork(network);
+  const env: Record<string, string> = {};
+  if (profile.httpProxy) env.HTTP_PROXY = profile.httpProxy;
+  if (profile.httpsProxy) env.HTTPS_PROXY = profile.httpsProxy;
+  if (profile.httpProxy || profile.httpsProxy) {
+    env.NO_PROXY = [profile.noProxy, "localhost", ".localhost", "127.0.0.0/8", "127.0.0.1", "::1"].filter(Boolean).join(",");
+  }
+  return env;
+}
+
 export async function initializeNetwork() {
   if (!process.versions.bun) return;
   try { configureNetwork(await prepareNetwork(conf.get("settings", {}).network)); }

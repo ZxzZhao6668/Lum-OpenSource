@@ -1,10 +1,11 @@
 <template>
-  <div v-click-outside:[editor]="closeMenu" class="skillMenu" @keydown.capture="handleKeydown">
-    <el-button class="skillButton" text circle :disabled="disabled" :aria-expanded="visible" :aria-controls="listId" aria-label="选择技能" title="选择技能" @click="visible ? closeMenu() : buttonVisible = true"><icon-book :size="16" /></el-button>
-    <el-card v-if="visible" class="skillPopup" shadow="always" :bodyStyle="{ padding: '6px' }">
+  <div ref="menuRoot" v-click-outside:[editor]="closeMenu" class="skillMenu" @keydown.capture="handleKeydown">
+    <el-button class="skillButton" text circle :disabled="disabled" :aria-expanded="visible" :aria-controls="listId" aria-label="选择技能" title="选择技能" @click="visible ? closeMenu() : openMenu()"><icon-book :size="16" /></el-button>
+    <el-card v-if="visible" class="skillPopup" shadow="always" :style="{ maxHeight: popupHeight + 'px' }" :bodyStyle="{ padding: '6px' }">
       <div class="skillModes" role="group" aria-label="技能调用方式">
-        <button type="button" :aria-pressed="mode === 'default'" @click="selectMode('default')"><strong>默认</strong><span>不调用 Skill，直接处理你的要求</span></button>
+        <button type="button" :aria-pressed="mode === 'default'" @click="selectMode('default')"><strong>关闭 Skill</strong><span>直接处理你的要求</span></button>
         <button type="button" :aria-pressed="mode === 'auto'" @click="selectMode('auto')"><strong>自动选择 Skill</strong><span>AI 根据问题匹配并读取相关技能</span></button>
+        <button v-if="directorAvailable" type="button" @click="closeMenu(); emit('openDirector')"><strong>导演执行</strong><span>选择执导角色或导入自定义导演</span></button>
       </div>
       <el-input v-if="query === undefined" v-model="search" class="skillSearch" aria-label="搜索画布技能" placeholder="搜索技能名称、用途或风格" clearable @keydown="handleKeydown" />
       <el-scrollbar maxHeight="min(320px, 50dvh)">
@@ -33,9 +34,11 @@ import { IconBook } from "@tabler/icons-vue";
 import { ClickOutside as vClickOutside } from "element-plus";
 import { syncLumAgentSkills } from "@/lib/lumAgentSkills";
 
-const props = defineProps<{ directory?: string; active: boolean; disabled: boolean; query?: string; editor?: HTMLElement; mode?: 'default' | 'auto' | 'selected' }>();
-const emit = defineEmits<{ select: [name: string]; mode: [mode: 'default' | 'auto']; dismiss: [] }>();
+const props = defineProps<{ directory?: string; active: boolean; disabled: boolean; query?: string; editor?: HTMLElement; mode?: 'default' | 'auto'; directorAvailable?: boolean }>();
+const emit = defineEmits<{ select: [name: string]; mode: [mode: 'default' | 'auto']; dismiss: []; openDirector: [] }>();
 const listId = useId();
+const menuRoot = ref<HTMLElement>();
+const popupHeight = ref(300);
 const buttonVisible = ref(false);
 const visible = computed(() => props.active && !props.disabled && (buttonVisible.value || props.query !== undefined));
 const skills = ref<{ name: string; displayName: string; description: string }[]>([]);
@@ -43,15 +46,30 @@ const loading = ref(false);
 const loadError = ref("");
 const activeIndex = ref(0);
 const search = ref("");
+let menuOpener: HTMLElement | undefined;
 const filteredSkills = computed(() => {
   const query = (props.query ?? search.value).toLowerCase();
   return skills.value.filter(skill => `skill:${skill.name} ${skill.displayName} ${skill.description}`.toLowerCase().includes(query));
 });
 
+function openMenu() {
+  if (!props.active || props.disabled) return;
+  menuOpener = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
+  buttonVisible.value = true;
+  void nextTick(() => menuRoot.value?.querySelector<HTMLInputElement>(".skillSearch input")?.focus({ preventScroll: true }));
+}
+
 function closeMenu() {
   search.value = "";
   buttonVisible.value = false;
+  menuOpener = undefined;
   emit("dismiss");
+}
+
+function dismissWithKeyboard() {
+  const opener = menuOpener;
+  closeMenu();
+  opener?.focus({ preventScroll: true });
 }
 
 function selectSkill(name: string) {
@@ -69,7 +87,7 @@ function handleKeydown(event: Event) {
   if (!visible.value || event.isComposing || event.keyCode === 229) return;
   const target = event.target instanceof Element ? event.target : undefined;
   if (target?.closest('.skillModes, .skillButton, .skillItem')) {
-    if (event.key === 'Escape') closeMenu();
+    if (event.key === 'Escape') dismissWithKeyboard();
     return;
   }
   if (event.key === 'Tab' && target?.closest('.skillPopup')) return;
@@ -78,7 +96,7 @@ function handleKeydown(event: Event) {
   if (!["ArrowUp", "ArrowDown", "Enter", "Tab", "Escape"].includes(event.key)) return;
   event.preventDefault();
   event.stopPropagation();
-  if (event.key === "Escape") return closeMenu();
+  if (event.key === "Escape") return dismissWithKeyboard();
   if (loading.value || loadError.value || !filteredSkills.value.length) return;
   if (event.key === "ArrowUp" || event.key === "ArrowDown") {
     activeIndex.value = (activeIndex.value + (event.key === "ArrowDown" ? 1 : -1) + filteredSkills.value.length) % filteredSkills.value.length;
@@ -86,6 +104,20 @@ function handleKeydown(event: Event) {
 }
 
 watch(filteredSkills, () => { activeIndex.value = 0; });
+watch(visible, (open, _previous, onCleanup) => {
+  const composer = menuRoot.value?.closest(".messageInput");
+  const conversation = composer?.closest(".agentConversation");
+  if (!open || !composer || !conversation) return;
+  const fitPopup = () => {
+    const room = composer.getBoundingClientRect().top - conversation.getBoundingClientRect().top;
+    popupHeight.value = Math.max(38, Math.floor(room - 16));
+  };
+  fitPopup();
+  const observer = new ResizeObserver(fitPopup);
+  observer.observe(conversation);
+  observer.observe(composer);
+  onCleanup(() => observer.disconnect());
+});
 watch([visible, activeIndex, filteredSkills, loading, loadError], async () => {
   await nextTick();
   const editor = props.editor?.querySelector('[role="textbox"]');
@@ -121,7 +153,7 @@ watch([visible, () => props.directory], async ([open, directory], _previous, onC
   }
 });
 
-defineExpose({ handleKeydown });
+defineExpose({ handleKeydown, openMenu });
 </script>
 
 <style lang="scss" scoped>
@@ -140,6 +172,7 @@ defineExpose({ handleKeydown });
     right: 0;
     bottom: calc(100% + 8px);
     left: 0;
+    overflow: auto;
 
     .skillSearch { margin-bottom: 6px; }
     .skillModes {

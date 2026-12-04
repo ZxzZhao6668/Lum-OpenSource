@@ -1,6 +1,6 @@
 /** 剧本设定器的选项目录。题材、受众等选项沿用 Lum 写作端「剧本设定」的分类，精简为画布内弹窗使用。 */
 export interface SetupOption { label: string; hint?: string }
-export interface SetupStyle { label: string; prompt: string; swatches: [string, string, string] }
+export interface SetupStyle { label: string; prompt: string; thumbnailIndex: number }
 export interface SetupValue {
   genres: string[];
   audience: string[];
@@ -39,19 +39,20 @@ export const highlights: SetupOption[] = [
 ].map(label => ({ label }));
 export const structures = ["三幕式", "起承转合", "单元故事", "连续短剧", "双线并行"];
 
+// 缩略图编号对应 styleThumbnails.webp 四列三行的图格，从左到右逐行排列。
 export const styles: SetupStyle[] = [
-  { label: "国风壁画", prompt: "古装仙侠题材，国风二次元动画风格，二维手绘媒介，壁画式色块与神祇质感，苍凉土褐与暗青主色调，整体低饱和", swatches: ["#5b4632", "#3f5a5c", "#c9a36a"] },
-  { label: "二维赛璐璐", prompt: "二维赛璐璐动画风格，清楚的平涂色块，明确明暗分层，干净线条", swatches: ["#476c8e", "#e4967f", "#efd692"] },
-  { label: "三维动画", prompt: "三维动画电影风格，体积材质与局部高光，柔和主光辅以轮廓光", swatches: ["#4f648b", "#a17a59", "#e3ccb0"] },
-  { label: "都市写实", prompt: "都市写实摄影风格，中性色，保留街灯、荧光灯和自然光，水泥、玻璃与日常衣物质感", swatches: ["#4f5d60", "#8e968e", "#c1a98f"] },
-  { label: "古装自然光", prompt: "古装写实影视风格，天然染料色与温润木色，窗光、天光和烛光", swatches: ["#504438", "#927555", "#dfc5a5"] },
-  { label: "冷峻宫廷", prompt: "冷峻宫廷剧风格，低饱和青灰与暗红，狭长侧光，轴线对称构图", swatches: ["#29343f", "#647985", "#834a4a"] },
-  { label: "暖色生活", prompt: "温暖生活剧风格，暖白、淡黄与木色，柔光包裹人物", swatches: ["#755b3c", "#d09959", "#f0dac0"] },
-  { label: "黑色悬疑", prompt: "黑色电影悬疑风格，黑灰为主、少量冷色信号，硬侧光，粗颗粒", swatches: ["#181e24", "#525c66", "#aab5c4"] },
-  { label: "明亮轻喜", prompt: "明亮轻喜剧风格，明快互补色，高调柔光，阴影浅", swatches: ["#62a892", "#f5c96a", "#f5ece0"] },
-  { label: "武侠水墨", prompt: "武侠水墨风格，墨黑、浅灰与留白，漫射天空光，纸纹与雾气", swatches: ["#283331", "#9ea8a2", "#eee9de"] },
-  { label: "赛博霓虹", prompt: "赛博朋克霓虹风格，暗底与青粉、橙色霓虹，玻璃、金属与潮湿路面", swatches: ["#181d34", "#38aab0", "#d45384"] },
-  { label: "定格质感", prompt: "定格动画质感，黏土、毛毡、纸板材料，棚内小灯", swatches: ["#755948", "#ae7b61", "#e2cba4"] },
+  { label: "国风壁画", prompt: "古装仙侠题材，国风二次元动画风格，二维手绘媒介，壁画式色块与神祇质感，苍凉土褐与暗青主色调，整体低饱和", thumbnailIndex: 0 },
+  { label: "二维赛璐璐", prompt: "二维赛璐璐动画风格，清楚的平涂色块，明确明暗分层，干净线条", thumbnailIndex: 1 },
+  { label: "三维动画", prompt: "三维动画电影风格，体积材质与局部高光，柔和主光辅以轮廓光", thumbnailIndex: 2 },
+  { label: "都市写实", prompt: "都市写实摄影风格，中性色，保留街灯、荧光灯和自然光，水泥、玻璃与日常衣物质感", thumbnailIndex: 3 },
+  { label: "古装自然光", prompt: "古装写实影视风格，天然染料色与温润木色，窗光、天光和烛光", thumbnailIndex: 4 },
+  { label: "冷峻宫廷", prompt: "冷峻宫廷剧风格，低饱和青灰与暗红，狭长侧光，轴线对称构图", thumbnailIndex: 5 },
+  { label: "暖色生活", prompt: "温暖生活剧风格，暖白、淡黄与木色，柔光包裹人物", thumbnailIndex: 6 },
+  { label: "黑色悬疑", prompt: "黑色电影悬疑风格，黑灰为主、少量冷色信号，硬侧光，粗颗粒", thumbnailIndex: 7 },
+  { label: "明亮轻喜", prompt: "明亮轻喜剧风格，明快互补色，高调柔光，阴影浅", thumbnailIndex: 8 },
+  { label: "武侠水墨", prompt: "武侠水墨风格，墨黑、浅灰与留白，漫射天空光，纸纹与雾气", thumbnailIndex: 9 },
+  { label: "赛博霓虹", prompt: "赛博朋克霓虹风格，暗底与青粉、橙色霓虹，玻璃、金属与潮湿路面", thumbnailIndex: 10 },
+  { label: "定格质感", prompt: "定格动画质感，黏土、毛毡、纸板材料，棚内小灯", thumbnailIndex: 11 },
 ];
 
 export const limits = { genres: 2, audience: 2, roles: 5, era: 2, highlights: 3 } as const;

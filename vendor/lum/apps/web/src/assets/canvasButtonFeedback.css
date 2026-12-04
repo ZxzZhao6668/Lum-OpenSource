@@ -4,7 +4,7 @@ html[data-lum-theme] :is(.dsh-lum-workspace:not(.is-settings), .dsh-canvas-board
     0 2px 12px -4px rgb(0 0 0 / 12%);
 
   :is(button, [role="button"], [role="tab"], [role="menuitem"], .el-segmented__item):not(:where(:disabled, [aria-disabled="true"], [aria-busy="true"], .is-disabled, .is-loading, [draggable="true"], .dragging, .selectionHandle, .resizeCorner, .vue-flow__handle, .vue-flow__node, .react-flow__node, [inert] *, [aria-disabled="true"] *, .dragging *, .settings *, [role="slider"])) {
-    &:focus-visible {
+    &:focus-visible:not(:where(.nodeMenuItems .menuButton)) {
       outline: 2px solid var(--lum-link, currentColor);
       outline-offset: 2px;
     }
@@ -19,7 +19,8 @@ html[data-lum-theme] :is(.dsh-lum-workspace:not(.is-settings), .dsh-canvas-board
       &:not([data-lum-motion="off"] *) {
         transition: scale 180ms ease-out, box-shadow 180ms ease-out, background-color 180ms ease-out, border-color 180ms ease-out;
       }
-      &:not([data-lum-motion="off"] *):hover:not(:active) { scale: 1.015; }
+      /* Full-width node menu items share hit-test boundaries with adjacent rows. */
+      &:not([data-lum-motion="off"] *, .canvasNodeMenuPopper *, .nodeChildMenu *):hover:not(:active) { scale: 1.015; }
     }
   }
 }

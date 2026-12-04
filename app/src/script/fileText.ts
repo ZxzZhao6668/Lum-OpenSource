@@ -19,7 +19,7 @@ export function decodeText(buf: ArrayBuffer): string {
   }
   if (oddZero > head.length * 0.1 || evenZero > head.length * 0.1) {
     const enc = evenZero > oddZero ? "utf-16be" : "utf-16le";
-    return new TextDecoder(enc).decode(bytes).replace(/\u0000/g, "");
+    return new TextDecoder(enc).decode(bytes).replaceAll('\0', '');
   }
 
   try {

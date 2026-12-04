@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { z } from "zod";
 import type { CanvasInfo } from "@lum/tools-scaffold/runtime";
+import { canvasRevisionScope } from "@lum/tool-canvas/runtime";
 import type { AgentEvent } from "@/agent/runtime/types";
 import { validateFields } from "@/lib/middleware";
 import u from "@/utils";
@@ -23,6 +24,7 @@ const inputSchema = z.object({
   canvas: z.strictObject({
     // 允许空 id：尚未打开画布时前端仍会带上画布上下文，Agent 可据此调用 addCanvas/getCanvas。
     id: z.string().max(256),
+    revisionScope: canvasRevisionScope.optional(),
     tools: z.array(z.strictObject({
       nodeId: z.string().min(1).max(256),
       name: z.string().max(101).regex(/^node:[a-z][a-zA-Z0-9]*$/),
@@ -67,12 +69,12 @@ export default Router().post("/", validateFields(inputSchema.shape), async (req,
       u.agent.trackAgentEvent(cwd, options.sessionFile, event);
       if (!res.destroyed && !res.writableEnded) res.write(`${JSON.stringify(event)}\n`);
     };
-    bridge = canvas ? u.canvas.createCanvasContext(cwd, canvas as CanvasInfo, send, reason => controller.abort(reason)) : undefined;
+    bridge = canvas ? u.canvas.createCanvasContext(cwd, canvas as CanvasInfo, send, reason => controller.abort(reason), canvas.revisionScope) : undefined;
     questions = u.question.createQuestionContext(cwd, send, stop);
     heartbeat = setInterval(() => {
       if (!res.destroyed && !res.writableEnded && !res.writableNeedDrain) res.write("\n");
     }, 20000);
-    await u.agent.run({ ...options, runId, cwd, canvas: bridge?.context, question: questions.context, signal: controller.signal, onCancel: stop }, send);
+    await u.agent.run({ ...options, runId, cwd, canvas: bridge?.context, revisionScope: canvas?.revisionScope, question: questions.context, signal: controller.signal, onCancel: stop }, send);
     send({ type: "done" });
   } catch (error) {
     if (!res.headersSent) throw error;

@@ -6,6 +6,7 @@ import { UNASSIGNED_SCENE } from '../script/sceneIdentity';
 import { initializeGeneration, getShotGeneration, previewImage, subscribeGeneration } from './generationState';
 import {openImageViewer} from '../ui/imageViewer';
 import {mountLazyThumbnail} from '../ui/lazyThumbnail';
+import { isLumMotionEnabled } from '../appearance/lumMotion';
 
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls='', text='') => { const node=document.createElement(tag);node.className=cls;node.textContent=text;return node; };
 const btn = (text:string,fn:()=>void) => {const b=el('button','sbButton',text);b.type='button';b.onclick=fn;return b;};
@@ -54,7 +55,22 @@ export function renderStoryboardBoard(container:HTMLElement,ctx:Context) {
     const slate=el('div','sbSlate');const meta=el('div','sbSlateMeta');
     for(const [label,value] of [['SCENE',scene.index?String(scene.index).padStart(2,'0'):'—'],['I/E',scene.intExt||'—'],['LOCATION',scene.location],['D/N',scene.timeOfDay||'—']]){const cell=el('div');cell.append(el('small','',label),el('strong','',value));meta.append(cell);}
     const actions=el('div','sbSlateActions');
-    const enter=(automatic=false)=>{if(column.classList.contains('sbClapping'))return;column.classList.add('sbClapping');actions.querySelectorAll('button').forEach(b=>b.disabled=true);setTimeout(()=>{if(!column.isConnected)return;ctx.open(scene.id);if(automatic)ctx.generate(scene);},matchMedia('(prefers-reduced-motion: reduce)').matches?0:540);};actions.append(btn('打开',()=>enter()));
+    const enter = (automatic = false) => {
+      if (column.classList.contains('sbClapping')) return;
+      const open = () => {
+        if (!column.isConnected) return;
+        ctx.open(scene.id);
+        if (automatic) ctx.generate(scene);
+      };
+      if (!isLumMotionEnabled()) {
+        open();
+        return;
+      }
+      column.classList.add('sbClapping');
+      actions.querySelectorAll('button').forEach(button => button.disabled = true);
+      setTimeout(open, 540);
+    };
+    actions.append(btn('打开', () => enter()));
     if(scene.blockId){const auto=btn('自动分镜',()=>enter(true));auto.classList.add('sbPrimary');auto.setAttribute('aria-label',`${scene.title} 自动分镜`);actions.append(auto);}
     slate.append(meta,actions);column.append(slate);
     const shotList=el('div','sbSceneShots');column.append(shotList);

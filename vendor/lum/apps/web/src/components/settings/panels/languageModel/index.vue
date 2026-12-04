@@ -30,6 +30,7 @@
     <div class="providerActions">
       <el-button class="addButton" :icon="IconPlus" @click="openProvider">添加供应商</el-button>
       <el-button class="addButton" :icon="IconSettings" @click="openCustomProvider()">添加自定义供应商</el-button>
+      <mcpModelAccess kind="chat" />
     </div>
     <component :is="addProviderDialog" v-model="providerDialogVisible" />
     <component :is="addCustomProviderDialog" v-model="customProviderDialogVisible" :provider="editingProvider" />
@@ -42,6 +43,7 @@ import { ElMessage } from "element-plus";
 import { customProviders, saveSettings, type CustomProvider } from "@/stores/settings";
 import { IconPlus, IconSettings, IconEdit, IconTrash } from "@tabler/icons-vue";
 import { languageProviders } from "@lum/providers";
+import mcpModelAccess from "../pluginMarket/mcpModelAccess.vue";
 
 defineProps<{ visible?: boolean }>();
 const addProviderDialog = shallowRef<Component>();

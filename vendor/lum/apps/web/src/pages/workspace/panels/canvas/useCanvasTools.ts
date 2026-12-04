@@ -10,6 +10,7 @@ import useWorkspaceFiles from "@/lib/workspaceFiles";
 import { useWorkspaceStore } from "@/stores/workspace";
 import { agentNodeToolPermissions } from "@/stores/settings";
 import { arrangeCanvas } from "./arrangeCanvas";
+import type { RevisionCanvas } from "@/components/agent/canvasRevision";
 import { canvasEdgeSummary, canvasNodeSummary, createCanvasQueries, isCanvasRead } from "./canvasQueries";
 
 export function useCanvasTools(options: {
@@ -64,10 +65,15 @@ export function useCanvasTools(options: {
     return { x: Math.round(position.x / x) * x, y: Math.round(position.y / y) * y };
   }
 
-  return (id: string, canvasSignal: AbortSignal, workspaceSignal: AbortSignal): CanvasContext => {
+  return (id: string, canvasSignal: AbortSignal, workspaceSignal: AbortSignal): RevisionCanvas => {
     let redirected: CanvasContext | undefined;
     return {
       get id() { return redirected?.id ?? options.getCanvasBinding().id; },
+      revisionGraph() {
+        canvasSignal.throwIfAborted();
+        workspaceSignal.throwIfAborted();
+        return { nodes: flow.getNodes.value, edges: flow.getEdges.value };
+      },
       // 函数定义通过 getNodeTools 按需发现，初始化消息不携带节点清单。
       tools: [],
       getNodeLabel(nodeId) {

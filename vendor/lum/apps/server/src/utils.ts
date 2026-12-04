@@ -10,6 +10,8 @@ import * as mediaSchemas from "@/utils/media/schemas";
 import * as mediaTasks from "@/utils/media/tasks";
 import * as mediaProvider from "@/utils/media/provider";
 import * as mediaBilling from "@/utils/media/billing";
+import * as a7wAccount from "@/utils/media/a7wAccount";
+import * as tosSettings from "@/utils/media/tosSettings";
 import * as mediaPreview from "@/utils/media/preview";
 import * as ffmpeg from "@/utils/ffmpeg";
 import * as pluginInstall from "@/utils/plugins/install";
@@ -52,6 +54,8 @@ export default {
   mediaTasks,
   mediaProvider,
   mediaBilling,
+  a7wAccount,
+  tosSettings,
   mediaPreview,
   ffmpeg,
   pluginInstall,

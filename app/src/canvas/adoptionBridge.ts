@@ -6,6 +6,7 @@ import { assetCategories, validateAssetViewSource, type AssetCategory } from '..
 import { prepareAssetMedia } from '../assetLibrary/assetMedia';
 import { storyScenes, type Shot } from '../storyboard/shotModel';
 import type { ScriptBlock } from '../script/editor';
+import { sceneReference, type WritingScene } from './sceneProduction';
 
 type Adoption = { directory: string; canvasPath: string; sourceFingerprint: string; cells: { cellId: string; name: string; candidateId: string; childNodeId: string; prompt: string }[] };
 type CanvasContext = { directory: string; canvasPath: string; projectId: string };
@@ -20,7 +21,7 @@ export function installAdoptionBridge(getFrame: () => Window | null | undefined)
   let disposed = false, epoch = 0, running = false;
   const sessions = new Map<string, { context: CanvasContext; epoch: number; expires: number; targets: Destination[] }>();
   const pending = new Map<string, { resolve(value: any): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout> }>();
-  function proof<T>(method: string, adoption?: Adoption): Promise<T> {
+  function proof<T>(method: string, adoption?: Adoption | {groupId: string; nodeId: string}): Promise<T> {
     const frame = getFrame();
     if (!frame) return Promise.reject(Error('画布未连接'));
     const id = crypto.randomUUID();
@@ -72,6 +73,36 @@ export function installAdoptionBridge(getFrame: () => Window | null | undefined)
         const project = captureAssetProject(), startEpoch = epoch;
         const check = () => { assertAssetProject(project); if (disposed || frame !== getFrame() || epoch !== startEpoch) throw Error('项目或画布已切换，未继续采用'); };
         check();
+        if (message.method === 'sceneImage') {
+          const {groupId, nodeId} = message;
+          if (![groupId,nodeId].every(id => typeof id === 'string' && /^[\w.-]{1,180}$/.test(id))) throw Error('场次图片标识无效');
+          type SceneProof = CanvasContext & {scene:WritingScene; name:string; fingerprint:string; blob?:Blob; path:string};
+          const {blob, ...source} = await proof<SceneProof>('sceneImage', {groupId,nodeId}); check();
+          const scene = sceneReference(source.scene?.episodeId, source.scene?.sceneBlockId);
+          if (!scene || source.projectId !== scene.projectId || source.scene.projectId !== scene.projectId || !(blob instanceof Blob)) throw Error('采用图片不属于当前写作项目');
+          const media = await prepareAssetMedia(blob); check();
+          const current = await proof<SceneProof>('sceneImageCheck', {groupId,nodeId}); check();
+          if (media.id !== source.fingerprint || !equal(source,current)) throw Error('采用期间图片或来源分组已变化，请重新选择');
+          const pinSource = validateAssetViewSource({projectId:project.projectId, canvasId:source.canvasPath, candidateId:nodeId, fingerprint:media.id});
+          const result = await db.transaction('rw', db.docs, db.assetMedia, async () => {
+            const [index,script,board] = await db.docs.bulkGet(['episode:ep_001','script:'+scene.episodeId,'storyboard:'+scene.episodeId]);
+            const sceneId = 'block:'+scene.sceneBlockId;
+            if (!(index?.payload as {chapters?:{episodeId:string}[]})?.chapters?.some(c=>c.episodeId===scene.episodeId) ||
+                !(script?.payload as ScriptBlock[])?.some(b=>b.type==='scene' && b.id===scene.sceneBlockId)) throw Error('原场次已移除或归档');
+            const shots = (board?.payload ?? []) as Shot[];
+            const existing = shots.find(shot=>shot.sceneId===sceneId && shot.mediaPin && shot.mediaPin.candidateId===nodeId && shot.mediaPin.mediaId===media.id && shot.mediaPin.source.cellId===groupId);
+            if (existing) return {shotId:existing.id, name:existing.no};
+            const shot: Shot = {id:crypto.randomUUID(), no:source.name, type:'', angle:'', movement:'', lens:'', desc:source.name, x:0,y:0,sceneId,image:media.thumbnail,
+              mediaPin:{mediaId:media.id,source:{...pinSource,cellId:groupId},prompt:source.name,adoptedAt:Date.now(),candidateId:nodeId}};
+            const {thumbnail:_thumbnail,...original} = media;
+            check();
+            if (!await db.assetMedia.get(media.id)) await db.assetMedia.add(original);
+            await db.docs.put({key:'storyboard:'+scene.episodeId,payload:[...shots,shot],updatedAt:Date.now()});
+            check(); return {shotId:shot.id,name:shot.no};
+          });
+          window.dispatchEvent(new CustomEvent('dsh:content-updated',{detail:{kind:'storyboard'}}));
+          reply({result}); return;
+        }
         if (message.method === 'catalog') {
           const context = await proof<CanvasContext>('context'); check();
           if (context.projectId !== (project.projectId === 'legacy' ? 'localProject' : project.projectId)

@@ -54,6 +54,7 @@ function keys(value: Record<string, unknown>, allowed: readonly string[], code: 
   if (Object.keys(value).some(key => !allowed.includes(key))) fail(code, "Unsupported field; arbitrary storage keys and protected fields are forbidden");
 }
 function identifier(value: unknown): asserts value is string {
+  // oxlint-disable-next-line no-control-regex -- Control characters are invalid in proposal IDs.
   if (typeof value !== "string" || !value.trim() || value.length > 200 || /[\u0000-\u001f]/.test(value)) fail("INVALID_INPUT", "ID must be a nonempty string of at most 200 characters without control characters");
 }
 function episodeIdentifier(value: unknown): asserts value is string {

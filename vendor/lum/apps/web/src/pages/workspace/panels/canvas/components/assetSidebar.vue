@@ -1,6 +1,8 @@
 <template>
   <aside ref="sidebarElement" class="assetSidebar nodrag nopan nowheel" aria-label="资产管理" @dblclick.stop @contextmenu.stop>
     <el-segmented v-model="tab" class="sidebarTabs" :options="tabOptions" size="small" aria-label="资产管理视图" />
+    <projectImages v-if="tab === 'project' && directory" :key="directory" :directory="directory" />
+    <template v-else>
     <div class="sidebarToolbar">
       <el-button class="toolbarButton" text :type="searching ? 'primary' : 'default'" :aria-pressed="searching" aria-label="搜索节点" title="搜索节点" @click="toggleSearch">
         <icon-search :size="18" />
@@ -55,6 +57,7 @@
       </el-button>
       <span>{{ tab === 'assets' ? t`共 ${rows.length} 项资产` : t`共 ${nodeCount} 节点` }}</span>
     </footer>
+    </template>
   </aside>
 </template>
 
@@ -65,6 +68,7 @@ import { useVueFlow, type GraphNode } from "@vue-flow/core";
 import { IconBox, IconFileText, IconFolder, IconMusic, IconPhoto, IconPlayerPlayFilled } from "@tabler/icons-vue";
 import type { InputInstance } from "element-plus";
 import type { NodeMediaValue } from "@lum/nodes-scaffold/values";
+import projectImages from "./projectImages.vue";
 import mentionThumbnail from "@/components/agent/mentionThumbnail.vue";
 
 type NodeKind = "group" | "video" | "image" | "audio" | "text" | "other";
@@ -75,14 +79,14 @@ const visible = defineModel<boolean>({ required: true });
 const flow = useVueFlow();
 const sidebarElement = ref<HTMLElement>();
 const searchInput = ref<InputInstance>();
-const tab = ref<"canvas" | "assets">("canvas");
+const tab = ref<"canvas" | "assets" | "project">("canvas");
 const searching = ref(false);
 const query = ref("");
 const kindFilter = ref<NodeKind | "all">("all");
 const collapsed = reactive(new Set<string>());
 const kindIcons = { group: IconFolder, video: IconPlayerPlayFilled, image: IconPhoto, audio: IconMusic, text: IconFileText, other: IconBox };
 const filterKinds = ["all", "video", "image", "audio", "text", "other"] as const;
-const tabOptions = computed(() => [{ label: t`画布`, value: "canvas" }, { label: t`资产`, value: "assets" }]);
+const tabOptions = computed(() => [{ label: t`画布`, value: "canvas" }, { label: t`资产`, value: "assets" }, { label: t`项目图片`, value: "project" }]);
 const kindLabels = computed<Record<NodeKind | "all", string>>(() => ({
   all: t`所有类型`, group: t`分组`, video: t`视频`, image: t`图片`, audio: t`音频`, text: t`文本`, other: t`其他`,
 }));

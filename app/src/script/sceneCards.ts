@@ -1,10 +1,10 @@
 import { db, loadDoc, saveDoc } from '../data/db';
-import { writingWorkspace } from '../projects/projectIdentity';
 import { action, field, modal } from '../ui/localUi';
 import { showToast } from '../ui/toast';
 import { readDocument, saveDocument } from '../writing/documentStore';
 import { renderSceneList } from './sceneListSync';
 import { openScenePreview } from './scenePreview';
+import type { Shot } from '../storyboard/shotModel';
 
 type Descriptions = Record<string, string>;
 
@@ -12,7 +12,8 @@ export async function upgradeSceneCards(root: HTMLElement, episodeId = 'ep_001')
   const key = `scene:desc:${episodeId}`;
   const cards = root.querySelectorAll<HTMLElement>('[data-scene-cards] article[data-scene-block-id]');
   if (!cards.length) return;
-  const descriptions = await loadDoc<Descriptions>(key) ?? {};
+  const [savedDescriptions, board] = await Promise.all([loadDoc<Descriptions>(key), loadDoc<Shot[]>('storyboard:'+episodeId)]);
+  const descriptions = savedDescriptions ?? {};
   for (const card of cards) {
     if (!card.isConnected) return;
     const id = card.dataset.sceneBlockId!;
@@ -20,11 +21,24 @@ export async function upgradeSceneCards(root: HTMLElement, episodeId = 'ep_001')
     const title = card.querySelector<HTMLElement>('[data-scene-title]')!;
     const description = card.querySelector<HTMLElement>('[data-scene-description]')!;
     description.textContent = descriptions[ref] ?? '';
+    const adopted = (board ?? []).filter(shot => shot.sceneId === ref && shot.mediaPin && shot.image);
+    if (adopted.length) {
+      const results = document.createElement('details');
+      const heading = document.createElement('summary');
+      heading.textContent = '已采用分镜 · ' + adopted.length;
+      results.append(heading);
+      for (const shot of adopted) {
+        const image = document.createElement('img');
+        image.alt = shot.desc || shot.no; image.title = image.alt; image.loading = 'lazy'; image.width = 96; image.src = shot.image!;
+        results.append(image);
+      }
+      card.append(results);
+    }
     const open = async () => {
       if (!await openScenePreview(title.textContent ?? '', episodeId, id)) showToast('该场次已发生变化，请重新打开场次页');
     };
     card.onclick = event => {
-      if (!(event.target instanceof Element)) return;
+      if (!(event.target instanceof Element) || event.target.closest('details')) return;
       const button = event.target.closest('button');
       if (!button || button.dataset.sceneAction === 'preview') void open().catch(error => showToast(String(error)));
     };
@@ -66,7 +80,6 @@ export async function upgradeSceneCards(root: HTMLElement, episodeId = 'ep_001')
       } catch (error) { showToast(String(error)); }
     };
     const production = card.querySelector<HTMLButtonElement>('[data-scene-action=canvas]')!;
-    if (writingWorkspace) production.remove();
-    else production.onclick = () => window.dispatchEvent(new CustomEvent('dsh:nav', { detail: 'canvas' }));
+    production.onclick = () => window.dispatchEvent(new CustomEvent('dsh:produce-scene', { detail: { episodeId, sceneBlockId: id } }));
   }
 }

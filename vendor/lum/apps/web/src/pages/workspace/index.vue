@@ -1,5 +1,5 @@
 <template>
-  <main class="workspacePage" :inert="workspaceStore.projectLoadingVisible || switchingProject" :aria-busy="switchingProject" :style="{ '--agentWidth': `${agentVisible ? agentWidth : 0}px` }">
+  <main class="workspacePage" :class="{ hasHostProjectTools: showProjectTools }" :inert="workspaceStore.projectLoadingVisible || switchingProject" :aria-busy="switchingProject" :style="{ '--agentWidth': `${agentVisible ? agentWidth : 0}px` }">
     <canvasPanel
       :key="workspaceStore.project?.directory"
       v-model:selectedTool="selectedTool"
@@ -8,9 +8,17 @@
       :class="{ backgroundPanel: activePanel !== 'canvas' }"
       :inert="activePanel !== 'canvas'"
       :aria-hidden="activePanel !== 'canvas'"
-      :active="activePanel === 'canvas' || activePanel === 'virtualStage'"
-      :settingsVisible="settingsVisible || switchingProject" />
-    <virtualStage v-if="activePanel === 'virtualStage'" :key="workspaceStore.project?.directory" :list="getVirtualStages" :open="openVirtualStage" />
+      :active="activePanel === 'canvas'"
+      :mentionNodeInAgent="mentionNodeInAgent"
+      :settingsVisible="settingsVisible || switchingProject">
+      <template #projectMenu>
+        <workspaceMenu v-if="activePanel === 'canvas'" :switchWorkspace="switchWorkspace" @openSettings="settingsVisible = true" />
+      </template>
+    </canvasPanel>
+    <storyboardPanel v-if="boardOpened && workspaceStore.project" v-show="activePanel === 'storyboard'"
+      :key="workspaceStore.project.directory" ref="boardPanelRef"
+      :directory="workspaceStore.project.directory" :projectName="workspaceStore.project.name" :readNodes="readDocumentNodes"
+      :readNode="readDocumentNode" :flushNodes="flushDocumentNodes" :adoptVersion="adoptBoardVersion" :getAgentTextModel="getAgentTextModel" />
     <keep-alive :key="workspaceStore.project?.directory" :max="1">
       <documentPanel
         v-if="activePanel === 'document'"
@@ -26,7 +34,9 @@
         :fileAction="performFileAction"
         :saveNode="saveDocumentNode" />
     </keep-alive>
-    <workspaceMenu class="workspaceMenu" :switchWorkspace="switchWorkspace" @openSettings="settingsVisible = true" />
+    <workspaceMenu v-if="activePanel !== 'canvas'" :switchWorkspace="switchWorkspace"
+      :fallbackProjectName="activePanel === 'storyboard' ? boardPanelRef?.workTitle : undefined" @openSettings="settingsVisible = true" />
+    <canvasProjectTools v-if="showProjectTools" :origin="projectToolsOrigin" />
     <div class="workspaceTools">
       <el-segmented :modelValue="activePanel" class="panelSwitcher" :options="panelOptions" size="small" aria-label="切换面板" @change="switchPanel">
         <template #default="{ item }">
@@ -36,7 +46,15 @@
           </span>
         </template>
       </el-segmented>
-      <div class="bottomTools">
+      <div v-if="showProviderBalances" class="balanceMenuPanel" role="group" tabindex="0" aria-label="供应商余额">
+        <el-card v-for="item in providerBalances" :key="item.id" class="balanceCard" shadow="never" :bodyStyle="{ padding: '2px 4px' }">
+          <el-button class="balanceTrigger" text :loading="item.loading" :title="item.error || `点击刷新 ${item.label} 余额`" :aria-label="`刷新 ${item.label} 余额`" @click="refreshProviderBalance(item.id)">
+            <span class="providerLabel">{{ item.label }}</span>
+            <span>{{ item.balance ? `${balanceFormat.format(Math.min(item.balance.balance, item.balance.keyBalance ?? Infinity))} ${item.balance.unit}` : '—' }}</span>
+          </el-button>
+        </el-card>
+      </div>
+      <div class="bottomTools" :class="{ storyboardTools: activePanel === 'storyboard' }">
         <el-card v-if="activePanel === 'canvas'" class="toolMenu" shadow="never" :bodyStyle="{ padding: '2px 4px' }">
           <div class="toolMenuContent" role="toolbar" aria-label="画布工具">
             <el-tooltip content="添加节点" placement="top" :showArrow="false" :hideAfter="0" :enterable="false" :triggerKeys="[]">
@@ -58,6 +76,12 @@
                 aria-label="切换抓手/移动工具"
                 @click="selectedTool = selectedTool === 'move' ? 'hand' : 'move'">
                 <component :is="selectedTool === 'move' ? IconPointer : IconHandStop" :size="18" aria-hidden="true" />
+              </el-button>
+            </el-tooltip>
+            <el-tooltip content="提修改意见" placement="top" :showArrow="false" :hideAfter="0" :enterable="false" :triggerKeys="[]">
+              <el-button class="toolButton" text :type="canvasPanelRef?.feedbackActive ? 'primary' : 'default'" :aria-pressed="!!canvasPanelRef?.feedbackActive"
+                :disabled="!canvasPanelRef?.canvasReady || settingsVisible" aria-label="提修改意见" @click="canvasPanelRef?.toggleFeedback()">
+                <icon-message-plus :size="18" aria-hidden="true" />
               </el-button>
             </el-tooltip>
             <el-tooltip content="搜索节点" placement="top" :showArrow="false" :hideAfter="0" :enterable="false" :triggerKeys="[]">
@@ -119,8 +143,9 @@
         </el-tooltip>
       </div>
     </div>
-    <floatingAgent v-model="agentVisible" :inert="workspaceStore.projectLoadingVisible || switchingProject" @resize="agentWidth = $event" />
-    <settings v-model="settingsVisible" />
+    <floatingAgent ref="mainAgent" v-model="agentVisible" :balanceVisible="showProviderBalances" :hasHostProjectTools="showProjectTools"
+      :inert="workspaceStore.projectLoadingVisible || switchingProject" @resize="agentWidth = $event" />
+    <settings ref="settingsDialog" v-model="settingsVisible" />
     <canvasGallery v-if="galleryVisible && canvasPanelRef" :key="workspaceStore.project?.directory" v-model="galleryVisible"
       :canvasReady="canvasPanelRef.canvasReady" :canvasId="canvasPanelRef.canvasId" :canImport="!!workspaceStore.project?.directory"
       :prepareWork="canvasPanelRef.captureGallery" :importWork="canvasPanelRef.importGallery" />
@@ -136,30 +161,42 @@
 
 <script setup lang="ts">
 import { translate } from "@lum/i18n/vue";
-import { computed, defineAsyncComponent, nextTick, onMounted, onScopeDispose, provide, ref, shallowRef, watch, type ComponentPublicInstance } from "vue";
-import { onBeforeRouteLeave } from "vue-router";
+import { computed, defineAsyncComponent, inject, nextTick, onMounted, onScopeDispose, provide, ref, shallowRef, watch, type ComponentPublicInstance } from "vue";
+import { onBeforeRouteLeave, useRoute, useRouter } from "vue-router";
 import axios from "axios";
 import http from "@/lib/http";
-import { embeddedProjectId, prepareEmbeddedWorkspace } from "@/lib/embeddedProject";
+import { isLocalWorkspacePage } from "@/lib/platform";
+import { embeddedHostOrigin, embeddedProjectId, prepareEmbeddedWorkspace } from "@/lib/embeddedProject";
+import { parseWritingScene, writingSceneGroupId, type WritingScene } from "./panels/canvas/writingScene";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 import { IconScript, IconVector, IconFileText, IconMovie, IconPointer, IconHandStop, IconPlus, IconSearch, IconHelp, IconShare, IconBook, IconBug, IconBrandWechat, IconBriefcase } from "@tabler/icons-vue";
 import { ElMessage, ElMessageBox } from "element-plus";
-
+import { wechatContactUrl } from "@/assets/contactQr";
 import settings from "@/components/settings/index.vue";
 import { useWorkspaceStore } from "@/stores/workspace";
 import { registerWorkspaceControl, waitForControlValue } from "@/lib/mcpControl";
-import { useProviderBalances } from "@/lib/providerBilling";
+import { locale } from "@lum/i18n/vue";
+import { providerBalances, refreshProviderBalance, useProviderBalances } from "@/lib/providerBilling";
 import canvasPanel from "./panels/canvas/canvasHost.vue";
 import type { DocumentNodeOptions } from "./panels/canvas/canvasFiles";
 import workspaceMenu from "./components/workspaceMenu.vue";
 import floatingAgent from "./components/floatingAgent.vue";
-import virtualStage from "./panels/virtualStage.vue";
+import canvasProjectTools from "./components/canvasProjectTools.vue";
 
 const canvasGallery = defineAsyncComponent(() => import("./panels/canvas/canvasGallery.vue"));
 const galleryVisible = ref(false);
 const documentPanel = defineAsyncComponent(() => import("./panels/document/index.vue"));
 
-const activePanel = ref<"canvas" | "document" | "virtualStage">("canvas");
+const storyboardPanel = defineAsyncComponent(() => import("./panels/storyboard/storyboardPanel.vue"));
+const boardPanelRef = ref<InstanceType<typeof storyboardPanel>>();
+const route = useRoute();
+const router = useRouter();
+const projectToolsOrigin = embeddedHostOrigin();
+const getHostCanvasActive = inject("hostCanvasActive", () => true);
+const startInBoard = route.query.panel === "storyboard" && !!useWorkspaceStore().project?.directory;
+const boardOpened = ref(startInBoard);
+
+const activePanel = ref<"canvas" | "document" | "storyboard">(startInBoard ? "storyboard" : "canvas");
 const selectedTool = ref<"move" | "hand">("move");
 const sideButtonEvents = ["mousedown", "mouseup", "auxclick"] as const;
 // 鼠标侧键会直接触发原生历史导航，需在 DOM 事件阶段拦截，避免生成中的工作区被误关闭。
@@ -174,15 +211,27 @@ onScopeDispose(() => {
 });
 const workspaceStore = useWorkspaceStore();
 const switchingProject = ref(false);
+const showProjectTools = computed(() => !!projectToolsOrigin && activePanel.value === "canvas"
+  && getHostCanvasActive() && !settingsVisible.value && !switchingProject.value);
+watch(() => workspaceStore.project?.directory, () => { boardOpened.value = false; });
 useProviderBalances();
+const showProviderBalances = computed(() => activePanel.value === "canvas" && providerBalances.value.length > 0);
+const balanceFormat = computed(() => new Intl.NumberFormat(locale.value, { maximumFractionDigits: 6 }));
 const panelOptions = [
   { label: "工作流", value: "canvas", icon: IconVector },
-  { label: "故事板", value: "document", icon: IconFileText },
-  { label: "虚拟片场", value: "virtualStage", icon: IconMovie },
+  { label: "故事板", value: "storyboard", icon: IconMovie },
+  { label: "文档", value: "document", icon: IconFileText },
 ];
-const agentVisible = ref(true);
+const canvasAgentVisible = ref(true);
+const storyboardAgentVisible = ref(false);
+const agentVisible = computed({
+  get: () => activePanel.value === "storyboard" ? storyboardAgentVisible.value : canvasAgentVisible.value,
+  set: value => { (activePanel.value === "storyboard" ? storyboardAgentVisible : canvasAgentVisible).value = value; },
+});
 const agentWidth = ref(0);
 const agentLauncher = shallowRef<ComponentPublicInstance>();
+const mainAgent = ref<InstanceType<typeof floatingAgent>>();
+function getAgentTextModel() { return mainAgent.value?.getSelectedModel(); }
 const agentOffset = ref({ x: 0, y: 0 });
 const agentDragging = ref(false);
 const agentPositionKey = "lum:agentLauncherOffset";
@@ -244,11 +293,27 @@ function cancelAgentDrag(event?: PointerEvent) { finishAgentDrag(event, true); }
 function openAgent(event: MouseEvent) {
   if (suppressAgentClick && event.detail !== 0) { suppressAgentClick = false; return; }
   suppressAgentClick = false;
+  if (activePanel.value === "storyboard" && boardPanelRef.value?.openAgent()) return;
   agentVisible.value = true;
+}
+async function mentionNodeInAgent(canvasId: string, nodeId: string) {
+  const directory = workspaceStore.project?.directory;
+  const mention = await canvasPanelRef.value?.mentionSource.selectCanvas(canvasId, nodeId);
+  if (!mention || !directory || workspaceStore.project?.directory !== directory || activePanel.value !== "canvas") {
+    throw new Error("画布已切换，请重新选择节点");
+  }
+  agentVisible.value = true;
+  await nextTick();
+  if (!await mainAgent.value?.addNodeMention(mention)) throw new Error("暂时无法添加节点提及，请稍后重试");
 }
 function blurAgentLauncher() { cancelAgentDrag(); }
 function resizeAgentLauncher() { cancelAgentDrag(); void nextTick(clampAgentOffset); }
-watch([agentVisible, activePanel], async () => { cancelAgentDrag(); await nextTick(); clampAgentOffset(); });
+watch([agentVisible, activePanel], async ([,panel]) => {
+  if (panel !== "storyboard") boardPanelRef.value?.closeAgent();
+  cancelAgentDrag();
+  await nextTick();
+  clampAgentOffset();
+});
 onMounted(() => {
   clampAgentOffset();
   window.addEventListener("resize", resizeAgentLauncher);
@@ -260,14 +325,12 @@ onScopeDispose(() => {
   window.removeEventListener("blur", blurAgentLauncher);
 });
 const settingsVisible = ref(false);
+const settingsDialog = ref<InstanceType<typeof settings>>();
+if (isLocalWorkspacePage) provide("openMediaModelSettings", () => settingsDialog.value?.openPanel("mediaModel"));
 const repositoryDocs = `${import.meta.env.repositoryUrl}/blob/main/docs`;
 const userGuideUrl = `${repositoryDocs}/user-guide.md`;
 const helpVisible = ref(false);
 const contactVisible = ref(false);
-const bundledContactImages = import.meta.glob<string>("../../assets/wechatContact.png", {
-  eager: true, query: "?url", import: "default",
-});
-const wechatContactUrl = import.meta.env.VITE_LUM_WECHAT_QR || Object.values(bundledContactImages)[0];
 const contacts = {
   bug: { icon: IconBug, title: "汇报 BUG", tip: "微信扫码添加联系人，备注「Lum 反馈」，并附上软件版本和复现步骤。" },
   community: { icon: IconBrandWechat, title: "加入交流群", tip: "微信扫码添加联系人，备注「Lum 入群」。" },
@@ -299,7 +362,10 @@ async function receiveAdoptionProof(event: MessageEvent) {
     const project = await http<{ directory: string }>({ method: 'POST', url: '/api/integration/project', data: { projectId } });
     if (project?.directory !== context.directory || context.directory !== workspaceStore.project?.directory
       || context.canvasPath !== panel.canvasId) throw new Error('当前工作区不属于关联项目');
-    const result = { ...(message.method === 'context' ? context : await panel.verifyAdoption(message.adoption, message.method !== 'check')), projectId };
+    const proof = message.method === 'context' ? context : ['sceneImage','sceneImageCheck'].includes(message.method)
+      ? await panel.verifySceneImage(message.adoption, message.method === 'sceneImage')
+      : await panel.verifyAdoption(message.adoption, message.method !== 'check');
+    const result = { ...proof, projectId };
     if (panel !== canvasPanelRef.value) throw new Error('来源画布已切换');
     window.parent.postMessage({ type: 'lum:adoptionProofResponse', id: message.id, result }, event.origin);
   } catch (error) {
@@ -311,7 +377,7 @@ onScopeDispose(() => window.removeEventListener('message', receiveAdoptionProof)
 watch(() => [workspaceStore.project?.directory, canvasPanelRef.value?.canvasId], () => {
   if (window.parent !== window) window.parent.postMessage({ type: 'lum:adoptionContextChanged' }, '*');
 }, { flush: 'sync' });
-const productionTargets = new Map<string, { directory: string; canvasId: string; clipId?: string; batchId?: string; expires: number }>();
+const productionTargets = new Map<string, { directory: string; canvasId: string; clipId?: string; batchId?: string; scene?: WritingScene; expires: number }>();
 const storyImports = new Map<string, { directory: string; canvasPath: string; session: string; expires: number }>();
 let storySession = crypto.randomUUID();
 watch(() => [workspaceStore.project?.directory, canvasPanelRef.value, canvasPanelRef.value?.canvasId, activePanel.value], () => {
@@ -358,14 +424,20 @@ async function receiveProduction(event: MessageEvent) {
         await canvasPanelRef.value?.closeEditors();
         await flushSave();
         if (canvasPanelRef.value?.saveBusy) throw new Error("画布文件操作尚未完成，请稍后再试。");
-      } else if (!["canvas", "virtualStage"].includes(message.panel) || !await switchPanel(message.panel)) throw new Error("片场或画布仍有未完成的修改，请保存或取消后再切换");
+      } else {
+        if (message.panel !== "canvas") throw new Error("请使用工作流中的白模预演节点");
+        if (!await switchPanel("canvas")) throw new Error("请保存当前修改后再切换到画布");
+      }
       reply({ result: { panel: activePanel.value } }); return;
     }
-    if (message.method === "target" && message.virtualStage === true) {
-      if (activePanel.value !== "virtualStage" || !canvasPanelRef.value?.canvasId.startsWith("virtualStages/")) throw new Error("请先新建或打开一个虚拟片场，再加入素材");
-      await canvasPanelRef.value.closeEditors();
-    } else if (message.method === "target" && !(await switchPanel("canvas"))) throw new Error("请先保存文档并打开画布");
+    if (message.method === "target") {
+      if (message.virtualStage === true) throw new Error("请使用工作流中的白模预演节点");
+      if (!await switchPanel("canvas")) throw new Error("请先保存文档并打开画布");
+    }
     const panel = canvasPanelRef.value;
+    if (panel && message.method === "target" && message.scene) {
+      await waitForControlValue(() => panel.canvasReady ? true : undefined, AbortSignal.timeout(30000));
+    }
     if (!panel?.canvasReady) throw new Error("请先打开一个制片画布，等待节点加载完成");
     if (message.method === "storyImport") {
       const target = typeof message.target === "string" ? storyImports.get(message.target) : undefined;
@@ -380,18 +452,25 @@ async function receiveProduction(event: MessageEvent) {
     for (const [token, target] of productionTargets) if (target.expires < Date.now()) productionTargets.delete(token);
     if (message.method === "target") {
       const directory = workspaceStore.project?.directory; if (!directory) throw new Error("项目尚未打开");
+      const scene = message.scene === undefined ? undefined : parseWritingScene(message.scene, embeddedProjectId());
+      const sceneGroupId = scene ? await writingSceneGroupId(scene) : undefined;
+      if (scene && sceneGroupId) {
+        const owner = await http<{directory: string}>({method: "POST", url: "/api/integration/project", data: { projectId: scene.projectId }});
+        if (owner.directory !== directory || directory !== workspaceStore.project?.directory || message.clip !== undefined) throw new Error("当前画布不属于来源写作项目");
+        await panel.openSceneCanvas(sceneGroupId, message.canvasId);
+      }
       if (message.clip !== undefined) await panel.openProductionCanvas(message.clip);
       if (directory !== workspaceStore.project?.directory) throw new Error("项目已切换，请重新打开胶卷");
       if (productionTargets.size >= 20) productionTargets.delete(productionTargets.keys().next().value!);
-      const token = crypto.randomUUID(); productionTargets.set(token, { directory, canvasId: panel.canvasId, clipId: message.clip?.id, batchId: message.clip?.batchId, expires: Date.now() + 10 * 60 * 1000 });
-      reply({ result: { target: token, canvasId: panel.canvasId, clipId: message.clip?.id, batchId: message.clip?.batchId } }); return;
+      const token = crypto.randomUUID(); productionTargets.set(token, { directory, canvasId: panel.canvasId, clipId: message.clip?.id, batchId: message.clip?.batchId, scene, expires: Date.now() + 10 * 60 * 1000 });
+      reply({ result: { target: token, canvasId: panel.canvasId, clipId: message.clip?.id, batchId: message.clip?.batchId, sceneGroupId } }); return;
     }
     const target = typeof message.target === "string" ? productionTargets.get(message.target) : undefined;
     if (message.method !== "import" || !target || target.directory !== workspaceStore.project?.directory || target.canvasId !== panel.canvasId) throw new Error("准备素材期间画布已切换或目标已过期，未写入；请在目标画布重新送入");
     if ((message.production?.clipId ?? undefined) !== target.clipId) throw new Error("胶卷与目标画布不一致，未写入");
     if ((message.production?.batchId ?? undefined) !== target.batchId) throw new Error("分镜批次与目标画布不一致，未写入");
     productionTargets.delete(message.target);
-    reply({ result: await panel.importWritingMaterials(message.nodes, message.production) });
+    reply({ result: await panel.importWritingMaterials(message.nodes, message.production, target.scene) });
   } catch (error) {
     const detail = workspaceErrorMessage(error, "请稍后重试。");
     reply({ error: message.method === "panel" && message.panel === "leave" ? `无法保存当前项目。${detail}` : detail });
@@ -418,9 +497,19 @@ function setDocumentPanel(value: Element | ComponentPublicInstance | null) {
   // KeepAlive 失活会清空模板 ref，保留同一工作区实例以协调后台文档保存和文件操作。
   if (value && directory) documentPanelCache.value = { directory, instance: value as InstanceType<typeof documentPanel> };
 }
+provide("openFeedbackAgent", async () => {
+  agentVisible.value = true;
+  await nextTick();
+  if (!mainAgent.value) throw new Error("总 Agent 面板尚未就绪");
+  await mainAgent.value.openFeedbackAgent();
+});
 provide("canvas", () => canvasPanelRef.value?.getCanvasContext());
+provide("openAgentScriptSetup", async () => {
+  if (settingsVisible.value || !await switchPanel("canvas")) return;
+  canvasPanelRef.value?.openScriptSetup();
+});
 provide("mentionCanvas", () => canvasPanelRef.value?.mentionSource);
-provide("activateCanvasPanel", () => activePanel.value === "virtualStage" ? Promise.resolve(true) : switchPanel("canvas"));
+provide("activateCanvasPanel", () => switchPanel("canvas"));
 provide("performWorkspaceFileAction", (directory: string, action: "copy" | "rename" | "move" | "delete", path: string, target?: string, entryType: "canvas" | "directory" = "canvas") =>
   documentPanelRef.value ? documentPanelRef.value.performFileAction(directory, action, path, target, entryType) : performFileAction(directory, action, path, target));
 
@@ -450,7 +539,7 @@ registerWorkspaceControl({
     };
     checkDirectory();
     if (request.name === "switchPanel") {
-      if (request.args.panel !== "canvas" && request.args.panel !== "document" && request.args.panel !== "virtualStage") throw new Error("未知面板");
+      if (request.args.panel !== "canvas" && request.args.panel !== "document" && request.args.panel !== "storyboard") throw new Error("未知面板");
       if (!(await switchPanel(request.args.panel))) throw new Error("面板切换失败，请检查文档是否保存成功");
       if (request.args.panel === "document") await waitForControlValue(() => documentPanelRef.value?.ready ? documentPanelRef.value : undefined, callSignal);
       checkDirectory();
@@ -465,7 +554,7 @@ registerWorkspaceControl({
       checkDirectory();
       return panel.getDocument();
     }
-    if (activePanel.value !== "virtualStage" && !(await switchPanel("canvas"))) throw new Error("画布面板无法打开");
+    if (!await switchPanel("canvas")) throw new Error("画布面板无法打开");
     const context = await waitForControlValue(
       () => (canvasPanelRef.value?.canvasReady || (!canvasPanelRef.value?.canvasId && canvasPanelRef.value?.canvasListReady) ? canvasPanelRef.value.getCanvasContext() : undefined),
       callSignal
@@ -476,6 +565,7 @@ registerWorkspaceControl({
 });
 
 async function flushSave() {
+  await boardPanelRef.value?.flushSave();
   await documentPanelRef.value?.flushSave();
   await canvasPanelRef.value?.flushSave();
 }
@@ -554,13 +644,23 @@ function switchPanel(value: string | number | boolean) {
   return panelTransition;
 }
 async function performSwitchPanel(value: string | number | boolean) {
-  if (value !== "canvas" && value !== "document" && value !== "virtualStage") return false;
+  if (value !== "canvas" && value !== "document" && value !== "storyboard") return false;
+  if (value === "storyboard" && !workspaceStore.project?.directory) {
+    ElMessage.warning("请先打开项目，再进入故事板。");
+    return false;
+  }
   if (value === activePanel.value) return true;
   try {
-    if (value === "virtualStage") await canvasPanelRef.value?.closeEditors();
-    if (activePanel.value === "virtualStage" && value !== "virtualStage") await canvasPanelRef.value?.leaveVirtualStage();
     if (activePanel.value === "document") await documentPanelRef.value?.flushSave();
+    if (activePanel.value === "storyboard") await boardPanelRef.value?.flushSave();
+    if (value === "storyboard") boardOpened.value = true;
     activePanel.value = value;
+    if (route.query.linkedProject === "1") {
+      const query = { ...route.query };
+      if (value === "storyboard") query.panel = "storyboard";
+      else delete query.panel;
+      await router.replace({query});
+    }
     await nextTick();
     return true;
   } catch (error) {
@@ -569,14 +669,6 @@ async function performSwitchPanel(value: string | number | boolean) {
   }
 }
 
-async function getVirtualStages() {
-  const panel = await waitForControlValue(() => canvasPanelRef.value?.canvasListReady ? canvasPanelRef.value : undefined, controlLifetime.signal);
-  return panel.getVirtualStages();
-}
-async function openVirtualStage(id?: string, name?: string) {
-  if (!canvasPanelRef.value) throw new Error("片场尚未就绪");
-  return canvasPanelRef.value.openVirtualStage(id,name);
-}
 // 节点把要求交给 Agent：剧本节点、脚本节点、剧本设定器都走这里。
 function receiveAgentDraft(event: Event) {
   const detail = (event as CustomEvent<{ prompt?: unknown; submit?: unknown }>).detail;
@@ -589,11 +681,22 @@ onMounted(() => window.addEventListener("lum:agentDraft", receiveAgentDraft));
 onScopeDispose(() => window.removeEventListener("lum:agentDraft", receiveAgentDraft));
 function receiveWorkspacePanel(event: MessageEvent) {
   if (event.source !== window.parent || window.parent === window || !["http://127.0.0.1:5178", "http://localhost:5178", "http://127.0.0.1:6178"].includes(event.origin)) return;
-  if (event.data?.type !== "laper:workspacePanel" || !["canvas","virtualStage"].includes(event.data.panel)) return;
-  void switchPanel(event.data.panel);
+  if (event.data?.type !== "laper:workspacePanel" || event.data.panel !== "canvas") return;
+  void switchPanel("canvas");
 }
 onMounted(() => window.addEventListener("message",receiveWorkspacePanel));
 onScopeDispose(() => window.removeEventListener("message",receiveWorkspacePanel));
+
+async function adoptBoardVersion(
+  shot: import("./panels/storyboard/boardProject").BoardShot,
+  version: import("./panels/storyboard/boardVideoModel").BoardVideoVersion,
+  commit: (link: { canvasPath: string; nodeId: string }) => Promise<void>,
+) {
+  const directory = workspaceStore.project?.directory;
+  const canvas = canvasPanelRef.value;
+  if (!directory || !canvas) throw new Error("请先打开项目中的画布");
+  await canvas.adoptBoardVideo(directory, shot.canvasLink, shot.id, shot.name, version, commit);
+}
 
 function readDocumentNode(directory: string, canvasPath: string, nodeId: string) {
   if (!canvasPanelRef.value) throw new Error("画布尚未就绪");
@@ -650,6 +753,8 @@ function saveDocumentNode(directory: string, canvasPath: string, nodeId: string,
   height: 100dvh;
   background-color: var(--el-bg-color);
 
+  &.hasHostProjectTools { --balance-panel-top: 54px; }
+
   :deep(.workspaceMenu > .el-card),
   :deep(.canvasMenu),
   :deep(.balanceCard),
@@ -675,19 +780,26 @@ function saveDocumentNode(directory: string, canvasPath: string, nodeId: string,
     }
   }
 
-  .workspaceMenu {
+  > .workspaceMenu {
     position: absolute;
     top: 15px;
     left: 15px;
     z-index: 5;
   }
 
+  @media (max-width: 880px) {
+    --workspace-panel-top: 102px;
+    > .workspaceMenu { top: 57px; }
+  }
+
+  @media (420px < width <= 560px) {
+    &:has(.balanceMenuPanel) :deep(.canvasMenuPanel) { max-width: calc(50% - 24px); }
+  }
+
   .workspaceTools {
     position: absolute;
     inset: 0;
     z-index: 6;
-    width: calc(100% - var(--agentWidth, 0px));
-    container: workspaceTools / inline-size;
     pointer-events: none;
 
     .panelSwitcher {
@@ -718,16 +830,49 @@ function saveDocumentNode(directory: string, canvasPath: string, nodeId: string,
       }
     }
 
+    .balanceMenuPanel {
+      position: absolute;
+      top: var(--balance-panel-top, 12px);
+      right: 12px;
+      display: flex;
+      gap: 6px;
+      max-width: min(520px, calc(50% - 130px));
+      overflow-x: auto;
+      scrollbar-width: thin;
+      pointer-events: auto;
+
+      .balanceCard { flex-shrink: 0; font-variant-numeric: tabular-nums; }
+      .providerLabel { color: var(--el-text-color-secondary); font-size: 12px; }
+      .balanceTrigger {
+        height: 28px;
+        padding: 0 3px;
+        font-size: 13px;
+        :deep(> span) { display: flex; align-items: center; gap: 4px; }
+      }
+
+      @media (max-width: 560px) {
+        top: 51px;
+        max-width: calc(50% - 12px);
+      }
+
+      @media (max-width: 420px) {
+        top: auto;
+        bottom: 69px;
+        max-width: calc(100% - 24px);
+      }
+    }
+
     .bottomTools {
       position: absolute;
       bottom: 15px;
-      left: 50%;
+      left: calc((100% - var(--agentWidth, 0px)) / 2);
       z-index: 5;
       display: flex;
       align-items: center;
       gap: 8px;
       transform: translateX(-50%);
       pointer-events: auto;
+      &.storyboardTools { left: auto; right: calc(15px + var(--agentWidth, 0px)); transform: none; }
 
       .toolMenu {
         flex-shrink: 0;

@@ -39,12 +39,11 @@ export function createCanvasRail(id: string) {
   home.prepend(logo);
   rail.append(home);
   const routes = ['01-script','06-characters','07-locations','08-props','09-worldview','11-consultant'];
-  if (!writingWorkspace) routes.push('16-asset-library','canvas','virtualStage');
+  if (!writingWorkspace) routes.push('16-asset-library','canvas');
   for (const route of routes) {
-    const label = route === '01-script' ? '写作' : route === 'canvas' ? '画布' : route === 'virtualStage' ? '虚拟片场' : writingRoutes[route];
+    const label = route === '01-script' ? '写作' : route === 'canvas' ? '画布' : writingRoutes[route];
     const item = routeButton(route, label, id);
     if (route === '16-asset-library') item.dataset.assetLibraryEntry = 'true';
-    if (route === 'virtualStage') item.dataset.virtualStageEntry = 'true';
     rail.append(item);
   }
   const settings = button('设置', 'lumRailSettings');
@@ -165,10 +164,9 @@ function projectSidebar(id: string, kind: ProjectKind, overview: boolean) {
   if (!writingWorkspace) {
     const production = node('nav', '', 'lumSidebarLinks');
     production.setAttribute('aria-label', '制作页面');
-    for (const [route, label] of [['16-asset-library','资产库'],['canvas','画布'],['virtualStage','虚拟片场']]) {
+    for (const [route, label] of [['16-asset-library','资产库'],['canvas','画布']]) {
       const entry = routeButton(route, label, id);
       if (route === '16-asset-library') entry.dataset.assetLibraryEntry = 'true';
-      if (route === 'virtualStage') entry.dataset.virtualStageEntry = 'true';
       production.append(entry);
     }
     aside.append(sidebarGroup('production','制作',production));

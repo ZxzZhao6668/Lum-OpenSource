@@ -11,6 +11,7 @@ export type AgentMessage = {
   id: string;
   entryId?: string;
   queueId?: string;
+  revisionRequestId?: string;
   replyTo?: string;
   delivery?: AgentMessageDelivery;
   role: "user" | "assistant";

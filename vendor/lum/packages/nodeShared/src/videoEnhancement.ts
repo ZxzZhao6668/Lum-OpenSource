@@ -1,4 +1,5 @@
 import { reactive } from "vue";
+import { enhancementRouteRate, enhancementShortEdgeFits } from "@lum/nodes-scaffold/nodeAi";
 import type { GraphNode } from "@vue-flow/core";
 import type { EnhancementTaskOwner, EnhancementTaskSnapshot, EnhancementVideoSource, NodeMediaModel, NodeUpscaleRequest } from "@lum/nodes-scaffold/nodeAi";
 
@@ -7,7 +8,11 @@ export type VideoEnhancementCapabilities = NonNullable<NodeMediaModel["enhanceme
 export type VideoEnhancementAttempt = { owner: EnhancementTaskOwner; request: NodeUpscaleRequest; source: EnhancementVideoSource; label: string; modelLabel: string; direct?: boolean; unitPricing?: VideoEnhancementCapabilities["unitPricing"] };
 export type VideoEnhancementData = {
   videoEnhancementDraft?: boolean;
-  videoEnhancementSettings?: { model: string; preset?: string; bitRate?: number };
+  videoEnhancementSettings?: {
+    model: string; modelLabel?: string; preset?: string; bitRate?: number; resolutionLabel?: string; size?: string;
+    audio?: VideoEnhancementOptions["audio"]; interpolation?: VideoEnhancementOptions["interpolation"];
+    fps?: number; slowMotion?: number;
+  };
   videoEnhancementAttempt?: VideoEnhancementAttempt;
   videoEnhancementBatch?: { id: string; parentId: string; order: number };
   videoEnhancementPlan?: { taskIds: string[]; selected?: string[]; concurrency: number };
@@ -45,16 +50,20 @@ export function enhancementPlanHasDependents(node: GraphNode, nodes: GraphNode[]
 }
 
 export const videoEnhancementNodeType = "remote-videoNode";
-export function nextEnhancementPosition(source: GraphNode, occupied: { x: number; y: number; width: number; height: number }[]) {
-  const x = source.computedPosition.x + (source.dimensions.width || 320) + 80;
-  let y = source.computedPosition.y;
-  for (const other of [...occupied].sort((a, b) => a.y - b.y)) {
-    if (other.x < x + 340 && other.x + other.width > x && other.y < y + 300 && other.y + other.height > y) y = other.y + other.height + 40;
-  }
-  return { x, y };
-}
+export const enhancementNodeFootprint = { width: 350, height: 382 } as const;
 export function enhancementBounds(node: GraphNode) {
-  return { x: node.computedPosition.x, y: node.computedPosition.y, width: node.dimensions.width || 320, height: node.dimensions.height || 280 };
+  const fallback = node.data.videoEnhancementDraft || node.data.videoEnhancementAttempt ? enhancementNodeFootprint : { width: 320, height: 280 };
+  return { x: node.computedPosition.x, y: node.computedPosition.y, width: node.dimensions.width || fallback.width, height: node.dimensions.height || fallback.height };
+}
+export function nextEnhancementPosition(source: GraphNode, occupied: ReturnType<typeof enhancementBounds>[]) {
+  const bounds = enhancementBounds(source);
+  const gap = 80;
+  let x = bounds.x + bounds.width + gap;
+  for (const other of [...occupied].sort((a, b) => a.x - b.x)) {
+    if (other.y >= bounds.y + enhancementNodeFootprint.height || other.y + other.height <= bounds.y) continue;
+    if (other.x < x + enhancementNodeFootprint.width + gap && other.x + other.width + gap > x) x = other.x + other.width + gap;
+  }
+  return { x, y: bounds.y };
 }
 const videoNodeTypes = new Set([videoEnhancementNodeType, "remote-videoGenerationNode"]);
 export function videoSource(node?: GraphNode) {
@@ -72,6 +81,15 @@ export function sameSource(node: GraphNode | undefined, path: string, mimeType: 
   return source?.path === path && source.mimeType === mimeType;
 }
 
+function fitsUpscaleSize(width: number, height: number, source: { width: number; height: number }, cap: VideoEnhancementCapabilities) {
+  const multiple = cap.dimensionMultiple ?? 1;
+  return Number.isSafeInteger(width) && Number.isSafeInteger(height) && width % multiple === 0 && height % multiple === 0
+    && width >= source.width && height >= source.height && (width > source.width || height > source.height)
+    && width <= cap.maxWidth && height <= cap.maxHeight && width * height <= cap.maxPixels
+    && width <= source.width * cap.maxScale && height <= source.height * cap.maxScale
+    && Math.abs(width * source.height - height * source.width) <= Math.max(source.width, source.height);
+}
+
 export function enhancementOptionsIssue(source: EnhancementVideoSource, options: VideoEnhancementOptions, cap: VideoEnhancementCapabilities) {
   const { metadata } = source;
   const fps = options.fps ?? metadata.fps;
@@ -81,29 +99,49 @@ export function enhancementOptionsIssue(source: EnhancementVideoSource, options:
   if (!cap.interpolation.includes(options.interpolation) || !cap.slowMotion.includes(options.slowMotion) || !cap.audio.includes(options.audio)) return "模型未声明所选补帧、慢放或音轨能力";
   if (options.interpolation === "none" && (options.slowMotion !== 1 || Math.abs(fps - (metadata.fps ?? 0)) > 0.001)) return "不补帧时须保持原帧率与速度";
   if (options.slowMotion !== 1 && options.audio !== "mute") return "慢放须明确选择静音";
-  const { width, height } = options, multiple = cap.dimensionMultiple ?? 1;
+  const { width, height } = options;
   const preset = cap.outputPresets?.find(item => item.id === options.outputPreset);
   if (cap.outputPresets?.length && !preset) return "请选择有效的输出档位";
+  if (cap.routePricing && (!preset || enhancementRouteRate(cap.routePricing, metadata, preset.id) === undefined)) return "当前片源和目标分辨率之间没有可用的升档价格";
+  if (preset?.shortEdge && !enhancementShortEdgeFits(cap, metadata, preset.shortEdge)) return "目标短边须至少等于原片短边，且输出尺寸须符合模型限制";
   if (preset?.scale && (width !== metadata.width * preset.scale || height !== metadata.height * preset.scale)) return "输出尺寸与所选倍率不一致";
   if (preset ? !preset.scale : cap.outputSize === "provider") return width === metadata.width && height === metadata.height ? "" : "平台决定输出尺寸，请按源视频准备";
-  if (![width, height].every(Number.isSafeInteger) || width < metadata.width || height < metadata.height
-    || width === metadata.width && height === metadata.height
-    || width > cap.maxWidth || height > cap.maxHeight || width * height > cap.maxPixels
-    || width % multiple || height % multiple || width / metadata.width > cap.maxScale || height / metadata.height > cap.maxScale
-    || Math.abs(width * metadata.height - height * metadata.width) > Math.max(metadata.width, metadata.height)) return "没有符合模型限制和原始比例的放大尺寸";
+  if (!fitsUpscaleSize(width, height, metadata, cap)) return "没有符合模型限制和原始比例的放大尺寸";
   return "";
+}
+
+const resolutionTiers = [
+  { label: "1080P", long: 1920, short: 1080 },
+  { label: "2K", long: 2560, short: 1440 },
+  { label: "4K", long: 3840, short: 2160 },
+] as const;
+
+export function enhancementResolutionTiers(source: EnhancementVideoSource, cap: VideoEnhancementCapabilities) {
+  if (cap.outputSize === "provider" || cap.outputPresets?.length) return [];
+  const { width, height } = source.metadata;
+  const multiple = cap.dimensionMultiple ?? 1;
+  return resolutionTiers.flatMap(({ label, long, short }) => {
+    const boxWidth = width >= height ? long : short;
+    const boxHeight = width >= height ? short : long;
+    const scale = Math.min(boxWidth / width, boxHeight / height);
+    if (scale <= 1 || scale > cap.maxScale) return [];
+    const aligned = (original: number, bound: number) =>
+      Math.min(Math.round(original * scale / multiple), Math.floor(bound / multiple)) * multiple;
+    const w = aligned(width, boxWidth), h = aligned(height, boxHeight);
+    // 只给实际达到该档长边或短边的画面标注档名，避免将受限或粗对齐的尺寸误标为高清档。
+    if ((w !== boxWidth && h !== boxHeight) || !fitsUpscaleSize(w, h, source.metadata, cap)) return [];
+    return [{ label, width: w, height: h }];
+  });
 }
 
 export function enhancementSizes(source: EnhancementVideoSource, cap: VideoEnhancementCapabilities, fixedScale?: number) {
   const { width, height } = source.metadata, multiple = cap.dimensionMultiple ?? 1;
   const maxWidth = Math.floor(Math.min(cap.maxWidth, width * cap.maxScale) / multiple) * multiple;
   const maxHeight = Math.floor(Math.min(cap.maxHeight, height * cap.maxScale) / multiple) * multiple;
-  const fits = (w: number, h: number) => w >= width && h >= height && (w > width || h > height)
-    && w <= maxWidth && h <= maxHeight && w * h <= cap.maxPixels
-    && Math.abs(w * height - h * width) <= Math.max(width, height);
+  const fits = (w: number, h: number) => fitsUpscaleSize(w, h, source.metadata, cap);
   if (fixedScale !== undefined) {
     const w = width * fixedScale, h = height * fixedScale;
-    return fits(w, h) && w % multiple === 0 && h % multiple === 0 ? [{ width: w, height: h }] : [];
+    return fits(w, h) ? [{ width: w, height: h }] : [];
   }
   const candidates: { width: number; height: number }[] = [];
   // 只沿长边遍历对齐值；另一边按原比例取相邻格点，仍受服务端相同的像素容差。
@@ -136,7 +174,7 @@ export const modelKey = (model: Pick<NodeMediaModel, "providerId" | "modelId">) 
 export const fileSize = (size: number) => `${(size / 1024 ** 2).toLocaleString("zh-CN", { maximumFractionDigits: 1 })} MiB`;
 export const previewByteLimit = 128 * 1024 ** 2;
 
-type VideoEnhancementView = { busy: boolean; missing: boolean; queried: boolean; saving: boolean; holdingSlot: boolean; progress?: EnhancementTaskSnapshot["progress"]; error?: string };
+type VideoEnhancementView = { busy: boolean; missing: boolean; queried: boolean; saving: boolean; holdingSlot: boolean; progress?: EnhancementTaskSnapshot["progress"]; error?: string; publicSourceDraft?: { path: string; url: string } };
 const viewKey = Symbol.for("toonflow.videoEnhancementView");
 const viewHost = globalThis as typeof globalThis & { [viewKey]?: WeakMap<GraphNode, VideoEnhancementView> };
 const views = viewHost[viewKey] ??= new WeakMap<GraphNode, VideoEnhancementView>();

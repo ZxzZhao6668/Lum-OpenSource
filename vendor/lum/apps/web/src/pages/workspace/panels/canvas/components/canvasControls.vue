@@ -33,6 +33,9 @@
             <icon-folders :size="18" />
           </el-button>
         </el-tooltip>
+        <el-tooltip content="我的工作流" placement="top" :showArrow="false" :enterable="false" :triggerKeys="[]">
+          <el-button class="toolButton" text aria-label="我的工作流" @click="emit('openWorkflows')"><icon-library :size="18" /></el-button>
+        </el-tooltip>
         <!-- trigger 用 contextmenu 是为了让整理按钮只由 arrangeNodes 控制显隐，同时仍保留点击外部自动关闭 -->
         <el-tooltip :showArrow="false" content="整理画布" placement="top" :hideAfter="0" :enterable="false" :triggerKeys="[]" :disabled="undoPopoverVisible">
           <span class="toolTrigger">
@@ -131,10 +134,11 @@
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { Panel, useVueFlow, type XYPosition } from "@vue-flow/core";
 import { MiniMap } from "@vue-flow/minimap";
-import { IconMap, IconMagnet, IconFocusCentered } from "@tabler/icons-vue";
+import { IconMap, IconMagnet, IconFocusCentered, IconLibrary } from "@tabler/icons-vue";
 import { ElMessage } from "element-plus";
 import { arrangeCanvas } from "../arrangeCanvas";
 
+const emit = defineEmits<{ openWorkflows: [] }>();
 const props = defineProps<{
   canvasId: string;
   directory: string | undefined;

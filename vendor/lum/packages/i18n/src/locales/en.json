@@ -1,4 +1,12 @@
 {
+  "火山引擎 TOS": "Volcengine TOS",
+  "使用星立方超分时，提交后会将没有公网链接的原片上传到此存储桶。": "When you submit a Starcube upscale, source videos without a public link are uploaded to this bucket.",
+  "地域 (Region)": "Region",
+  "存储桶 (Bucket)": "Bucket",
+  "对象前缀 (Prefix)": "Object prefix",
+  "两项密钥留空可沿用已保存的凭据。": "Leave both key fields blank to keep the saved credentials.",
+  "移除 TOS 配置并停用自动上传？": "Remove the TOS configuration and turn off automatic uploads?",
+  "移除配置": "Remove configuration",
   "\n…响应已截断": "\n…response truncated",
   "\n[结果过长，已截断；请读取工作区产物]": "\n[Result too long and truncated; read the output files in the workspace]",
   "\n[模型输出达到长度限制，任务可能未完成]": "\n[Model output reached the length limit; the task may be incomplete]",

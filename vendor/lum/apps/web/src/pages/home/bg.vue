@@ -5,6 +5,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from "vue";
 import logoUrl from "@lum/assets/logo.svg";
+import { lumMotionOff } from "@/lib/lumAppearance";
 
 type FogPoint = { x: number; y: number; nx: number; ny: number; ink: number; halo: number; variation: number; pixelIndex: number };
 type LogoMask = { pixels: Uint8ClampedArray; halo: Uint8ClampedArray };
@@ -25,7 +26,6 @@ let logo: LogoMask | undefined;
 let points: FogPoint[] = [];
 let resizeObserver: ResizeObserver;
 let themeObserver: MutationObserver;
-let reducedMotion: MediaQueryList;
 let animationFrame = 0;
 let elapsed = 9;
 let lastFrame = 0;
@@ -169,7 +169,7 @@ function draw() {
 
 function tick(timestamp: number) {
   animationFrame = 0;
-  if (events.signal.aborted || document.hidden || reducedMotion.matches || !width || !height) return;
+  if (events.signal.aborted || document.hidden || lumMotionOff.value || !width || !height) return;
   if (!lastFrame || timestamp - lastFrame >= 1000 / 30) {
     elapsed += lastFrame ? Math.min((timestamp - lastFrame) / 1000, 0.07) : 0;
     lastFrame = timestamp;
@@ -186,7 +186,7 @@ function syncAnimation() {
   animationFrame = 0;
   lastFrame = 0;
   draw();
-  if (logo && width && height && !document.hidden && !reducedMotion.matches && !events.signal.aborted) {
+  if (logo && width && height && !document.hidden && !lumMotionOff.value && !events.signal.aborted) {
     animationFrame = requestAnimationFrame(tick);
   }
 }
@@ -205,7 +205,6 @@ onMounted(() => {
   fogLayer = document.createElement("canvas");
   fogContext = fogLayer.getContext("2d");
   if (!fogContext) return;
-  reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
   const options = { passive: true, signal: events.signal };
   updateColor();
   image = new Image();
@@ -220,7 +219,7 @@ onMounted(() => {
   themeObserver = new MutationObserver(updateColor);
   themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "style"] });
   canvas.parentElement!.addEventListener("pointermove", (event) => {
-    if (event.pointerType === "touch" || reducedMotion.matches) return;
+    if (event.pointerType === "touch" || lumMotionOff.value) return;
     const bounds = canvas.getBoundingClientRect();
     pointer.targetX = event.clientX - bounds.left;
     pointer.targetY = event.clientY - bounds.top;
@@ -230,10 +229,11 @@ onMounted(() => {
   canvas.parentElement!.addEventListener("pointerleave", () => { pointer.targetStrength = 0; }, options);
   window.addEventListener("blur", () => { pointer.targetStrength = 0; }, options);
   document.addEventListener("visibilitychange", syncAnimation, options);
-  reducedMotion.addEventListener("change", () => {
-    pointer.strength = pointer.targetStrength = 0;
-    syncAnimation();
-  }, options);
+});
+
+watch(lumMotionOff, () => {
+  pointer.strength = pointer.targetStrength = 0;
+  syncAnimation();
 });
 
 onBeforeUnmount(() => {

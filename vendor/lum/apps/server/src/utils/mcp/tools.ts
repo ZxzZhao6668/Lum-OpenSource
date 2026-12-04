@@ -5,13 +5,13 @@ import { z } from "zod";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { CanvasContext } from "@lum/tools-scaffold/runtime";
 import type { McpTool } from "@lum/mcp";
-import { createAgentTools } from "@/agent/tools";
+import { createAgentPluginTools, discoverAgentPluginTools } from "@/agent/tools";
 import { run as runAgent } from "@/agent";
 import conf from "@/utils/conf";
 import { callControl, getConnection, listConnections } from "@/utils/mcp/control";
 import { appOperations, runAppOperation } from "@/utils/mcp/operations";
 import { listTools } from "@/utils/plugins/tools";
-import { isWithin, lockWorkspaceFiles, protectWorkspaceRoot, renameWorkspaceFile, removeWorkspaceFile, resolveWorkspacePath, writeWorkspaceFile } from "@/utils/workspace/files";
+import { isWithin, lockWorkspaceFiles, protectStoryboardStorage, protectWorkspaceRoot, renameWorkspaceFile, removeWorkspaceFile, resolveWorkspacePath, writeWorkspaceFile } from "@/utils/workspace/files";
 import { getRuntimePlatform } from "@/lib/platform";
 import { thinkingLevels } from "@/lib/modelReasoning";
 
@@ -58,7 +58,7 @@ function wrapTool(name: string, description: string, schema: object, execute: (a
 
 const uiSchemas = {
   openProject: z.strictObject({ directory: z.string().min(1).max(4096) }),
-  switchPanel: z.strictObject({ panel: z.enum(["canvas", "document", "virtualStage"]) }),
+  switchPanel: z.strictObject({ panel: z.enum(["canvas", "document"]) }),
   getDocument: z.strictObject({}),
   openDocument: z.strictObject({ path: z.string().max(4096).optional(), canvasPath: z.string().max(4096).optional(), nodeId: z.string().max(256).optional(), handleId: z.string().max(256).optional() }),
   writeDocument: z.strictObject({ text: z.string().max(10_000_000), expectedText: z.string().max(10_000_000) }),
@@ -83,6 +83,7 @@ export function redactSecrets(value: unknown): unknown {
 
 async function assertFileNotOpen(directory: string, path: string) {
   const target = (await resolveWorkspacePath(directory, relative(directory, resolve(directory, path)), true)).path;
+  protectStoryboardStorage(directory, target);
   for (const { state } of listConnections()) {
     if (state.directory !== directory) continue;
     const document = state.document as { selection?: { filePath?: string; canvasPath?: string } } | undefined;
@@ -117,30 +118,6 @@ export async function getMcpTools(): Promise<McpTool[]> {
       return name === "getSettings" || name === "updateSettings" ? redactSecrets(result) : result;
     }));
   }
-  const canvasStub: CanvasContext = { id: "mcp", tools: [], async call() { throw new Error("尚未绑定画布"); } };
-  // ACT: 插件损坏时仍保留应用管理工具，允许读取错误并修复插件。
-  const definitions = await createAgentTools(dirname(conf.path), canvasStub, undefined, false).catch(error => {
-    pluginError = error instanceof Error ? error.message : String(error);
-    return [];
-  });
-  for (const definition of definitions) {
-    if (tools.some(tool => tool.name === definition.name)) throw new Error(t`MCP 工具名称重复：${definition.name}`);
-    tools.push(wrapTool(definition.name, [definition.description, ...(definition.promptGuidelines ?? [])].join("\n"), definition.parameters, async (args, target, signal) => {
-      const { connection, directory } = await resolveTarget(target);
-      if (["write", "edit"].includes(definition.name) && typeof args.path === "string") await assertFileNotOpen(directory!, args.path);
-      const canvas: CanvasContext | undefined = connection ? {
-        id: connection.state.canvasId ?? "mcp", tools: connection.state.tools,
-        call: (request, callSignal) => callControl(connection.id, request.name, request.args, callSignal ?? signal, directory),
-      } : undefined;
-      const current = (await createAgentTools(directory!, canvas, undefined, false)).find(tool => tool.name === definition.name);
-      if (!current) throw new Error("工具已禁用，或所需 Lum 页面未连接，请重新读取工具列表");
-      // ACT: 现有插件依赖 createTools 注入的宿主能力；MCP 没有 Pi 对话，访问会话能力时明确报错。
-      const context = new Proxy({ cwd: directory, mode: "rpc", hasUI: false, model: undefined, signal }, {
-        get(value, key) { if (Reflect.has(value, key)) return Reflect.get(value, key); throw new Error(t`MCP 不提供内置 Agent 会话能力：${String(key)}`); },
-      }) as unknown as ExtensionContext;
-      return current.execute(crypto.randomUUID(), args, signal, undefined, context);
-    }));
-  }
   const fileSchema = z.strictObject({
     action: z.enum(["list", "mkdir", "rename", "remove", "readBinary", "writeBinary"]), path: z.string().max(4096).default(""),
     target: z.string().max(4096).optional(), recursive: z.boolean().default(false),
@@ -166,6 +143,7 @@ export async function getMcpTools(): Promise<McpTool[]> {
     if (args.action === "rename" && !destination) throw new Error("重命名需要提供 args.target");
     if (destination) {
       protectWorkspaceRoot(directory!, destination.path);
+      protectStoryboardStorage(directory!, destination.path);
       destination.path = resolve(dirname(destination.path), basename(resolve(directory!, args.target!)));
     }
     const release = lockWorkspaceFiles([source.path, ...(destination ? [destination.path] : [])]);
@@ -229,6 +207,33 @@ export async function getMcpTools(): Promise<McpTool[]> {
     });
     return { sessionFile, text: [...blocks.values()].join("\n") };
   }));
+  const canvasStub: CanvasContext = { id: "mcp", tools: [], async call() { throw new Error("尚未绑定画布"); } };
+  const { plugins, loadErrors } = await discoverAgentPluginTools(dirname(conf.path), canvasStub, undefined, authorizationSignal, tools.map(tool => tool.name)).catch(error => {
+    authorizationSignal.throwIfAborted();
+    if (error instanceof Error && error.name === "AbortError") throw error;
+    const message = error instanceof Error ? error.message : String(error);
+    return { plugins: new Map<string, never[]>(), loadErrors: new Map([["", message]]) };
+  });
+  for (const [pluginName, definitions] of plugins) {
+    for (const definition of definitions) {
+      tools.push(wrapTool(definition.name, [definition.description, ...(definition.promptGuidelines ?? [])].join("\n"), definition.parameters, async (args, target, signal) => {
+        const { connection, directory } = await resolveTarget(target);
+        if (["write", "edit"].includes(definition.name) && typeof args.path === "string") await assertFileNotOpen(directory!, args.path);
+        const canvas: CanvasContext | undefined = connection ? {
+          id: connection.state.canvasId ?? "mcp", tools: connection.state.tools,
+          call: (request, callSignal) => callControl(connection.id, request.name, request.args, callSignal ?? signal, directory),
+        } : undefined;
+        const current = (await createAgentPluginTools(directory!, pluginName, canvas, signal)).find(tool => tool.name === definition.name);
+        if (!current) throw new Error("工具已禁用，或所需 Lum 页面未连接，请重新读取工具列表");
+        // ACT: 现有插件依赖 createTools 注入的宿主能力；MCP 没有 Pi 对话，访问会话能力时明确报错。
+        const context = new Proxy({ cwd: directory, mode: "rpc", hasUI: false, model: undefined, signal }, {
+          get(value, key) { if (Reflect.has(value, key)) return Reflect.get(value, key); throw new Error(t`MCP 不提供内置 Agent 会话能力：${String(key)}`); },
+        }) as unknown as ExtensionContext;
+        return current.execute(crypto.randomUUID(), args, signal, undefined, context);
+      }));
+    }
+  }
+  if (loadErrors.size) pluginError = [...loadErrors.values()].join("\n");
   return tools.map(tool => ({
     ...tool,
     execute(input, signal) {

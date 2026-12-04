@@ -27,11 +27,33 @@ export function initializeProjects() {
     } finally { old.close(); }
   })().catch(error => { initialization = undefined; throw error; });
 }
-export async function getProject(id: string) { await initializeProjects(); return catalog.projects.get(id); }
+async function withCurrentProjectName(project: Project): Promise<Project> {
+  const data = new DataDB(projectDatabaseName(project.id));
+  try {
+    if (!await Dexie.exists(data.name)) return project;
+    const meta = (await data.docs.get('project:meta'))?.payload as { name?: unknown } | undefined;
+    return typeof meta?.name === 'string' && meta.name.trim() ? { ...project, name: meta.name } : project;
+  } catch {
+    // Preserve the catalog entry if a project's own local database is unreadable.
+    return project;
+  } finally {
+    data.close();
+  }
+}
+
+export async function getProject(id: string) {
+  await initializeProjects();
+  const entry = await catalog.projects.get(id);
+  return entry && withCurrentProjectName(entry);
+}
 /** Project selector options without loading manuscript or media payloads. */
 export async function listWritingProjectChoices(): Promise<Project[]> {
   await initializeProjects();
-  return (await catalog.projects.orderBy('openedAt').reverse().toArray()).filter(project => !project.trashedAt);
+  const choices: Project[] = [];
+  for (const project of await catalog.projects.orderBy('openedAt').reverse().toArray()) {
+    if (!project.trashedAt) choices.push(await withCurrentProjectName(project));
+  }
+  return choices;
 }
 export async function loadProjectCover(id: string): Promise<string | undefined> {
   const data = new DataDB(projectDatabaseName(id));
@@ -105,7 +127,8 @@ export async function openProject(id: string, view: 'writing' | 'production' | '
 }
 export async function renameProject(id: string, name: string) {
   const title = name.trim(); if (!title || title.length > 120) throw Error('项目名称需为 1—120 字');
-  const project = await getProject(id); if (!project) throw Error('项目不存在');
+  await initializeProjects();
+  const project = await catalog.projects.get(id); if (!project) throw Error('项目不存在');
   const data = new DataDB(projectDatabaseName(id));
   try {
     if (!await Dexie.exists(data.name)) throw Error(`项目“${project.name}”的数据不可用，暂不能重命名，请保留备份后检查浏览器存储。`);
@@ -117,6 +140,7 @@ export async function renameProject(id: string, name: string) {
   } finally { data.close(); }
 }
 export async function trashProject(id: string, trash: boolean) {
-  if (!await getProject(id)) throw Error('项目不存在');
+  await initializeProjects();
+  if (!await catalog.projects.get(id)) throw Error('项目不存在');
   await catalog.projects.update(id, { trashedAt:trash ? Date.now() : undefined });
 }

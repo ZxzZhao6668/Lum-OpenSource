@@ -115,7 +115,6 @@ export async function getProviderBalance(providerId: string, apiKey?: string): P
   const configs = conf.get("settings", {}).mediaProviderConfigs as Record<string, Record<string, unknown>> | undefined;
   const provider = await loadMediaProviderSource(source, { ...configs?.[providerId], ...(apiKey === undefined ? {} : { apiKey }) });
   const account = getAccount(provider);
-  if (account.provider && account.provider.sourceRevision !== provider.sourceRevision) account.epoch++;
   account.provider = provider;
   await refresh(account);
   return snapshot(account);

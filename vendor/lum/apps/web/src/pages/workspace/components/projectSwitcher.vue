@@ -1,8 +1,8 @@
 <template>
   <el-popover v-model:visible="visible" trigger="click" placement="bottom-start" :width="320" popper-class="workspaceProjectPopover">
     <template #reference>
-      <el-button class="currentProject" text :disabled="busy || !workspaceStore.project" :aria-expanded="visible" :title="workspaceStore.project?.name">
-        <span>{{ workspaceStore.project?.name ?? "当前项目" }}</span>
+      <el-button class="currentProject" text :disabled="busy || !workspaceStore.project" :aria-expanded="visible" :title="currentProjectName">
+        <span>{{ currentProjectName }}</span>
         <icon-chevron-down :size="15" aria-hidden="true" />
       </el-button>
     </template>
@@ -11,7 +11,7 @@
         :aria-current="isCurrent(project)" :disabled="busy || isCurrent(project)" :title="project.directory" @click="select(project.directory)">
         <projectCover :directory="project.directory" />
         <span class="projectDetails">
-          <strong>{{ project.name }}</strong>
+          <strong>{{ isCurrent(project) ? currentProjectName : project.name }}</strong>
           <small>最近打开 {{ formatTime(project.lastOpenedAt) }}</small>
         </span>
         <small v-if="isCurrent(project)">当前项目</small>
@@ -33,8 +33,9 @@ import { useWorkspaceStore, type Project } from "@/stores/workspace";
 import projectCover from "@/pages/home/projectCover.vue";
 import workspacePicker from "@/pages/home/workspacePicker.vue";
 
-const props = defineProps<{ switchWorkspace: (directory: string, create: boolean) => Promise<void> }>();
+const props = defineProps<{ switchWorkspace: (directory: string, create: boolean) => Promise<void>; fallbackProjectName?: string }>();
 const workspaceStore = useWorkspaceStore();
+const currentProjectName = computed(() => workspaceStore.project?.name.trim() || props.fallbackProjectName?.trim() || "当前项目");
 const visible = ref(false);
 const busy = ref(false);
 const picker = ref<InstanceType<typeof workspacePicker>>();

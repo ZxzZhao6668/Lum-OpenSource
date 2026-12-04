@@ -221,7 +221,7 @@ export async function mountSceneCanvas(root: HTMLElement, episodeId = "ep_001") 
     node.addEventListener("pointerdown", (e) => {
       const target = e.target as HTMLElement;
       // 按钮与卡片内容照常点击
-      if (target.closest("button")) return;
+      if (target.closest("button, details")) return;
       dragging = true;
       moved = false;
       const p = state.nodes[entry.label];

@@ -20,6 +20,7 @@ export const platformSimulation = platformSimulationValues.find(value => value =
 export const isMobile = platformSimulation === "actual" ? actualPlatform.isMobile : platformSimulation === "mobile";
 export const isDesktop = platformSimulation === "actual" ? actualPlatform.isDesktop : platformSimulation === "windowsDesktop" || platformSimulation === "macDesktop";
 export const isRemoteConnection = actualPlatform.isRemoteConnection;
+export const isLocalWorkspacePage = !isRemoteConnection && ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
 export const isLocalDesktop = isDesktop && !isRemoteConnection;
 export const isLocalMobile = isMobile && !isRemoteConnection;
 export const isWindows = platformSimulation === "actual" || platformSimulation === "browser" ? actualPlatform.isWindows : platformSimulation === "windowsDesktop";

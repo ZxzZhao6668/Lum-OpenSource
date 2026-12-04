@@ -2,7 +2,7 @@
   <div class="workspaceMenu">
     <el-card shadow="never" :bodyStyle="{ padding: '2px 4px' }">
       <div class="menuContent">
-        <projectSwitcher v-if="!hostOrigin" :switchWorkspace="switchWorkspace" />
+        <projectSwitcher v-if="!hostOrigin" :switchWorkspace="switchWorkspace" :fallbackProjectName="fallbackProjectName" />
         <el-button class="toolButton" text aria-label="退出项目" title="退出项目" @click="exitVisible = true">
           <icon-logout :size="18" aria-hidden="true" />
         </el-button>
@@ -32,7 +32,7 @@ import { embeddedHostOrigin } from "@/lib/embeddedProject";
 import projectSwitcher from "./projectSwitcher.vue";
 
 const emit = defineEmits<{ openSettings: [] }>();
-defineProps<{ switchWorkspace: (directory: string, create: boolean) => Promise<void> }>();
+defineProps<{ switchWorkspace: (directory: string, create: boolean) => Promise<void>; fallbackProjectName?: string }>();
 const router = useRouter();
 const hostOrigin = embeddedHostOrigin();
 const exitVisible = ref(false);

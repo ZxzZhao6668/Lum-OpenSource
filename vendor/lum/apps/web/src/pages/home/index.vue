@@ -143,6 +143,7 @@ import useWorkspaceFiles from "@/lib/workspaceFiles";
 import saveFile from "@/lib/saveFile";
 import http from "@/lib/http";
 import { waitForControlValue } from "@/lib/mcpControl";
+import { lumMotionOff } from "@/lib/lumAppearance";
 import settings from "@/components/settings/index.vue";
 import assetLibraryDialog from "./assetLibraryDialog.vue";
 import bg from "./bg.vue";
@@ -202,10 +203,9 @@ onMounted(() => {
   window.addEventListener("dragend", clearAttachmentDrag, true);
   window.addEventListener("drop", clearAttachmentDrag, true);
   window.addEventListener("blur", clearAttachmentDrag);
-  const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   let phraseIndex = 0;
-  watch([() => !!prompt.value, locale], ([hasInput], _previous, onCleanup) => {
-    if (reduceMotion) {
+  watch([() => !!prompt.value, locale, lumMotionOff], ([hasInput], _previous, onCleanup) => {
+    if (lumMotionOff.value) {
       promptPlaceholder.value = translate(placeholderPhrases[0]!);
       return;
     }

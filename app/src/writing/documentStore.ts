@@ -71,7 +71,7 @@ function fail(code: DocumentErrorCode, message: string): never {
   throw new DocumentStoreError(code, message);
 }
 function episode(ep: string): void {
-  if (typeof ep !== "string" || !ep.trim() || ep.length > DOCUMENT_LIMITS.id || /[:\s\x00]/.test(ep)) {
+  if (typeof ep !== "string" || !ep.trim() || ep.length > DOCUMENT_LIMITS.id || /[:\s]/.test(ep) || ep.includes('\0')) {
     fail("UNKNOWN_EPISODE", "Invalid episode ID");
   }
 }

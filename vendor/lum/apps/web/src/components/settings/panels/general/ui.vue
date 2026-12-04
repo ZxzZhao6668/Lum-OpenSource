@@ -36,7 +36,8 @@
         class="themeOptions"
         :modelValue="uiSettings.theme"
         aria-label="外观模式"
-        @click="captureThemeClickPoint"
+        @pointerdown.capture="captureThemeClickPoint"
+        @keydown.capture="themeClickPoint = undefined"
         @change="(value) => changeTheme(String(value))">
         <el-radio v-for="item in themes" :key="item.value" :value="item.value" border>
           <span class="themeLabel">
@@ -176,21 +177,22 @@ function changeColor(value: string | null) {
   if (value) updateUiSettings({ primaryColor: value });
 }
 
-// ACT: 圆心固定用视口中心，实际点击坐标由 captureThemeClickPoint 在 change 前写入。
-let themeClickPoint = { x: innerWidth / 2, y: innerHeight / 2 };
-function captureThemeClickPoint(event: MouseEvent) {
+let themeClickPoint: { x: number; y: number } | undefined;
+function captureThemeClickPoint(event: PointerEvent) {
   themeClickPoint = { x: event.clientX, y: event.clientY };
 }
 function changeTheme(value: string) {
-  const { x, y } = themeClickPoint;
-  const root = document.documentElement;
-  root.style.setProperty("--themeX", `${x}px`);
-  root.style.setProperty("--themeY", `${y}px`);
-  root.style.setProperty("--themeR", `${Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y))}px`);
+  const point = themeClickPoint;
+  themeClickPoint = undefined;
   if (!document.startViewTransition || document.documentElement.dataset.lumMotion === "off" || matchMedia("(prefers-reduced-motion: reduce)").matches) {
     updateUiSettings({ theme: value });
     return;
   }
+  const { x, y } = point ?? { x: innerWidth / 2, y: innerHeight / 2 };
+  const root = document.documentElement;
+  root.style.setProperty("--themeX", `${x}px`);
+  root.style.setProperty("--themeY", `${y}px`);
+  root.style.setProperty("--themeR", `${Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y))}px`);
   document.startViewTransition(async () => {
     updateUiSettings({ theme: value });
     await nextTick();

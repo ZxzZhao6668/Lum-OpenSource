@@ -4,7 +4,7 @@
 
 ## 使用
 
-从 [GitHub Releases](https://github.com/ZxzZhao6668/Lum-OpenSource/releases/latest) 下载 Windows x64 的 `.exe` 文件，双击按向导安装。安装后可从桌面或开始菜单的“影纪Lum”快捷方式启动。
+运行对应版本的 `Lum-Setup-<版本>-x64.exe`，按向导安装。桌面与开始菜单的“影纪Lum”快捷方式可直接启动，包含原 Logo 图标和中英文 slogan 开启动画。
 
 - 无边框窗口采用轻薄磨砂顶栏，顶部可拖动，右上角提供最小化、最大化/还原、全屏和关闭。F11 切换全屏，Esc 退出全屏。
 - 启动时先在桌面显示透明 Logo，再进入主窗口。首页视频独立于界面动效开关，可单独暂停或恢复并记住选择。
@@ -13,12 +13,12 @@
 - AI 使用自己配置的 API。在设置中配置供应商、模型与密钥；订阅额度不会自动转换成 API 额度。
 - 软件数据位于 `%APPDATA%\Lum`：写作浏览器存储与画布 `data` 均在此目录。卸载默认保留此目录；请定期使用项目备份功能备份重要内容。
 - 原开发版浏览器中的项目和密钥不会自动迁入桌面版。可在原版导出项目备份，再到桌面版导入；API 配置需自行填写。
-- 安装包包含 Blender、FFmpeg、FFprobe 和 Bun，不要求安装开发环境。模型生成仍需要网络和有效 API 配置。
+- 安装包包含 Blender、FFmpeg、FFprobe 和 Bun。Kiln 白模工具需要已安装的 Node.js 22.2+。首次调用 `kilnPrepare` 时需要联网下载固定版本的 Kiln 依赖。媒体模型生成需要网络和有效 API 配置。
 - 当前安装包未配置代码签名证书，Windows 可能显示“未知发布者”。
 
 ## 构建
 
-需要 Windows x64、Node.js 和 Bun。在解压后的源码根目录执行：
+需要 Windows x64、Node.js、Bun 和 Python（Python 仅用于源码 ZIP）。在解压后的源码根目录执行：
 
 ```powershell
 corepack pnpm --dir app install --frozen-lockfile
@@ -31,18 +31,10 @@ $env:LUM_MEDIA_TOOLS = 'C:\tools\ffmpeg'
 # 若 Bun 不在 PATH，可设置 LUM_BUN_PATH 为 bun.exe 的完整路径。
 
 Set-Location desktop
-npm run prepare:app
 npm run dist -- --config.directories.output='C:\LumBuild'
 ```
 
-制作带首页视频的安装包时，先把视频和封面放进 `app/public/brand/`，在本机的 `app/.env.local` 中填写下列路径，再运行 `prepare:app`。Vite 会把两个文件复制到桌面版，首页可离线播放。
-
-```dotenv
-VITE_LUM_HOME_VIDEO=/brand/lumHomeBackground.mp4
-VITE_LUM_HOME_POSTER=/brand/lumHomePoster.jpg
-```
-
-首次构建不使用 `--reuse-plugins`。该选项仅供插件已全部构建且未变化时重建宿主。`out/writing` 是构建目录，每次准备会清理并重建。
+`npm run pack` 和 `npm run dist` 都会从源码重新构建应用和插件，并检查打包后的运行文件。仅在本地调试且插件已完整构建、源码未变化时，可执行 `npm run prepare:app -- --reuse-plugins` 重建宿主。
 
 写作端使用随包 `app/pnpm-lock.yaml`；画布使用 `vendor/lum/bun.lock`；桌面使用 `desktop/package-lock.json`。本次交付以 Node 22.20.0 和 pnpm 10.20.0 安装写作依赖，保留这些锁文件以复现版本。请勿把整个 `src/**/runtime` 目录当作运行数据删除；`apps/server/src/agent/runtime` 是必需源文件。
 
@@ -53,5 +45,13 @@ VITE_LUM_HOME_POSTER=/brand/lumHomePoster.jpg
 ## 源码与保护边界
 
 后端编译为本地 EXE，前端和宿主使用压缩后的生产文件，安装包不附开发源码目录或 sourcemap。Electron 开启沙箱、上下文隔离和 ASAR 完整性检查，关闭 Node 启动/调试入口。技能和供应商扩展保留其可导入、可编辑的使用方式。
+
+这些措施提高分析和修改门槛，不能保证本地程序绝对无法逆向。ASAR 是资源归档，不是加密；运行在用户电脑中的界面、资源和提示词无法做到绝对保密。源码 ZIP 仅用于你自己的开发备份，不应当作软件安装包发给使用者。
+
+源码归档命令（源码根目录）：
+
+```powershell
+python tools/packageSource.py 'E:\Gpt 文件\Lum\影纪Lum.zip'
+```
 
 保留各组件随附的 LICENSE/NOTICE：Toonflow（MIT）、Electron、Bun、Blender 与 FFmpeg 各自遵循其开源许可。Blender 许可位于安装目录 `resources/payload/blender/license`，FFmpeg 许可位于 `resources/payload/mediaTools/LICENSE`。

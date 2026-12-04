@@ -13,12 +13,26 @@
       :deletingId="deletingId"
       :branchingId="branchingId"
       :voiceActive="voiceActive"
+      :directorAvailable="!!createCanvasContext"
+      :directorLabel="directorLabel"
+      :directorChoosing="directorChoosing"
       @fillPrompt="input?.fillPrompt($event)"
+      @openSkills="input?.openSkills()"
+      @startScript="openScriptSetup?.()"
+      @importStory="input?.importStory()"
+      @batchStoryboard="input?.chooseTask('batch')"
+      @openDirector="input?.openDirector()"
+      @directorPrompt="input?.chooseTask($event)"
       @copy="copyMessage"
       @edit="input?.editMessage($event)"
       @branch="!locked && !remoteRunning && emit('branch', $event)"
       @delete="deleteMessage"
-      @cancelEdit="input?.cancelEdit()" />
+      @cancelEdit="input?.cancelEdit()">
+      <template #directorSelector>
+        <directorCarousel v-model="selectedDirector" v-model:expanded="directorChoosing" :profiles="input?.directorProfiles ?? []" :disabled="!active || locked || remoteRunning" />
+      </template>
+    </messageList>
+    <projectProgressCard v-if="projectProgress" :key="projectProgress.runId" :progress="projectProgress" :active="progressActive" />
     <div v-if="compacting" class="compactionStatus" role="status">
       <el-icon class="is-loading" aria-hidden="true"><icon-loader-2 :size="14" /></el-icon>
       <span>正在压缩上下文…</span>
@@ -37,6 +51,16 @@
         </div>
       </div>
     </section>
+    <canvasRevisionReview v-if="reviewRows.length" :rows="reviewRows" :disabled="busy || remoteRunning || !active || disabled" @running="applyingRevision = $event" @close="reviewRows = []" />
+    <div v-if="frozenScopeLabel" class="revisionScope" role="status">本轮范围 · {{ frozenScopeLabel }}</div>
+    <label v-else-if="canvasSelection" class="revisionScope">作用范围
+      <select v-model="scopeKind" aria-label="Agent 作用范围" :disabled="busy || remoteRunning || applyingRevision">
+        <option value="project">整个项目 · 完整工具</option>
+        <option value="canvas">当前画布 · {{ canvasLabel }}（修改预览）</option>
+        <option v-if="canvasSelection.selected.length" value="selection">已选节点 · {{ selectionLabel }}</option>
+        <option v-if="canvasSelection.scene" value="scene">当前场次 · {{ nodeTitle(canvasSelection.scene) }}</option>
+      </select>
+    </label>
     <messageInput
       ref="input"
       v-model:selectedModel="selectedModel"
@@ -44,8 +68,9 @@
       v-model:editingId="editingId"
       v-model:voiceActive="voiceActive"
       v-model:restoringAttachment="restoringAttachment"
+      v-model:director="selectedDirector"
       :active="active"
-      :disabled="disabled || compacting || (busy && (!sessionFile || !remoteRunning))"
+      :disabled="disabled || applyingRevision || compacting || (busy && (!sessionFile || !remoteRunning))"
       :busy="busy"
       :submitting="submitting"
       :remoteRunning="remoteRunning"
@@ -55,6 +80,7 @@
       :contextUsage="contextUsage"
       :stats="stats"
       :contextWindow="contextWindow"
+      :showShortcuts="!messages.length"
       @submit="submitMessage"
       @stop="stopMessage" />
   </div>
@@ -75,18 +101,41 @@ import { showNotification } from "@/lib/notification";
 import { modelChoices } from "@/stores/settings";
 import { useWorkspaceStore } from "@/stores/workspace";
 import type { AgentAttachment, AgentConversation, AgentMessage } from "./types";
-import type { AgentEvent, AgentQueue, AgentQueuedMessage } from "@lum/server/agent/types";
+import type { AgentEvent, AgentMention, AgentQueue, AgentQueuedMessage } from "@lum/server/agent/types";
+import { projectProgressSnapshot, projectProgressToolName } from "@lum/server/agent/projectProgress";
 import { createConversationStream, createReplyStream, readAgentEvents } from "./replyStream";
 import { mentionPlainText } from "./mentionText";
-import type { CanvasContext } from "@lum/tool-canvas/runtime";
+import { canvasRevisionScope, type CanvasContext, type CanvasRevisionScope } from "@lum/tool-canvas/runtime";
+import { createRevision, nodeTitle, revisionSelection, type RevisionCanvas, type RevisionFeedback, type RevisionRow } from "./canvasRevision";
+import canvasRevisionReview from "./conversation/canvasRevisionReview.vue";
 import messageList from "./conversation/messageList.vue";
 import messageInput from "./conversation/messageInput.vue";
+import directorCarousel from "./conversation/directorCarousel.vue";
+import projectProgressCard from "./conversation/projectProgressCard.vue";
 
 const props = defineProps<{ active: boolean; initialSession: AgentConversation | null; initialModel?: string; sessionFile?: string; disabled: boolean; branchingId?: string }>();
 const emit = defineEmits<{ session: [file: string]; sent: [prompt: string]; event: [event: AgentEvent]; branch: [message: AgentMessage] }>();
 const workspaceStore = useWorkspaceStore();
 const directory = workspaceStore.project?.directory;
 const createCanvasContext = inject<(() => CanvasContext | undefined) | undefined>("canvas", undefined);
+const activeCanvas = computed(() => {
+  const canvas = createCanvasContext?.() as RevisionCanvas | undefined;
+  return canvas?.id && typeof canvas.revisionGraph === "function" ? canvas : undefined;
+});
+const canvasSelection = computed(() => activeCanvas.value ? revisionSelection(activeCanvas.value) : undefined);
+const canvasLabel = computed(() => activeCanvas.value?.id.split("/").pop()?.replace(/\.json$/i, ""));
+const selectionLabel = computed(() => {
+  const items = canvasSelection.value?.selected ?? [];
+  return items.length === 1 ? nodeTitle(items[0]!) : items.length + " 个";
+});
+const scopeKind = ref<CanvasRevisionScope["kind"] | "project">("project");
+const reviewRows = ref<RevisionRow[]>([]);
+const applyingRevision = ref(false);
+const frozenScopeLabel = ref("");
+watch(() => JSON.stringify([activeCanvas.value?.id, canvasSelection.value?.selected.map(node => node.id), canvasSelection.value?.scene?.id]), () => {
+  scopeKind.value = canvasSelection.value?.defaultKind ?? "project";
+}, { immediate: true, flush: "sync" });
+const openScriptSetup = inject<() => void>("openAgentScriptSetup");
 const messages = ref<AgentMessage[]>((props.initialSession?.messages ?? []).map(message => ({ ...message })));
 const stream = createConversationStream(messages);
 const remoteRunning = ref(props.initialSession?.running ?? false);
@@ -103,7 +152,28 @@ const compacting = ref(false);
 const deletingId = ref<string>();
 const restoringAttachment = ref(false);
 const input = ref<InstanceType<typeof messageInput>>();
+const selectedDirector = ref<string>();
+const directorChoosing = ref(false);
+watch(selectedDirector, id => { if (!id) directorChoosing.value = false; });
+const directorLabel = computed(() => selectedDirector.value === "auto"
+  ? "自动匹配"
+  : input.value?.directorProfiles.find(profile => profile.id === selectedDirector.value)?.name);
 const voiceActive = ref(false);
+const projectProgress = computed(() => {
+  for (let messageIndex = messages.value.length - 1; messageIndex >= 0; messageIndex--) {
+    const parts = messages.value[messageIndex]?.parts;
+    if (!parts) continue;
+    for (let partIndex = parts.length - 1; partIndex >= 0; partIndex--) {
+      const part = parts[partIndex];
+      if (part?.type !== "tool" || part.tool.name !== projectProgressToolName || part.tool.status !== "success" || !part.tool.result) continue;
+      try {
+        const parsed = projectProgressSnapshot.safeParse(JSON.parse(part.tool.result));
+        if (parsed.success) return parsed.data;
+      } catch { /* Earlier successful records remain available if an entry is invalid. */ }
+    }
+  }
+});
+const progressActive = computed(() => remoteRunning.value && projectProgress.value?.runId === runId);
 const locked = computed(() => props.disabled || busy.value || submitting.value || stopping.value || projectStops.value > 0 || deletingId.value !== undefined || restoringAttachment.value || voiceActive.value);
 const editingId = ref<string>();
 const queueLocked = computed(() => !props.active || props.disabled || submitting.value || stopping.value || projectStops.value > 0
@@ -203,9 +273,12 @@ function receiveEvent(event: AgentEvent) {
   }
 }
 
-defineExpose({ receiveEvent, beginProjectStop, getRunId: () => runId, getSelectedModel: () => selectedModel.value, setSelectedModel: (value: string) => { if (!modelChoices.value.some(item => item.value === value)) throw new Error("请选择已配置的模型"); if (locked.value || remoteRunning.value) throw new Error("总 Agent 正在运行，完成后可以切换模型"); selectedModel.value = value; } });
+defineExpose({ receiveEvent, beginProjectStop, getRunId: () => runId, getSelectedModel: () => selectedModel.value, setSelectedModel: (value: string) => { if (!modelChoices.value.some(item => item.value === value)) throw new Error("请选择已配置的模型"); if (locked.value || remoteRunning.value) throw new Error("总 Agent 正在运行，完成后可以切换模型"); selectedModel.value = value; },
+  addNodeMention: (mention: AgentMention) => input.value?.addNodeMention(mention) ?? Promise.resolve(false),
+});
 
 function submitMessage(mode?: "steer" | "followUp") {
+  if ((busy.value || remoteRunning.value) && (frozenScopeLabel.value || activeCanvas.value && scopeKind.value !== "project")) return ElMessage.warning("请等当前回复结束后再发送新的画布范围请求");
   if (busy.value || remoteRunning.value) return sendQueuedMessage(mode ?? "followUp");
   return sendMessage(editingId.value ? messages.value.find(item => item.id === editingId.value) : undefined);
 }
@@ -230,7 +303,7 @@ async function sendQueuedMessage(streamingBehavior: "steer" | "followUp") {
   pendingRunIds.add(requestRunId);
   let accepted = false;
   try {
-    if (useSkills) await syncLumAgentSkills(directory, requestController.signal);
+    if (useSkills && /^\/skill:/.test(prompt)) await syncLumAgentSkills(directory, requestController.signal);
     const response = await fetch("/api/agent", {
       method: "POST",
       headers: { "Accept-Language": locale.value, "Content-Type": "application/json", "x-lum-workspace": "1" },
@@ -468,14 +541,15 @@ async function sendCanvasResult(event: Extract<AgentEvent, { type: "canvasCall" 
   }
 }
 
-async function sendMessage(source?: AgentMessage, nodeRequest?: { prompt: string; signal: AbortSignal; attachments?: AgentAttachment[] }) {
+async function sendMessage(source?: AgentMessage, nodeRequest?: { prompt: string; signal: AbortSignal; attachments?: AgentAttachment[] }, feedback?: RevisionFeedback, acknowledgeFeedback?: () => void) {
   const instance = input.value;
   const draft = instance?.getDraft();
   const editing = source && editingId.value === source.id;
-  const prompt = (nodeRequest?.prompt ?? (source && !editing ? source.content : (draft?.prompt ?? ""))).trim();
-  const useSkills = nodeRequest ? true : draft?.useSkills || /^\/skill:/.test(prompt);
-  const attachments = reactive((nodeRequest ? nodeRequest.attachments ?? [] : source && !editing ? source.attachments ?? [] : draft?.attachments ?? []).map(item => ({ ...item })));
-  const mentionedIds = nodeRequest ? [] : source && !editing ? (source.mentions ?? []).filter(mention => prompt.includes(`{{mention:${mention.id}}}`)).map(mention => mention.id)
+  const prompt = (feedback?.prompt ?? nodeRequest?.prompt ?? (source && !editing ? source.content : (draft?.prompt ?? ""))).trim();
+  const explicitSkill = /^\/skill:/.test(prompt);
+  const useSkills = !!nodeRequest || explicitSkill || !!draft?.useSkills;
+  const attachments = reactive((feedback ? [] : nodeRequest ? nodeRequest.attachments ?? [] : source && !editing ? source.attachments ?? [] : draft?.attachments ?? []).map(item => ({ ...item })));
+  const mentionedIds = nodeRequest || feedback ? [] : source && !editing ? (source.mentions ?? []).filter(mention => prompt.includes(`{{mention:${mention.id}}}`)).map(mention => mention.id)
     : draft?.mentionedIds ?? [];
   const references = source && !editing ? source.mentions ?? [] : draft?.mentions ?? [];
   const mentions = references.filter(mention => mentionedIds.includes(mention.id)).map(mention => ({ ...mention }));
@@ -488,24 +562,42 @@ async function sendMessage(source?: AgentMessage, nodeRequest?: { prompt: string
   const model = selectedModelChoice.value;
   if (!directory) return ElMessage.warning("请先打开项目");
   if (!model) return ElMessage.warning("请先选择模型");
+  if (!source && !nodeRequest && !feedback && prompt) {
+    const director = instance.getDirectorBrief(prompt);
+    if (director && attachments.length >= 20) return ElMessage.warning("请移除一项附件，为导演指引留出空间");
+    if (director) attachments.push(director);
+  }
 
+  let canvasContext = createCanvasContext?.();
+  let revisionScope: CanvasRevisionScope | undefined;
+  if (!nodeRequest && (feedback || scopeKind.value !== "project") && activeCanvas.value && canvasSelection.value) {
+    if (reviewRows.value.length) return ElMessage.warning("请先执行或关闭当前修改预览");
+    const kind = feedback ? "selection" : scopeKind.value as CanvasRevisionScope["kind"];
+    const selection = canvasSelection.value;
+    const ids = feedback?.nodeIds ?? (kind === "scene" ? selection.sceneNodes : kind === "selection" ? selection.selected : selection.nodes).map(node => node.id);
+    try {
+      revisionScope = canvasRevisionScope.parse({ kind, nodeIds: ids, groupId: kind === "scene" ? selection.scene?.id : undefined, textRange: feedback?.textRange });
+      canvasContext = createRevision(activeCanvas.value, revisionScope, rows => { reviewRows.value = rows; }, () => activeCanvas.value?.id);
+      frozenScopeLabel.value = feedback?.textRange ? "所选文字" : kind === "selection" ? "已选节点 · " + ids.length + " 个" : kind === "scene" && selection.scene ? "当前场次 · " + nodeTitle(selection.scene) : "当前画布 · " + canvasLabel.value;
+    } catch (error) { const message = error instanceof Error ? error.message : "画布范围已变化"; if (feedback) feedback.error = message; return ElMessage.warning(message); }
+  }
   const requestController = new AbortController();
   const abortNodeRequest = () => requestController.abort(nodeRequest?.signal.reason);
   nodeRequest?.signal.addEventListener("abort", abortNodeRequest, { once: true });
   if (nodeRequest?.signal.aborted) abortNodeRequest();
-  const requestRunId = crypto.randomUUID();
+  if (feedback && !revisionScope) throw new Error("意见所属的画布已切换，请重新选择目标");
+  const requestRunId = feedback?.requestId ?? crypto.randomUUID();
   const wasRemoteRunning = remoteRunning.value;
   const initialSessionRunId = lastSessionRunId;
   const isSuperseded = () => lastSessionRunId !== initialSessionRunId && lastSessionRunId !== requestRunId;
-  const canvasContext = createCanvasContext?.();
   controller = requestController;
   if (!remoteRunning.value) runId = requestRunId;
   connected = false;
   busy.value = true;
-  queue.value.useSkills = !!useSkills;
+  queue.value.useSkills = useSkills;
   compacting.value = false;
   const reply = reactive<AgentMessage>({ id: crypto.randomUUID(), role: "assistant", content: "", parts: [], streaming: true });
-  const userMessage = reactive<AgentMessage>({ id: crypto.randomUUID(), role: "user", content: prompt, attachments, mentions });
+  const userMessage = reactive<AgentMessage>({ id: crypto.randomUUID(), role: "user", content: prompt, attachments, mentions, revisionRequestId: revisionScope ? requestRunId : undefined });
   let ownsStream = !remoteRunning.value;
   let forwarded = false;
   if (!source) {
@@ -525,8 +617,15 @@ async function sendMessage(source?: AgentMessage, nodeRequest?: { prompt: string
     if (canvasCall?.runIds.some(id => stoppedRunIds.has(id))) canvasCall.controller.abort();
   });
   try {
-    if (useSkills) await syncLumAgentSkills(directory, requestController.signal);
-    if (!source && !nodeRequest) await instance.clearDraft();
+    if (useSkills) {
+      try {
+        await syncLumAgentSkills(directory, requestController.signal);
+      } catch (error) {
+        if (nodeRequest || explicitSkill || requestController.signal.aborted) throw error;
+        console.warn("Lum Skill 同步失败，继续使用已有技能", error);
+      }
+    }
+    if (!source && !nodeRequest && !feedback) await instance.clearDraft();
     requestController.signal.throwIfAborted();
     await uploadAttachments(attachments, directory, requestController.signal);
     if (!isSuperseded()) remoteRunning.value = true;
@@ -534,11 +633,12 @@ async function sendMessage(source?: AgentMessage, nodeRequest?: { prompt: string
     const response = await fetch("/api/agent", {
       method: "POST",
       headers: { "Accept-Language": locale.value, "Content-Type": "application/json", "x-lum-workspace": "1" },
-      body: JSON.stringify({ prompt, useSkills: !!useSkills, mentions, attachments: attachments.map(({ name, path, mimeType }) => ({ name, path, mimeType })), directory, runId: requestRunId, providerId: model.providerId, modelId: model.modelId, thinkingLevel: reasoningEffort.value || undefined, sessionFile: props.sessionFile, resendFrom, canvas: canvasContext ? { id: canvasContext.id, tools: canvasContext.tools } : undefined }),
+      body: JSON.stringify({ prompt, useSkills, mentions, attachments: attachments.map(({ name, path, mimeType }) => ({ name, path, mimeType })), directory, runId: requestRunId, providerId: model.providerId, modelId: model.modelId, thinkingLevel: reasoningEffort.value || undefined, sessionFile: props.sessionFile, resendFrom, canvas: canvasContext ? { id: canvasContext.id, tools: canvasContext.tools, revisionScope } : undefined }),
       signal: requestController.signal,
     });
     connected = response.ok;
     for await (const event of readAgentEvents(response, requestController.signal)) {
+      if (feedback && event.type === "userMessage" && event.revisionRequestId === requestRunId) acknowledgeFeedback?.();
       if (isSuperseded() && !["subAgent", "subAgentEvent", "report", "agentMessage"].includes(event.type)) {
         if (event.type === "userMessage") {
           const existing = messages.value.find(message => message.role === "user"
@@ -660,7 +760,11 @@ async function sendMessage(source?: AgentMessage, nodeRequest?: { prompt: string
     if (nodeRequest) { stream.finish(); throw error; }
     const responseMessage = (error as { response?: { data?: { message?: string } } })?.response?.data?.message;
     const message = requestController.signal.aborted || stoppedRunIds.has(requestRunId) ? translate("已停止生成") : responseMessage || (error instanceof Error ? error.message : translate("发送失败，请重试"));
-    if ((source && !accepted) || !ownsStream) { userMessage.error = message; ElMessage.error(message); }
+    if (feedback && !accepted) {
+      feedback.error = message;
+      messages.value = messages.value.filter(item => item !== userMessage && item !== reply);
+      if (!isSuperseded()) { remoteRunning.value = false; if (runId === requestRunId) runId = undefined; pendingRunIds.delete(requestRunId); }
+    } else if ((source && !accepted) || !ownsStream) { userMessage.error = message; ElMessage.error(message); }
     else if (isSuperseded()) {
       reply.error = message;
       reply.streaming = false;
@@ -687,6 +791,7 @@ async function sendMessage(source?: AgentMessage, nodeRequest?: { prompt: string
     busy.value = false;
     controller = undefined;
     connected = false;
+    frozenScopeLabel.value = "";
   }
   // 节点必须拿到本次请求的最终回复，不能把“模型解释未执行”一律变成未知错误。
   if (nodeRequest) return { reply: reply.content.trim(), error: reply.error };
@@ -750,9 +855,25 @@ function handleNodeCancel(event: Event) {
   if (pending.started) void stopMessage();
 }
 window.addEventListener("lum:agentNodeRequest", handleNodeRequest);
+function handleRevisionFeedback(event: Event) {
+  const detail = (event as CustomEvent<RevisionFeedback>).detail;
+  if (!props.active || props.initialSession?.parentFile || detail?.completion || detail?.directory !== directory || activeCanvas.value?.id !== detail.canvasId) return;
+  if (!selectedModelChoice.value) { detail.error = "请先在总 Agent 选择已配置的文本模型"; return; }
+  if (!input.value || editingId.value || locked.value || compacting.value || remoteRunning.value || reviewRows.value.length || applyingRevision.value) { detail.error = "总 Agent 正在处理其他任务或修改预览，请处理后再提交意见"; return; }
+  const nodes = activeCanvas.value.revisionGraph().nodes;
+  if (!detail.prompt?.trim() || !detail.nodeIds?.length || detail.nodeIds.some(id => !nodes.some(node => node.id === id))
+    || detail.textRange && !detail.nodeIds.includes(detail.textRange.nodeId)) { detail.error = "意见目标或内容已变化，请重新选择"; return; }
+  detail.completion = new Promise<void>((resolve, reject) => {
+    void sendMessage(undefined, undefined, detail, resolve).then(
+      () => reject(new Error(detail.error || "未收到这条修改意见的服务端回执。原文和范围已保留，可在此重试。")), reject,
+    );
+  });
+}
+window.addEventListener("lum:canvasRevisionFeedback", handleRevisionFeedback);
 window.addEventListener("lum:agentNodeCancel", handleNodeCancel);
 onBeforeUnmount(() => {
   window.removeEventListener("lum:agentNodeRequest", handleNodeRequest);
+  window.removeEventListener("lum:canvasRevisionFeedback", handleRevisionFeedback);
   window.removeEventListener("lum:agentNodeCancel", handleNodeCancel);
   for (const pending of nodeRequests.values()) pending.controller.abort();
 });
@@ -767,6 +888,11 @@ onBeforeUnmount(abortRequest);
   flex-direction: column;
   min-height: 0;
   overflow: hidden;
+
+  .revisionScope {
+    display: flex; align-items: center; gap: 8px; padding: 3px 16px; font-size: 12px; color: var(--el-text-color-secondary);
+    select { max-width: 75%; color: var(--el-text-color-primary); background: var(--el-bg-color); border: 1px solid var(--el-border-color); border-radius: 5px; padding: 3px; }
+  }
 
   .compactionStatus {
     display: flex;

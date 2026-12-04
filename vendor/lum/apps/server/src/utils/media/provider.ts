@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { lstat, mkdir, readFile, readdir, unlink } from "@lum/file";
 import { dirname, join } from "node:path";
 import { createContext, SourceTextModule } from "node:vm";
+import { hasDirectEnhancementPricing } from "@lum/tools-scaffold/runtime";
 import type { AudioConvertOptions, Provider, ProviderTaskData, ProviderTools } from "@lum/providers";
 import { parse, parseExpression } from "@babel/parser";
 import { z } from "zod";
@@ -296,14 +297,14 @@ function parseProvider(source: string) {
         && binding.init && ["FunctionExpression", "ArrowFunctionExpression"].includes(unwrap(binding.init).type)));
   }
   return { object, value, hasMethod, modelProperty: entries.get("models"), id: id as string, label, icon, version: version?.trim(), readme, modelsUrl: modelsUrl as string | undefined, rules: rules.data, models: models.data,
-    supportsDirectUpscale: hasMethod("startVideoUpscale"), supportsUpscaleVideo: hasMethod("upscaleVideo"), supportsEnhancementPreparation: hasMethod("prepareVideoUpscale"), supportsEditVideo: entries.has("editVideo"), supportsPrice: entries.has("getPrice"), supportsBalance: entries.has("getBalance") };
+    supportsUpscaleCatalog: hasMethod("listVideoUpscaleModels"), supportsDirectUpscale: hasMethod("startVideoUpscale"), supportsUpscaleVideo: hasMethod("upscaleVideo"), supportsEnhancementPreparation: hasMethod("prepareVideoUpscale"), supportsEditVideo: entries.has("editVideo"), supportsPrice: entries.has("getPrice"), supportsBalance: entries.has("getBalance") };
 }
 
 function metadata(fileName: string, source: string, parsed = parseProvider(source)) {
-  const { id, label, icon, version, readme, modelsUrl, rules, models, supportsDirectUpscale, supportsUpscaleVideo, supportsEnhancementPreparation, supportsEditVideo, supportsPrice, supportsBalance } = parsed;
+  const { id, label, icon, version, readme, modelsUrl, rules, models, supportsUpscaleCatalog, supportsDirectUpscale, supportsUpscaleVideo, supportsEnhancementPreparation, supportsEditVideo, supportsPrice, supportsBalance } = parsed;
   if (fileName !== `${id}.ts`) invalid("供应商 ID 与文件名不一致");
   return { fileName, id, label, icon, version, readme, modelsUrl, rules, models,
-    supportsDirectUpscale, supportsUpscaleVideo, supportsEnhancementPreparation, supportsEditVideo, supportsPrice, supportsBalance, revision: createHash("sha256").update(source).digest("hex"), loadError: "" };
+    supportsUpscaleCatalog, supportsDirectUpscale, supportsUpscaleVideo, supportsEnhancementPreparation, supportsEditVideo, supportsPrice, supportsBalance, revision: createHash("sha256").update(source).digest("hex"), loadError: "" };
 }
 
 const imageModesSchema = z.array(z.union([z.enum(["text", "singleImage", "multiReference"]), z.array(z.string().regex(/^imageReference:[1-9]\d*$/)).min(1)]));
@@ -322,7 +323,7 @@ function validateGeneratedProvider(provider: ReturnType<typeof parseProvider>) {
       method = "upscaleVideo";
       if (model.type !== "video") invalid(t`模型 ${model.id} 声明的 upscale 操作目前仅有视频画布入口`);
       if (!model.enhancementCapabilities) invalid(t`模型 ${model.id} 需要声明 enhancementCapabilities`);
-      if (model.enhancementCapabilities.unitPricing) method = "startVideoUpscale";
+      if (hasDirectEnhancementPricing(model.enhancementCapabilities)) method = "startVideoUpscale";
       else if (!provider.hasMethod("prepareVideoUpscale")) invalid(t`模型 ${model.id} 缺少准备增强的方法`);
       if (!provider.hasMethod("resumeTask")) invalid(t`模型 ${model.id} 缺少恢复原任务的方法 resumeTask`);
     }
@@ -390,6 +391,35 @@ export async function getMediaProvider(id: string) {
     throw error;
   });
   return { ...metadata(current.fileName, current.source), source: current.source };
+}
+
+export async function accountVideoUpscaleModels(info: Awaited<ReturnType<typeof getMediaProvider>>, config: Record<string, unknown>, signal?: AbortSignal) {
+  const timeout = AbortSignal.timeout(12000);
+  const active = signal ? AbortSignal.any([timeout, signal]) : timeout;
+  const provider = await loadMediaProviderSource(info.source, config, active);
+  if (!provider.listVideoUpscaleModels) invalid("供应商缺少账号超分模型目录方法");
+  const cancelled = () => { rejectRequest(active.reason); };
+  let rejectRequest: (reason: unknown) => void;
+  try {
+    const interrupted = new Promise<never>((_, reject) => {
+      rejectRequest = reject;
+      active.addEventListener("abort", cancelled, { once: true });
+    });
+    active.throwIfAborted();
+    const items = await Promise.race([provider.listVideoUpscaleModels(), interrupted]);
+    const parsed = mediaModelsSchema.safeParse(items);
+    const otherIds = new Set(info.models.filter(model => model.operation !== "upscale").map(model => model.id));
+    if (!parsed.success || parsed.data.some(model => model.type !== "video" || model.operation !== "upscale" || !model.enhancementCapabilities || otherIds.has(model.id))) {
+      invalid("供应商返回了无效的视频超分模型目录或参数");
+    }
+    return parsed.data;
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (timeout.aborted) invalid("获取账号超分模型超时，请稍后刷新", 504);
+    invalid(mediaErrorMessage(error, config) || "获取账号超分模型失败，请检查供应商设置", 502);
+  } finally {
+    active.removeEventListener("abort", cancelled);
+  }
 }
 
 export async function getMediaProviderSource(fileName: string) {

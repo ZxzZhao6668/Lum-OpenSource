@@ -1,15 +1,20 @@
 <template>
-  <div class="wheelColumn">
+  <div class="wheelColumn" :class="{ mirrored: side === 'right' }">
     <span class="wheelLabel" :id="id">{{ label }}</span>
     <div ref="wheel" class="genreWheel" role="listbox" tabindex="0" :aria-labelledby="id"
       :aria-activedescendant="id + '-' + selectedIndex" @wheel="onWheel"
       @keydown.up.prevent="step(-1)" @keydown.down.prevent="step(1)"
       @keydown.home.prevent="select(0)" @keydown.end.prevent="select(options.length - 1)">
-      <div v-for="{ index, offset, option } in visibleOptions" :id="id + '-' + index" :key="option.label"
+      <div v-for="{ index, offset, option, art } in visibleOptions" :id="id + '-' + index" :key="option.label"
         role="option" class="genreOption" :class="{ current: !offset, far: Math.abs(offset) === 2 }"
         :aria-selected="!offset" :aria-posinset="index + 1" :aria-setsize="options.length"
         :title="option.hint" @click="wheel?.focus({ preventScroll: true }); select(index)">
-        {{ option.label }}
+        <span class="genreThumbnail" aria-hidden="true">
+          <img v-if="art" :src="art" alt="" draggable="false" />
+          <icon-minus v-else-if="option.label === '无融合'" :size="14" />
+          <icon-photo v-else :size="14" />
+        </span>
+        <span class="genreName">{{ option.label }}</span>
       </div>
     </div>
   </div>
@@ -17,9 +22,16 @@
 
 <script setup lang="ts">
 import { computed, ref, useId } from "vue";
+import { IconMinus, IconPhoto } from "@tabler/icons-vue";
 import type { SetupOption } from "./scriptSetupCatalog";
 
-const props = defineProps<{ label: string; options: SetupOption[]; selected: string }>();
+const props = defineProps<{
+  label: string;
+  options: SetupOption[];
+  selected: string;
+  artUrl?: (item: SetupOption) => string | undefined;
+  side?: "left" | "right";
+}>();
 const emit = defineEmits<{ select: [label: string] }>();
 const id = useId();
 const wheel = ref<HTMLDivElement>();
@@ -27,7 +39,8 @@ const selectedIndex = computed(() => props.options.findIndex(option => option.la
 const indexAt = (offset: number) => (selectedIndex.value + offset + props.options.length) % props.options.length;
 const visibleOptions = computed(() => [-2, -1, 0, 1, 2].map(offset => {
   const index = indexAt(offset);
-  return { index, offset, option: props.options[index]! };
+  const option = props.options[index]!;
+  return { index, offset, option, art: props.artUrl?.(option) };
 }));
 
 function select(index: number) {
@@ -60,40 +73,107 @@ function onWheel(event: WheelEvent) {
 <style lang="scss" scoped>
 .wheelColumn {
   min-width: 0;
-  text-align: center;
 
   .wheelLabel {
     display: block;
-    margin-bottom: 6px;
-    color: var(--el-text-color-secondary);
+    margin: 0 8px 8px;
+    color: var(--setupSecondaryText, var(--el-text-color-regular));
     font-size: 12px;
+    font-weight: 500;
   }
+
   .genreWheel {
-    border-radius: 10px;
+    display: grid;
+    gap: 2px;
+    border-radius: 12px;
     &:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: 2px; }
 
     .genreOption {
-      display: grid;
-      place-items: center;
-      min-height: 32px;
-      padding: 2px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-height: 40px;
+      padding: 4px 7px;
       border: 1px solid transparent;
-      border-radius: 8px;
+      border-radius: 10px;
       color: var(--el-text-color-regular);
-      font-size: 14px;
-      white-space: nowrap;
+      font-size: 13px;
+      line-height: 1.35;
       cursor: pointer;
       touch-action: manipulation;
+      transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
 
-      &.far { color: var(--el-text-color-secondary); }
+      .genreThumbnail {
+        display: grid;
+        flex: none;
+        place-items: center;
+        width: 28px;
+        aspect-ratio: 1;
+        overflow: hidden;
+        border: 1px solid var(--el-border-color-light);
+        border-radius: 50%;
+        background-color: var(--el-fill-color);
+        color: var(--el-text-color-secondary);
+        opacity: .76;
+
+        img {
+          display: block;
+          width: 100%;
+          height: 100%;
+          object-fit: cover;
+        }
+      }
+
+      .genreName {
+        flex: 1;
+        min-width: 0;
+        overflow-wrap: anywhere;
+      }
+
+      &::after {
+        flex: none;
+        width: 5px;
+        aspect-ratio: 1;
+        border-radius: 50%;
+        background-color: transparent;
+        content: "";
+      }
+
+      &.far {
+        color: var(--setupSecondaryText, var(--el-text-color-regular));
+        .genreThumbnail { opacity: .52; }
+      }
+
       &:hover { background: var(--el-fill-color-light); }
       &.current {
         background: var(--el-color-primary-light-9);
         border-color: var(--el-color-primary-light-7);
         color: var(--el-text-color-primary);
-        font-weight: 700;
+        font-weight: 620;
+
+        .genreThumbnail { opacity: 1; border-color: var(--el-color-primary-light-5); }
+        &::after { background-color: var(--el-color-primary); }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        transition: none;
       }
     }
+  }
+
+  &.mirrored {
+    text-align: right;
+    .genreOption { flex-direction: row-reverse; }
+  }
+}
+
+@container (max-width: 430px) {
+  .wheelColumn .genreWheel .genreOption {
+    gap: 3px;
+    padding-inline: 4px;
+
+    .genreThumbnail { width: 20px; }
+    &::after { display: none; }
   }
 }
 </style>

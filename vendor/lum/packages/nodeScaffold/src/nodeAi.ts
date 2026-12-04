@@ -21,6 +21,7 @@ export type NodeMediaModel = Omit<MediaModel, "mode"> & {
   mode?: (string | string[])[];
 };
 export type { MediaOperation } from "@lum/tools-scaffold/runtime";
+export { enhancementRouteRate, enhancementShortEdgeFits, hasDirectEnhancementPricing } from "@lum/tools-scaffold/runtime";
 export type { EnhancementTaskOwner, EnhancementTaskSnapshot, EnhancementVideoSource } from "@lum/tools-scaffold/runtime";
 export type NodeUpscaleRequest = import("@lum/tools-scaffold/runtime").MediaUpscaleRequest & { directory: string; outputDirectory: string };
 export type NodeImageRequest = {
@@ -303,7 +304,15 @@ export function useNodeAi() {
     return readModels<NodeAiModel>("/api/ai/models", requestSignal(signal));
   }
 
+  async function getVideoUpscaleCatalog(signal?: AbortSignal) {
+    const response = await fetch("/api/ai/media/models?operation=upscale&catalog=1", { cache: "no-store", signal: requestSignal(signal) });
+    const data = await readResult<NodeMediaModel[] | { models: NodeMediaModel[]; warnings: string[] }>(response);
+    // 旧宿主忽略查询参数并返回所有媒体模型。
+    return Array.isArray(data) ? { models: data.filter(model => model.operation === "upscale"), warnings: [] } : data;
+  }
+
   async function getMediaModels(signal?: AbortSignal, operation: MediaOperation = "generate") {
+    if (operation === "upscale") return (await getVideoUpscaleCatalog(signal)).models;
     return (await readModels<NodeMediaModel>("/api/ai/media/models", requestSignal(signal))).filter(model => (model.operation ?? "generate") === operation);
   }
 
@@ -469,8 +478,8 @@ export function useNodeAi() {
   function readEnhancement(directory: string, owner: EnhancementTaskOwner, resume = false, signal?: AbortSignal) {
     return enhancementRequest("read", { directory, ...owner, resume }, signal);
   }
-  function inspectEnhancement(directory: string, path: string, signal?: AbortSignal) {
-    return enhancementRequest<EnhancementVideoSource>("read", { directory, inspect: path }, requestSignal(signal));
+  function inspectEnhancement(directory: string, path: string, signal?: AbortSignal, origin?: EnhancementTaskOwner) {
+    return enhancementRequest<EnhancementVideoSource>("read", { directory, inspect: path, origin }, requestSignal(signal));
   }
   function abandonEnhancement(directory: string, owner: EnhancementTaskOwner) {
     return enhancementRequest("read", { directory, ...owner, abandon: true });
@@ -526,5 +535,5 @@ export function useNodeAi() {
     return { text, ...(reasoning ? { reasoning } : {}) };
   }
 
-  return { startEnhancement, prepareEnhancement, submitEnhancement, readEnhancement, inspectEnhancement, abandonEnhancement, getModels, getMediaModels, getMediaPrice, generateImage, generateVideo, generateAudio, resumeMedia, cancelMedia, generate };
+  return { startEnhancement, prepareEnhancement, submitEnhancement, readEnhancement, inspectEnhancement, abandonEnhancement, getModels, getMediaModels, getMediaPrice, generateImage, generateVideo, generateAudio, resumeMedia, cancelMedia, getVideoUpscaleCatalog, generate };
 }

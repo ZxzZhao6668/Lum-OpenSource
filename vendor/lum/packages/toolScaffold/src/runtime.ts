@@ -5,6 +5,7 @@ import type { Stats } from "@lum/file";
 import { z } from "zod";
 
 export type { ToolDefinition } from "@earendil-works/pi-coding-agent";
+export { enhancementRouteRate, enhancementShortEdgeFits, hasDirectEnhancementPricing } from "./enhancementPricing";
 export type { FfmpegFactory, FfmpegCommand, FfprobeData } from "@lum/ffmpeg/types";
 
 export const asrRequestSchema = z.strictObject({
@@ -113,7 +114,7 @@ export type VideoReference = { type: "image" | "video" | "audio"; index: number 
 
 export type VideoEditRequest = MediaGenerationRequest & { operation: "edit"; sourceClip: MediaReference; sourceRange: { start: number; end: number }; duration: number };
 
-export type MediaEnhancementInput = { source: MediaReference; sourceNodeId: string; sourceHandleId: string; sourceSha256?: string; options: import("@lum/providers").EnhancementOptions };
+export type MediaEnhancementInput = { source: MediaReference; sourceNodeId: string; sourceHandleId: string; sourceSha256?: string; sourceTaskId?: string; publicSourceUrl?: string; uploadToTos?: boolean; options: import("@lum/providers").EnhancementOptions };
 export type MediaUpscaleRequest = MediaGenerationRequest & { operation: "upscale"; enhancement: MediaEnhancementInput };
 
 export interface MediaGenerationRequest {
@@ -160,7 +161,7 @@ export interface GeneratedMedia {
 }
 
 export type EnhancementTaskOwner = { taskId: string; nodeId: string; canvasPath: string };
-export type EnhancementVideoSource = { path: string; metadata: import("@lum/providers").EnhancementMetadata };
+export type EnhancementVideoSource = { path: string; metadata: import("@lum/providers").EnhancementMetadata; hasPublicSource?: boolean; canUploadToTos?: boolean };
 export type EnhancementTaskProgress = {
   stage: "prepared" | "accept" | "upload" | "complete" | "poll" | "download" | "validate";
   remoteStatus?: "requested" | "accepted" | "initializing" | "preprocessing" | "processing" | "postprocessing" | "complete" | "canceling";

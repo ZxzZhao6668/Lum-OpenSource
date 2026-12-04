@@ -122,6 +122,7 @@ export async function listWritingSessions(): Promise<WritingSessionInfo[]> {
   const info = (value: WritingSession, time?: number): WritingSessionInfo => ({
     id: value.id,
     title: value.messages.find(message => message.role === "user" && message.text.trim())?.text
+      // oxlint-disable-next-line no-control-regex -- Session labels are displayed on a single line.
       .replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim().slice(0, 60) || "未命名会话",
     ...(typeof time === "number" && Number.isFinite(time) ? { time } : {}),
     messageCount: value.messages.length,

@@ -5,13 +5,27 @@ import { useWorkspaceStore } from "@/stores/workspace";
 import { registerApiLanguage } from "@/lib/i18n";
 
 type WorkspaceEntry = { name: string; path: string; type: "file" | "directory" };
+export const boardProjectPath = "分镜作品.json";
+export function isStoryboardStoragePath(path: string, directory: string) {
+  const normalized = normalizePath(path);
+  return (/^(?:[a-z]:[\\/]|\\\\|\/\/)/i.test(directory) ? normalized.toLowerCase() : normalized) === boardProjectPath;
+}
+
 export type TextSnapshot = { text: string; revision: string; encoding: "utf-8" | "utf-8-bom" | "utf-16le" | "utf-16be" };
+export type WorkspaceImageMetadata = { sizeBytes: number; width?: number; height?: number };
+export class WorkspaceImageMetadataUnavailable extends Error {
+  constructor() { super("当前工作区服务不支持读取图片信息"); }
+}
 const client = axios.create({ baseURL: "/api/workspaces/files", headers: { "x-lum-workspace": "1" } });
 registerApiLanguage(client);
 const fileUrls = new Map<string, { directory: string; path: string; url: Promise<string>; users: number; controller?: AbortController }>();
 
+function normalizePath(path: string) {
+  return path.replaceAll("\\", "/").split("/").filter(part => part && part !== ".").join("/");
+}
+
 function cachePath(path: string) {
-  return path.replaceAll("\\", "/").split("/").filter(part => part && part !== ".").join("/").toLowerCase();
+  return normalizePath(path).toLowerCase();
 }
 
 function invalidateUrls(directory: string, path: string) {
@@ -42,9 +56,30 @@ export default function useWorkspaceFiles(directory?: MaybeRefOrGetter<string | 
     return data;
   }
 
+  function readBlob(path: string, mimeType: string, maxBytes: number, signal: AbortSignal) {
+    return readBoundedBlob(getDirectory(), path, mimeType, maxBytes, signal);
+  }
+
   async function inspectBinary(path: string, signal?: AbortSignal): Promise<{ path: string; sha256: string; size: number }> {
     const { data } = await client.get<{ data: { path: string; sha256: string; size: number } }>("/read", { params: { directory: getDirectory(), path, inspect: true }, signal });
     return data.data;
+  }
+
+  async function readImageMetadata(path: string, signal?: AbortSignal): Promise<WorkspaceImageMetadata> {
+    const query = new URLSearchParams({ directory: getDirectory(), path, imageMetadata: "true" });
+    const response = await fetch(`/api/workspaces/files/read?${query}`, {
+      headers: { "x-lum-workspace": "1", Accept: "application/json" }, signal,
+    });
+    const json = /^application\/(?:[\w.-]+\+)?json(?:\s*;|$)/i.test(response.headers.get("content-type") ?? "");
+    if (!response.ok || !json) {
+      await response.body?.cancel().catch(() => {});
+      signal?.throwIfAborted();
+      if (response.ok) throw new WorkspaceImageMetadataUnavailable();
+      throw new Error(`读取图片信息失败（HTTP ${response.status}）`);
+    }
+    const metadata = (await response.json() as { data?: WorkspaceImageMetadata } | null)?.data;
+    if (!metadata || !Number.isSafeInteger(metadata.sizeBytes) || metadata.sizeBytes < 0) throw new Error("无法读取图片信息");
+    return metadata;
   }
 
   async function importImage(url: string) {
@@ -70,7 +105,7 @@ export default function useWorkspaceFiles(directory?: MaybeRefOrGetter<string | 
       const controller = maxBytes === undefined ? undefined : new AbortController();
       const url = maxBytes === undefined ? client.get<Blob>("/read", { params: { directory, path }, responseType: "blob" })
         .then(({ data }) => URL.createObjectURL(mimeType ? new Blob([data], { type: mimeType }) : data))
-        : acquireBoundedUrl(directory, path, mimeType, maxBytes, controller!.signal);
+        : readBoundedBlob(directory, path, mimeType, maxBytes, controller!.signal).then(blob => URL.createObjectURL(blob));
       entry = { directory, path, url, users: 0, controller };
       fileUrls.set(key, entry);
       const current = entry;
@@ -93,13 +128,13 @@ export default function useWorkspaceFiles(directory?: MaybeRefOrGetter<string | 
     };
   }
 
-  async function acquireBoundedUrl(directory: string, path: string, mimeType: string | undefined, maxBytes: number, signal: AbortSignal) {
+  async function readBoundedBlob(directory: string, path: string, mimeType: string | undefined, maxBytes: number, signal: AbortSignal) {
     const query = new URLSearchParams({ directory, path });
     const response = await fetch(`/api/workspaces/files/read?${query}`, { headers: { "x-lum-workspace": "1" }, signal });
-    const limitError = "文件超过本次本地预览上限";
+    const limitError = `文件超过本次读取上限 ${Math.floor(maxBytes / 1024 ** 2)} MB`;
     if (!response.ok || !response.body || Number(response.headers.get("content-length")) > maxBytes) {
       await response.body?.cancel();
-      throw Error(response.ok ? limitError : "无法读取工作区视频");
+      throw Error(response.ok ? limitError : "无法读取工作区文件");
     }
     const reader = response.body.getReader(), parts: BlobPart[] = [];
     let size = 0;
@@ -112,8 +147,8 @@ export default function useWorkspaceFiles(directory?: MaybeRefOrGetter<string | 
         parts.push(value);
       }
       signal.throwIfAborted();
-      if (!size) throw Error("视频文件为空");
-      return URL.createObjectURL(new Blob(parts, { type: mimeType ?? response.headers.get("content-type") ?? "" }));
+      if (!size) throw Error("工作区文件为空");
+      return new Blob(parts, { type: mimeType ?? response.headers.get("content-type") ?? "" });
     } finally { await reader.cancel().catch(() => {}); reader.releaseLock(); }
   }
 
@@ -145,10 +180,10 @@ export default function useWorkspaceFiles(directory?: MaybeRefOrGetter<string | 
     return data.data;
   }
 
-  async function writeTextSnapshot(path: string, text: string, snapshot: Pick<TextSnapshot, "revision" | "encoding">) {
+  async function writeTextSnapshot(path: string, text: string, snapshot: Pick<TextSnapshot, "revision" | "encoding">, storage?: "storyboard") {
     const directory = getDirectory();
     const { data } = await client.put<{ data: { revision: string } }>("/write", text, {
-      params: { directory, path, expectedRevision: snapshot.revision, encoding: snapshot.encoding },
+      params: { directory, path, expectedRevision: snapshot.revision, encoding: snapshot.encoding, storage },
       headers: { "Content-Type": "application/octet-stream" },
     });
     invalidateUrls(directory, path);
@@ -159,6 +194,15 @@ export default function useWorkspaceFiles(directory?: MaybeRefOrGetter<string | 
     const directory = getDirectory();
     await client.put("/write", content, { params: { directory, path, exclusive }, signal, headers: { "Content-Type": "application/octet-stream" } });
     invalidateUrls(directory, path);
+  }
+
+  function writeStoryboard(text: string): Promise<void>;
+  function writeStoryboard(text: string, snapshot: Pick<TextSnapshot, "revision" | "encoding">): Promise<string>;
+  async function writeStoryboard(text: string, snapshot?: Pick<TextSnapshot, "revision" | "encoding">): Promise<string | void> {
+    if (snapshot) return writeTextSnapshot(boardProjectPath, text, snapshot, "storyboard");
+    const directory = getDirectory();
+    await client.put("/write", text, { params: { directory, path: boardProjectPath, exclusive: true, storage: "storyboard" }, headers: { "Content-Type": "application/octet-stream" } });
+    invalidateUrls(directory, boardProjectPath);
   }
 
   function writeJson(path: string, data: unknown, exclusive = false) {
@@ -199,5 +243,5 @@ export default function useWorkspaceFiles(directory?: MaybeRefOrGetter<string | 
   }
 
   // ACT: 当前目录逐次读取；跨 await 或防抖的操作传入目录字符串，固定本次目标。
-  return { list, read, inspectBinary, importImage, cloneProject, exportZip, acquireUrl, readText, readJson, readTextSnapshot, writeTextSnapshot, write, writeJson, createInitialCanvas, rename, copy, reveal, remove, mkdir };
+  return { list, read, readBlob, inspectBinary, readImageMetadata, importImage, cloneProject, exportZip, acquireUrl, readText, readJson, readTextSnapshot, writeTextSnapshot, write, writeJson, writeStoryboard, createInitialCanvas, rename, copy, reveal, remove, mkdir };
 }

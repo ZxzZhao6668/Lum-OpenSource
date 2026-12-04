@@ -1,4 +1,4 @@
-import { lstat, readFile, open } from "@lum/file";
+import { lstat, readFile, open, withFileAccess } from "@lum/file";
 import { createHash } from "node:crypto";
 import { sendFile } from "@/utils/fileHttp";
 import { Router } from "express";
@@ -8,12 +8,48 @@ import { validateFields } from "@/lib/middleware";
 import { success } from "@/lib/responseFormat";
 
 const router = Router();
+const imageMetadataLimit = 100 * 1024 ** 2;
 
-export default router.get("/", validateFields({ directory: z.string().min(1).max(4096), path: z.string().max(4096), snapshot: z.enum(["true"]).optional(), inspect: z.enum(["true"]).optional(), maxBytes: z.coerce.number().int().positive().max(20 * 1024 * 1024).optional() }, "query"), async (req, res, next) => {
+export default router.get("/", validateFields({
+  directory: z.string().min(1).max(4096), path: z.string().max(4096),
+  snapshot: z.enum(["true"]).optional(), inspect: z.enum(["true"]).optional(), imageMetadata: z.enum(["true"]).optional(),
+  maxBytes: z.coerce.number().int().positive().max(20 * 1024 * 1024).optional(),
+}, "query"), async (req, res, next) => {
   const { path } = await u.workspaceFile.resolveWorkspaceFile(req, req.query.directory as string, req.query.path as string);
   const file = await lstat(path);
   if (!file.isFile()) throw Object.assign(new Error("只能读取文件"), { status: 400 });
   res.set("Cache-Control", "no-store");
+  if (req.query.imageMetadata === "true") {
+    const controller = new AbortController();
+    const { signal } = controller;
+    const cancel = () => controller.abort();
+    const assertCurrent = async () => {
+      const current = await lstat(path);
+      if (!current.isFile() || current.dev !== file.dev || current.ino !== file.ino || current.size !== file.size ||
+        current.mtimeMs !== file.mtimeMs || current.ctimeMs !== file.ctimeMs) {
+        throw Object.assign(new Error("检查期间源文件发生变化"), { status: 409 });
+      }
+    };
+    res.once("close", cancel);
+    try {
+      if (res.destroyed) controller.abort();
+      const metadata = await withFileAccess([path], "read", async () => {
+        await assertCurrent();
+        const sizeBytes = file.size;
+        if (!sizeBytes || sizeBytes > imageMetadataLimit) return { sizeBytes };
+        let dimensions: { width?: number; height?: number } | undefined;
+        try { dimensions = await new Bun.Image(path).metadata(); }
+        catch { /* 无法识别尺寸时仍返回文件大小。 */ }
+        signal.throwIfAborted();
+        await assertCurrent();
+        const { width, height } = dimensions ?? {};
+        return { sizeBytes, width, height };
+      }, signal);
+      signal.throwIfAborted();
+      res.json(success(metadata));
+    } finally { res.off("close", cancel); }
+    return;
+  }
   if (req.query.inspect === "true") {
     const handle = await open(path, "r");
     const controller = new AbortController();

@@ -17,7 +17,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from "vue";
 import type { InputInstance } from "element-plus";
-import useWorkspaceFiles from "@/lib/workspaceFiles";
+import useWorkspaceFiles, { isStoryboardStoragePath } from "@/lib/workspaceFiles";
 import { isCanvasFile } from "@/pages/workspace/canvasFile";
 import { documentError } from "../documentSession";
 import { extensionIcon, listExtensions } from "../extensions";
@@ -52,7 +52,8 @@ async function open() {
   const request = new AbortController();
   controller = request;
   visible.value = true; loading.value = true; query.value = ""; error.value = ""; selected.value = 0; entries.value = [];
-  const files = useWorkspaceFiles(props.directory);
+  const directory = props.directory;
+  const files = useWorkspaceFiles(directory);
   const pending = [""];
   const found: Entry[] = [];
   let visited = 0;
@@ -65,6 +66,7 @@ async function open() {
       for (const child of children) {
         request.signal.throwIfAborted();
         if (++visited > 10000) { error.value = "工作区超过 10000 个条目，仅搜索已读取部分；其余文件可从文件树打开。"; return; }
+        if (isStoryboardStoragePath(child.path, directory)) continue;
         if (child.type === "directory") { pending.push(child.path); continue; }
         if (/\.json$/i.test(child.path) && await isCanvasFile(files, child.path, request.signal)) {
           const canvas = await files.readJson<{ nodes?: { id: string; data?: { label?: string } }[] }>(child.path, request.signal);

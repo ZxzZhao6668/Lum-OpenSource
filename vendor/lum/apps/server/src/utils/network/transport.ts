@@ -66,18 +66,24 @@ function createTransport(profile: NetworkProfile, failure?: Error) {
     void close().catch(() => {});
     throw new Error("代理配置无效，请检查代理地址、端口和认证信息");
   }
-  const dispatcher = direct.compose(dispatch => (options, handler) => {
-    const url = new URL(options.origin!);
-    if (localHost(url.hostname)) return dispatch(options, handler);
+  function proxyFor(url: URL) {
+    if (localHost(url.hostname)) return undefined;
     if (failure) throw failure;
     const address = url.protocol === "https:" ? profile.httpsProxy : profile.httpProxy;
-    const proxy = address && !bypassProxy(url, profile.noProxy) ? proxies.get(address) : undefined;
+    return address && !bypassProxy(url, profile.noProxy) ? proxies.get(address) : undefined;
+  }
+  const dispatcher = direct.compose(dispatch => (options, handler) => {
+    const proxy = proxyFor(new URL(options.origin!));
     return proxy ? proxy.dispatch(options, handler) : dispatch(options, handler);
   });
-  return { dispatcher, failure, close };
+  return { dispatcher, failure, close, proxyFor };
 }
 
 let activeTransport: ReturnType<typeof createTransport> | undefined;
+
+export function httpsDownloadProxy(url: URL) {
+  return url.protocol === "https:" ? activeTransport?.proxyFor(url) : undefined;
+}
 
 function responseMetadata(response: Response, source: { url: string; redirected: boolean; type: string }): Response {
   const clone = response.clone.bind(response);

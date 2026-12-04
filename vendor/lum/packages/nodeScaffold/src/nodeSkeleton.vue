@@ -1,7 +1,7 @@
 <template>
   <div v-if="documentTarget" class="nodeDocumentPlaceholder" :style="canvasSize" aria-hidden="true" />
   <teleport :to="documentTarget ?? 'body'" :disabled="!documentTarget">
-  <div ref="skeletonElement" v-bind="$attrs" class="nodeSkeleton" :class="{ documentNode: documentTarget, resized: !!resizedStyle.height, resizing: !!resize }" :style="resizedStyle" @wheel.capture="zoomCanvas" @dblclick.stop="focusNode" @contextmenu="documentTarget && openMenu($event)">
+  <div ref="skeletonElement" v-bind="$attrs" class="nodeSkeleton" :class="{ documentNode: documentTarget, mediaFrame, resized: !!resizedStyle.height, resizing: !!resize }" :style="resizedStyle" @wheel.capture="zoomCanvas" @dblclick.stop="focusNode" @contextmenu="documentTarget && openMenu($event)">
     <el-dropdown
       v-if="!readOnly"
       ref="menu"
@@ -82,6 +82,7 @@
       @contextmenu.stop>
       <slot name="bottom" />
     </div>
+    <slot name="canvasOverlay" />
     <div v-show="!documentTarget" class="titleBar">
       <component :is="icon ?? IconBox" class="titleIcon" :size="16" aria-hidden="true" />
       <input
@@ -117,13 +118,14 @@
           @click.stop="reloadNode" />
         <el-button :icon="IconTrash" text title="移除节点" aria-label="移除节点" @click.stop="deleteNode" :loading="deleting" />
       </div>
+      <span v-if="mediaFrame && frameSize" class="frameResolution">{{ frameSize.width }} × {{ frameSize.height }}</span>
     </div>
-    <div class="cardContainer">
+    <div class="cardContainer" @load.capture="readFrameSize" @loadedmetadata.capture="readFrameSize">
       <el-card
         class="contentCard"
         :class="{ selected: node.selected }"
         shadow="never"
-        :bodyStyle="{ padding: '8px' }"
+        :bodyStyle="{ padding: mediaFrame && !documentTarget ? '0' : '8px' }"
         :style="{ minHeight: `${cardHeight}px` }">
         <div v-if="loading" class="loadingContent" role="status" aria-label="节点加载中">
           <icon-loader2 class="loadingIcon" :size="24" aria-hidden="true" />
@@ -154,7 +156,7 @@
           @pointermove="moveHandle"
           @pointerleave="resetHandle"
           @pointercancel="resetHandle">
-          <component :is="isHandleConnected(item) ? IconCircleDot : IconCircleDashed" class="handleIcon" :size="18" aria-hidden="true" />
+          <component :is="isHandleConnected(item) ? IconCircleDot : mediaFrame && group.type === 'source' ? IconCirclePlus : IconCircleDashed" class="handleIcon" :size="18" aria-hidden="true" />
         </handle>
       </template>
       <button
@@ -191,6 +193,7 @@ import {
   IconBox,
   IconCircleDashed,
   IconCircleDot,
+  IconCirclePlus,
   IconLoader2,
 } from "@tabler/icons-vue";
 import { ElCard, ElButton, ElDivider, ElDropdown, ElDropdownMenu, ElDropdownItem, ElMessage } from "element-plus";
@@ -219,6 +222,9 @@ const props = withDefaults(
       downloadUrl?: string;
       downloadName?: string;
       fullscreenVisible?: boolean;
+      mediaFrame?: boolean;
+      mediaFrameSrc?: string;
+      mediaFrameSize?: { width: number; height: number };
     }
   >(),
   {
@@ -240,6 +246,21 @@ const cardHeight = computed(() => Math.max(100, ...handleGroups.value.map((group
 const { id: nodeId, node } = useNode();
 const documentContext = inject<NodeDocumentContext | undefined>("nodeDocument", undefined);
 const documentTarget = computed(() => props.readOnly ? undefined : documentContext?.targets.get(nodeId));
+const observedFrameSize = shallowRef<{ width: number; height: number }>();
+watch(() => props.mediaFrameSrc, () => { observedFrameSize.value = undefined; }, { flush: "sync" });
+const frameSize = computed(() => {
+  const size = observedFrameSize.value ?? props.mediaFrameSize;
+  return size && Number.isSafeInteger(size.width) && Number.isSafeInteger(size.height) && size.width > 0 && size.height > 0 ? size : undefined;
+});
+function readFrameSize(event: Event) {
+  if (!props.mediaFrame || !props.mediaFrameSrc) return;
+  const element = event.target;
+  if (!(element instanceof HTMLImageElement || element instanceof HTMLVideoElement)) return;
+  if (element.getAttribute("src") !== props.mediaFrameSrc && element.currentSrc !== props.mediaFrameSrc) return;
+  const width = element instanceof HTMLVideoElement ? element.videoWidth : element.naturalWidth;
+  const height = element instanceof HTMLVideoElement ? element.videoHeight : element.naturalHeight;
+  if (width && height) observedFrameSize.value = { width, height };
+}
 const skeletonElement = ref<HTMLElement>();
 const canvasSize = shallowRef<{ width: string; height: string }>();
 let documentLease: symbol | undefined;
@@ -680,6 +701,60 @@ watch(
   width: 220px;
   color: var(--el-text-color-primary);
   text-align: left;
+
+  &.mediaFrame:not(.documentNode) {
+    .titleBar {
+      position: relative;
+      box-sizing: content-box;
+      min-height: 24px;
+      align-items: center;
+      padding: 0 2px 6px;
+      color: var(--el-text-color-secondary);
+      font-size: 13px;
+      line-height: 20px;
+      .nodeActions {
+        position: absolute;
+        z-index: 1;
+        top: 0;
+        right: 2px;
+        visibility: hidden;
+        border-radius: 6px;
+        background: var(--el-bg-color);
+      }
+      &:hover, &:focus-within {
+        .nodeActions { visibility: visible; }
+        .nodeActions + .frameResolution { visibility: hidden; }
+      }
+    }
+    .titleIcon { width: 15px; height: 15px; }
+    .frameResolution {
+      flex: 0 0 auto;
+      color: var(--el-text-color-secondary);
+      font-size: 11px;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+    .cardContainer > .contentCard {
+      border: 1px solid var(--el-border-color);
+      border-radius: 16px;
+      background: var(--el-fill-color-extra-light);
+      box-shadow: none;
+      &.selected { border-color: var(--el-text-color-regular); }
+    }
+    .contentCard :deep(.imageContent), .contentCard :deep(.videoContent),
+    .contentCard :deep(.imageEditor img), .contentCard :deep(.videoPlayer:not(:fullscreen)),
+    .contentCard :deep(.videoPlayer video) { border-radius: 0; }
+    .floatingSlot.topSlot {
+      bottom: calc(100% + 8px);
+      .mediaToolbar {
+        border-radius: 14px;
+        :deep(.el-card__body) { display: flex; align-items: center; gap: 2px; }
+        :deep(.el-button) { height: 30px; border-radius: 8px; }
+      }
+    }
+    .resizeCorner { right: 4px; bottom: 4px; }
+    .cardContainer .nodeHandle.vue-flow__handle-right:not(.connected):not(:hover) .handleIcon { opacity: 0.7; }
+  }
 
   &.resized {
     display: flex;

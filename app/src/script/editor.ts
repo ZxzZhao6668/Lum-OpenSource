@@ -117,7 +117,7 @@ const currentBlock = (): HTMLElement | null => {
 
 /** 把纯文本剧本切成块：场次 / 角色 / 括号 / 对白 / 动作 / 转场 */
 export function parseTxt(raw: string): ScriptBlock[] {
-  const normalized = raw.replace(/\uFEFF/g, "").replace(/\r\n?/g, "\n").replace(/\u0000/g, "");
+  const normalized = raw.replace(/\uFEFF/g, "").replace(/\r\n?/g, "\n").replaceAll('\0', '');
   const rawLines = normalized.split("\n");
   // 整篇挤成一行（或个别段落特别长）时，按句号切开，至少能分段
   let lines: string[] = [];
@@ -155,7 +155,7 @@ export function parseTxt(raw: string): ScriptBlock[] {
     const t = s.trim();
     if (!t || t.length > 14) return false;
     if (/[，。！？；：、“”‘’]$/.test(t)) return false;
-    if (/^[【\[]/.test(t)) return false;
+    if (/^[【[]/.test(t)) return false;
     return true;
   };
   const nextNonEmpty = (from: number) => {
@@ -463,6 +463,21 @@ export function upgradeScript(root: HTMLElement, episodeId = "ep_001") {
   };
 
   // ---------- 场次列表同步 ----------
+  const produceScene = document.createElement('button');
+  produceScene.type = 'button';
+  produceScene.className = 'localButton';
+  produceScene.textContent = '去画布制作';
+  produceScene.title = '将光标所在场次及关联资料送入项目画布';
+  produceScene.addEventListener('mousedown', event => event.preventDefault());
+  produceScene.onclick = () => {
+    const blocks = blocksNow();
+    const active = currentBlock() ?? blocks.find(b => b.dataset.blockId === writingSelection[0]);
+    let index = active ? blocks.indexOf(active) : -1;
+    while (index >= 0 && typeOf(blocks[index]) !== 'scene') index--;
+    if (index < 0) { showToast('请先在正文中选择一个场次'); return; }
+    window.dispatchEvent(new CustomEvent('dsh:produce-scene', { detail: { episodeId, sceneBlockId: blocks[index].dataset.blockId } }));
+  };
+  root.querySelector('[data-script-toolbar]')?.append(produceScene);
   const renderScenes = () => {
     const list = root.querySelector<HTMLElement>("[data-scene-list]");
     if (list) renderSceneList(list, serialize());
@@ -910,7 +925,7 @@ export function upgradeScript(root: HTMLElement, episodeId = "ep_001") {
         if (!file) return;
         const buf = await file.arrayBuffer();
         const raw = decodeText(buf);
-        const stripped = raw.replace(/[\s\u0000\uFEFF]/g, "");
+        const stripped = raw.replace(/[\s\uFEFF]/g, "").replaceAll('\0', '');
         const bad = (raw.match(/\uFFFD/g) ?? []).length;
         if (!stripped) {
           showImportNotice("这个文件里没有文字", [

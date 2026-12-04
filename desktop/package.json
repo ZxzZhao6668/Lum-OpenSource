@@ -1,6 +1,6 @@
 {
   "name": "lum-desktop",
-  "version": "1.0.27",
+  "version": "1.0.30",
   "private": true,
   "description": "Lum · 影纪：让想象先成为画面",
   "author": "Lum",
@@ -8,8 +8,8 @@
   "scripts": {
     "prepare:app": "node scripts/prepare.mjs",
     "start": "electron .",
-    "pack": "electron-builder --win dir",
-    "dist": "electron-builder --win nsis"
+    "pack": "npm run prepare:app && electron-builder --win dir --x64",
+    "dist": "npm run prepare:app && electron-builder --win nsis --x64"
   },
   "devDependencies": {
     "@electron/fuses": "^2.0.0",

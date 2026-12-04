@@ -17,6 +17,24 @@
     <span v-else class="groupLabel" :tabindex="readOnly ? undefined : 0" :title="readOnly ? data.label || '分组' : `${data.label || '分组'}（双击编辑名称）`" @dblclick.stop="editLabel" @keydown.enter.stop.prevent="editLabel">
       {{ data.label || "分组" }}
     </span>
+    <div v-if="scene && !readOnly" class="sceneActions nodrag nopan" @pointerdown.stop @mousedown.stop @click.stop @dblclick.stop>
+      <button type="button" @click="returnToScene">返回写作场次</button>
+      <button type="button" aria-haspopup="dialog" @click="openImages">采用到本场分镜</button>
+      <dialog ref="imageDialog" class="sceneImageDialog" aria-label="采用到本场分镜" @close="showImages = false">
+        <h3>采用到本场分镜</h3>
+        <p>{{ data.label }}</p>
+        <label v-if="images.length">组内图片
+          <select v-model="chosenImage" aria-label="选择本场分镜图片" :disabled="adopting">
+            <option value="">选择图片</option>
+            <option v-for="image in images" :key="image.id" :value="image.id">{{ image.name }}</option>
+          </select>
+        </label>
+        <button v-if="images.length" type="button" :disabled="!chosenImage || adopting" @click="adoptImage">确认为本场新镜头</button>
+        <span v-else>将有图片输出的节点拖入此组后可采用。</span>
+        <p role="status">{{ receipt }}</p>
+        <button type="button" @click="imageDialog?.close()">关闭</button>
+      </dialog>
+    </div>
     <button
       v-for="corner in readOnly ? [] : resizeCorners"
       :key="corner.name"
@@ -36,12 +54,51 @@
 </template>
 
 <script setup lang="ts">
-import { inject, nextTick, onBeforeUnmount, ref, shallowRef, watch } from "vue";
+import { computed, inject, nextTick, onBeforeUnmount, ref, shallowRef, watch } from "vue";
+import { embeddedHostOrigin, embeddedProjectId } from "@/lib/embeddedProject";
+import { parseWritingScene, sceneImageOutput } from "../writingScene";
 import { useVueFlow, type GraphNode, type NodeProps } from "@vue-flow/core";
 import { ElMessage } from "element-plus";
 
 const props = withDefaults(defineProps<NodeProps & { readOnly?: boolean }>(), { readOnly: false });
 const flow = useVueFlow();
+const hostOrigin = embeddedHostOrigin();
+const scene = computed(() => {
+  if (!hostOrigin || !props.data?.writingScene) return;
+  try { return parseWritingScene(props.data.writingScene, embeddedProjectId()); } catch { return; }
+});
+const showImages = ref(false), chosenImage = ref(""), receipt = ref(""), adopting = ref(false);
+const imageDialog = ref<HTMLDialogElement>();
+function openImages() {
+  showImages.value = true;
+  imageDialog.value?.showModal();
+}
+const images = computed(() => !scene.value || !showImages.value ? [] : flow.getNodes.value.flatMap(node => {
+  const image = sceneImageOutput(flow.getNodes.value, props.id, node.id);
+  return image ? [{ id:node.id, name:image.name }] : [];
+}));
+function returnToScene() {
+  if (scene.value) window.parent.postMessage({type:"lum:returnWritingScene",scene:{...scene.value}},hostOrigin);
+}
+let cancelAdoption: (() => void) | undefined;
+function adoptImage() {
+  if (!scene.value || adopting.value || !images.value.some(image => image.id === chosenImage.value)) return;
+  const id = crypto.randomUUID();
+  adopting.value = true; receipt.value = "正在核对原图…";
+  const cleanup = () => {
+    clearTimeout(timer); window.removeEventListener("message", receive);
+    adopting.value = false; cancelAdoption = undefined;
+  };
+  const receive = (event: MessageEvent) => {
+    if (event.source !== window.parent || event.origin !== hostOrigin || event.data?.type !== "lum:adoptionResponse" || event.data.id !== id) return;
+    cleanup();
+    receipt.value = event.data.error || event.data.result?.error || (event.data.result?.shotId ? "已保存到本场分镜：" + event.data.result.name : "未收到采用回执");
+  };
+  const timer = setTimeout(() => { cleanup(); receipt.value = "采用回执超时，请返回本场核对或重试"; },120000);
+  window.addEventListener("message", receive); cancelAdoption = cleanup;
+  window.parent.postMessage({type:"lum:adoptionRequest",id,method:"sceneImage",groupId:props.id,nodeId:chosenImage.value},hostOrigin);
+}
+onBeforeUnmount(() => cancelAdoption?.());
 const batchHistory = inject<((action: () => Promise<void>) => Promise<void>) | undefined>("batchCanvasHistory", undefined);
 const editingLabel = ref(false);
 const labelDraft = ref("");
@@ -227,6 +284,27 @@ watch(
     &.topRight { top: -5px; right: -5px; cursor: nesw-resize; }
     &.bottomLeft { bottom: -5px; left: -5px; cursor: nesw-resize; }
     &.bottomRight { bottom: -5px; right: -5px; cursor: nwse-resize; }
+  }
+  .sceneActions {
+    position: absolute;
+    z-index: 2;
+    inset: 4px 12px auto;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    width: fit-content;
+    padding: 2px 4px;
+    background: var(--el-bg-color);
+    font-size: 12px;
+    button, select { font: inherit; color: var(--el-text-color-regular); background: var(--el-bg-color); border: 1px solid var(--el-border-color); border-radius: 4px; }
+    button { cursor: pointer; }
+    .sceneImageDialog {
+      color: var(--el-text-color-primary); background: var(--el-bg-color);
+      border: 1px solid var(--el-border-color); border-radius: 10px; padding: 18px 22px; font-size: 14px;
+      button, select { padding: 4px 8px; margin: 3px; }
+      &::backdrop { background: rgb(0 0 0 / .35); }
+    }
   }
 }
 </style>

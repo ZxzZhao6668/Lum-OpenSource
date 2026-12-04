@@ -87,7 +87,7 @@ import type { DropdownInstance } from "element-plus";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { defaultRangeExtractor, useVirtualizer } from "@tanstack/vue-virtual";
 import { IconBox, IconChevronRight, IconFile, IconFilePlus, IconFileSearch, IconFocus2, IconFolder, IconFolderOpen, IconFolderPlus, IconVector, IconListCheck, IconLoader2, IconRefresh, IconSearch } from "@tabler/icons-vue";
-import useWorkspaceFiles from "@/lib/workspaceFiles";
+import useWorkspaceFiles, { isStoryboardStoragePath } from "@/lib/workspaceFiles";
 import { settingsStorage } from "@/stores/settings";
 import { writeClipboardText } from "@/lib/clipboard";
 import { isMobile, isRemoteConnection } from "@/lib/platform";
@@ -707,7 +707,7 @@ async function readDirectory(currentDirectory: string, path: string, signal: Abo
   const version = treeVersion.value;
   const files = useWorkspaceFiles(currentDirectory);
   signal.throwIfAborted();
-  const { entries } = await files.list(path, signal);
+  const entries = (await files.list(path, signal)).entries.filter(entry => !isStoryboardStoragePath(entry.path, currentDirectory));
   signal.throwIfAborted();
   if (version !== treeVersion.value || currentDirectory !== directory.value) return [];
   let nodeIndex: Map<string, DocumentNode[]> | undefined;

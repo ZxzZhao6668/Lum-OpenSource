@@ -1,4 +1,4 @@
-.productionWorkspaceBody > .manuscriptPanel { display:flex; flex-direction:column; width:min(384px,calc(100% - 24px)); }
+.productionWorkspaceBody > .manuscriptPanel { display:flex; flex-direction:column; top:64px; width:min(384px,calc(100% - 24px)); }
 .manuscriptPanel > header { display:flex; align-items:center; justify-content:space-between; }
 .manuscriptSource { display:grid; gap:4px; color:var(--lum-muted); font-size:12px; }
 .manuscriptSource select { width:100%; min-height:32px; border:1px solid var(--lum-line); border-radius:7px; padding-inline:8px; background:var(--lum-input); color:var(--lum-text); }
@@ -16,5 +16,6 @@
 .productionMaterials .manuscriptEntry .materialAdd { grid-column:3; grid-row:1; line-height:1; }
 .manuscriptPanel .manuscriptInsert { width:100%; min-height:34px; }
 .manuscriptPanel footer p:not(:empty) { margin-top:6px; overflow:auto; }
-@media(max-width:460px) { .productionWorkspaceBody>.manuscriptPanel { inset:6px; width:auto; max-height:calc(100% - 12px); padding:12px; gap:7px; } }
+@media (420px < width <= 560px) { .productionWorkspaceBody>.manuscriptPanel { top:103px; } }
+@media(max-width:460px) { .productionWorkspaceBody>.manuscriptPanel { right:6px; bottom:6px; left:6px; width:auto; max-height:calc(100% - 12px); padding:12px; gap:7px; } }
 

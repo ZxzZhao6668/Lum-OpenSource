@@ -1,29 +1,62 @@
 <template>
   <div class="messageViewport t-chat t-chat--normal">
     <div ref="messageList" class="messageList t-chat__list" role="region" aria-label="对话消息" tabindex="0">
-      <chat-item v-if="!messages.length && !disabled" role="assistant" variant="text">
-        <template #content>
-          <section class="welcomeMessage" aria-label="开始新对话">
-            <div class="welcomeHeader">
-              <span class="welcomeIcon" aria-hidden="true"><img class="welcomeLogo" :src="logoUrl" alt="" /></span>
-              <div>
-                <p class="welcomeLabel">你好，我是 Lum 助手</p>
-                <h3>从一个想法开始</h3>
-              </div>
-            </div>
-            <p class="welcomeDescription">聊聊你的故事、画面或镜头，让我们一起把想法落到画布上。</p>
-            <div class="welcomeSuggestions">
-              <el-button v-for="item in welcomeSuggestions" :key="item.label" class="welcomeSuggestion" text bg :disabled="locked" :aria-label="`填入提示：${item.label}`" @click="emit('fillPrompt', item.prompt)">
-                <component :is="item.icon" :size="19" aria-hidden="true" />
-                <span class="suggestionContent"><strong>{{ item.label }}</strong><span>{{ item.description }}</span></span>
-                <icon-arrow-up-right class="suggestionArrow" :size="15" aria-hidden="true" />
-              </el-button>
-            </div>
-            <p class="welcomeHint">点击填入提示，也可以直接输入，或添加图片、视频和文档。</p>
-          </section>
+      <section
+        v-if="!messages.length && !disabled"
+        class="welcomeMessage"
+        :class="{ canvasWelcome: directorAvailable, directorWelcome: directorAvailable && directorLabel }"
+        :aria-label="directorAvailable && directorLabel ? '导演执行' : '开始新对话'">
+        <template v-if="directorAvailable && directorLabel">
+          <slot name="directorSelector">
+            <header class="welcomeHeader">
+              <icon-movie class="directorGlyph" :size="36" aria-hidden="true" />
+              <h2>{{ directorLabel }}</h2>
+            </header>
+          </slot>
+          <button v-if="directorChoosing" type="button" class="directorPicker" :disabled="locked" @click="emit('openDirector')">全部导演 / 导入</button>
+          <ul class="welcomeSuggestions" role="list">
+            <li v-for="item in directorActions" :key="item.mode">
+              <button type="button" class="welcomeSuggestion" :disabled="locked" @click="emit('directorPrompt', item.mode)">
+                <component :is="item.icon" :size="16" aria-hidden="true" />
+                <span>{{ item.label }}</span>
+                <icon-chevron-right class="suggestionArrow" :size="15" aria-hidden="true" />
+              </button>
+            </li>
+          </ul>
         </template>
-      </chat-item>
-      <div class="messageSpace" :style="{ height: `${messageVirtualizer.getTotalSize()}px` }">
+        <template v-else-if="directorAvailable">
+          <header class="welcomeHeader">
+            <img class="welcomeLogo" src="/brand/lumLogo.png" alt="Lum 影纪" width="160" height="80" />
+            <h2>今天想拍什么？</h2>
+          </header>
+          <ul class="welcomeSuggestions" role="list">
+            <li v-for="item in canvasActions" :key="item.label">
+              <button type="button" class="welcomeSuggestion" :disabled="locked" @click="item.action">
+                <component :is="item.icon" :size="16" aria-hidden="true" />
+                <span>{{ item.label }}</span>
+                <icon-chevron-right class="suggestionArrow" :size="15" aria-hidden="true" />
+              </button>
+            </li>
+          </ul>
+        </template>
+        <template v-else>
+          <header class="welcomeHeader">
+            <img class="welcomeLogo" src="/brand/lumLogo.png" alt="Lum 影纪" width="88" height="44" />
+            <h2>今天想创作什么？</h2>
+            <p>把故事、镜头和素材连到画布上</p>
+          </header>
+          <ul class="welcomeSuggestions" role="list">
+            <li v-for="item in welcomeSuggestions" :key="item.label">
+              <button type="button" class="welcomeSuggestion" :disabled="locked" @click="emit('fillPrompt', item.prompt)">
+                <span class="suggestionIcon" aria-hidden="true"><component :is="item.icon" :size="18" /></span>
+                <span class="suggestionContent"><strong>{{ item.label }}</strong><span>{{ item.description }}</span></span>
+                <icon-chevron-right class="suggestionArrow" :size="16" aria-hidden="true" />
+              </button>
+            </li>
+          </ul>
+        </template>
+      </section>
+      <div v-else class="messageSpace" :style="{ height: `${messageVirtualizer.getTotalSize()}px` }">
         <div
           v-for="{ item, row } in visibleMessages"
           :key="item.id"
@@ -52,7 +85,8 @@
                     </template>
                     <messageMarkdown v-if="!(part.collapsed ?? true)" :content="part.content" :streaming="!!item.streaming" :directory="directory" />
                   </chat-reasoning>
-                  <toolMessage v-else-if="part.type === 'tool' && !isBrowserTool(part.tool)" v-model:collapsed="part.collapsed" :tool="part.tool" :directory="directory" @copy="emit('copy', $event)" />
+                  <p v-else-if="part.type === 'tool' && part.tool.name === projectProgressToolName && part.tool.status === 'error'" class="messageError" role="status">本次进度更新失败，仍保留上一次进度。</p>
+                  <toolMessage v-else-if="part.type === 'tool' && part.tool.name !== projectProgressToolName && !isBrowserTool(part.tool)" v-model:collapsed="part.collapsed" :tool="part.tool" :directory="directory" @copy="emit('copy', $event)" />
                   <messageMarkdown v-else-if="part.type === 'text' && part.content" :content="part.content" :streaming="!!item.streaming" :directory="directory" />
                 </template>
                 <attachmentList v-if="item.attachments?.length" :attachments="item.attachments" :directory="directory" />
@@ -69,7 +103,8 @@
             <template v-else>
               <el-button v-if="item.content" class="messageAction" text circle aria-label="复制消息" title="复制消息" @click="emit('copy', mentionPlainText(item.content, item.mentions))"><icon-copy :size="14" /></el-button>
               <template v-if="item.role === 'user'">
-                <el-button class="messageAction" text circle :disabled="locked || remoteRunning" aria-label="编辑消息" title="编辑消息" @click="emit('edit', item)"><icon-pencil :size="14" /></el-button>
+                <span v-if="item.revisionRequestId" class="editingHint">如需再次修改，请在画布中重新选择目标</span>
+                <el-button v-else class="messageAction" text circle :disabled="locked || remoteRunning" aria-label="编辑消息" title="编辑消息" @click="emit('edit', item)"><icon-pencil :size="14" /></el-button>
               </template>
               <el-button v-if="!item.report && !item.agentMessage" class="messageAction" text circle :loading="branchingId === item.id" :disabled="locked || remoteRunning || !(item.entryId || item.replyTo)" aria-label="从此消息创建分支" title="从此消息创建分支" @click="emit('branch', item)"><icon-arrow-fork v-if="branchingId !== item.id" :size="14" style="transform: rotate(90deg)" aria-hidden="true" /></el-button>
               <el-button v-if="!item.report && !item.agentMessage" class="messageAction" text circle :loading="deletingId === item.id" :disabled="locked || remoteRunning" aria-label="删除消息" title="删除消息" @click="emit('delete', item)"><icon-trash v-if="deletingId !== item.id" :size="14" /></el-button>
@@ -86,11 +121,11 @@
 <script setup lang="ts">
 import { computed, nextTick, onUpdated, ref, watch, type ComponentPublicInstance } from "vue";
 import { defaultRangeExtractor, observeElementRect, useVirtualizer } from "@tanstack/vue-virtual";
-import { IconArrowDown, IconArrowFork, IconArrowUpRight, IconAtom, IconChevronDown, IconChevronRight, IconCopy, IconCornerDownRight, IconMovie, IconPencil, IconPhoto, IconTrash, IconUsersGroup, IconVector, IconX } from "@tabler/icons-vue";
-const logoUrl = "/brand/lumLogo.png";
+import { IconArrowDown, IconArrowFork, IconAtom, IconBooks, IconChevronDown, IconChevronRight, IconCopy, IconCornerDownRight, IconFileImport, IconLayoutCollage, IconMovie, IconPencil, IconPhoto, IconScript, IconTrash, IconUsersGroup, IconVector, IconWand, IconX } from "@tabler/icons-vue";
 import browserPanel from "@lum/tool-browser/panel";
 import { isBrowserTool } from "@lum/tool-browser/client";
 import type { AgentToolCall } from "@lum/server/agent/types";
+import { projectProgressToolName } from "@lum/server/agent/projectProgress";
 import chatItem from "@tdesign-vue-next/chat/es/chat-item";
 import chatReasoning from "@tdesign-vue-next/chat/es/chat-reasoning";
 import messageMarkdown from "@/components/messageMarkdown.vue";
@@ -102,8 +137,21 @@ import type { AgentMessage } from "../types";
 import "tdesign-vue-next/es/style/index.css";
 import "@tdesign-vue-next/chat/es/style/index.css";
 
-const props = defineProps<{ messages: AgentMessage[]; directory?: string; active: boolean; disabled: boolean; locked: boolean; busy: boolean; remoteRunning: boolean; compacting: boolean; editingId?: string; deletingId?: string; branchingId?: string; voiceActive: boolean }>();
-const emit = defineEmits<{ fillPrompt: [prompt: string]; copy: [content: string]; edit: [message: AgentMessage]; branch: [message: AgentMessage]; delete: [message: AgentMessage]; cancelEdit: [] }>();
+const props = defineProps<{ messages: AgentMessage[]; directory?: string; active: boolean; disabled: boolean; locked: boolean; busy: boolean; remoteRunning: boolean; compacting: boolean; editingId?: string; deletingId?: string; branchingId?: string; voiceActive: boolean; directorAvailable: boolean; directorLabel?: string; directorChoosing?: boolean }>();
+const emit = defineEmits<{
+  fillPrompt: [prompt: string];
+  openSkills: [];
+  startScript: [];
+  importStory: [];
+  batchStoryboard: [];
+  openDirector: [];
+  directorPrompt: [mode: "refine" | "storyboard"];
+  copy: [content: string];
+  edit: [message: AgentMessage];
+  branch: [message: AgentMessage];
+  delete: [message: AgentMessage];
+  cancelEdit: [];
+}>();
 const browserMessages = computed(() => {
   const groups = new Map<string, { id: string; tools: AgentToolCall[] }>();
   const taskIds = new Map<string, string>();
@@ -208,6 +256,16 @@ watch([() => props.active, messageList], async ([active, element]) => {
   else messageVirtualizer.value.scrollToOffset(messageScrollOffset);
   messageListInitialized = true;
 }, { immediate: true, flush: "post" });
+const canvasActions = [
+  { label: "打开技能库", icon: IconBooks, action: () => emit("openSkills") },
+  { label: "用预设写剧本", icon: IconScript, action: () => emit("startScript") },
+  { label: "导入故事改编", icon: IconFileImport, action: () => emit("importStory") },
+  { label: "批量创建分镜", icon: IconLayoutCollage, action: () => emit("batchStoryboard") },
+];
+const directorActions = [
+  { label: "优化镜头语言", icon: IconWand, mode: "refine" },
+  { label: "一句话生成分镜", icon: IconLayoutCollage, mode: "storyboard" },
+] as const;
 const welcomeSuggestions = [
   { label: "搭建创作画布", description: "把创意串成清晰的节点流程", icon: IconVector, prompt: "帮我搭建一个创作画布，先和我确认需要的节点与流程。" },
   { label: "梳理故事分镜", description: "拆解故事，安排画面与镜头", icon: IconMovie, prompt: "帮我把故事整理成分镜，先和我确认故事内容、时长和画面风格。" },
@@ -224,6 +282,155 @@ const welcomeSuggestions = [
     .messageList {
       overflow-anchor: none;
       scrollbar-gutter: stable;
+
+      .welcomeMessage {
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+        box-sizing: border-box;
+        width: 100%;
+        max-width: 384px;
+        min-height: 100%;
+        margin-inline: auto;
+        padding: 24px 20px;
+        color: var(--el-text-color-primary);
+
+        .welcomeHeader {
+          margin-bottom: 20px;
+          text-align: center;
+
+          .welcomeLogo {
+            display: block;
+            margin: 0 auto 8px;
+            object-fit: contain;
+          }
+
+          h2 { margin: 0; font-size: 20px; font-weight: 600; line-height: 1.4; }
+          p { margin: 4px 0 0; font-size: 12px; line-height: 1.5; color: var(--el-text-color-regular); }
+        }
+
+        .welcomeSuggestions {
+          display: grid;
+          gap: 4px;
+          padding: 0;
+          margin: 0;
+          list-style: none;
+
+          .welcomeSuggestion {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            box-sizing: border-box;
+            width: 100%;
+            min-height: 48px;
+            padding: 6px 8px;
+            border: 1px solid transparent;
+            border-radius: var(--ui-radius);
+            background: transparent;
+            color: inherit;
+            font: inherit;
+            text-align: left;
+            cursor: pointer;
+
+            &:enabled:hover {
+              border-color: var(--el-border-color-lighter);
+              background: var(--el-fill-color-light);
+            }
+
+            &:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: -2px; }
+            &:disabled { opacity: 0.55; cursor: not-allowed; }
+
+            .suggestionIcon {
+              display: grid;
+              flex: 0 0 32px;
+              place-items: center;
+              height: 32px;
+              border: 1px solid var(--el-border-color-lighter);
+              border-radius: var(--ui-radius);
+              background: var(--el-fill-color-lighter);
+              color: var(--el-text-color-regular);
+            }
+
+            .suggestionContent {
+              display: flex;
+              flex: 1;
+              flex-direction: column;
+              min-width: 0;
+              overflow-wrap: anywhere;
+              line-height: 1.45;
+
+              strong { font-size: 13px; font-weight: 600; }
+              span { font-size: 12px; color: var(--el-text-color-regular); }
+            }
+
+            .suggestionArrow { flex-shrink: 0; color: var(--el-text-color-secondary); }
+          }
+        }
+
+        &.canvasWelcome {
+          gap: 16px;
+          max-width: 100%;
+          padding: 20px 16px;
+
+          &:not(.directorWelcome) { padding-bottom: clamp(36px, 8dvh, 88px); }
+
+          .welcomeHeader {
+            margin: 0;
+
+            .welcomeLogo {
+              max-width: 100%;
+              height: auto;
+              margin-bottom: 4px;
+            }
+          }
+
+          .welcomeSuggestions {
+            align-self: center;
+            width: min(100%, 236px);
+            gap: 0;
+
+            > li + li { border-top: 1px solid var(--el-border-color-lighter); }
+
+            .welcomeSuggestion {
+              min-height: 40px;
+              padding: 4px 8px;
+              border: 0;
+              font-size: 13px;
+              font-weight: 500;
+
+              svg { flex-shrink: 0; color: var(--el-text-color-secondary); }
+              span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+            }
+          }
+        }
+
+        &.directorWelcome {
+          gap: 8px;
+          padding-inline: 12px;
+
+          .welcomeHeader .directorGlyph {
+            display: block;
+            margin: 0 auto 6px;
+            color: var(--el-text-color-regular);
+          }
+
+          .directorPicker {
+            align-self: center;
+            padding: 6px 8px;
+            border: 0;
+            border-radius: var(--ui-radius);
+            background: transparent;
+            color: var(--el-text-color-regular);
+            font: inherit;
+            font-size: 12px;
+            cursor: pointer;
+
+            &:enabled:hover { background: var(--el-fill-color-light); }
+            &:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: -2px; }
+            &:disabled { opacity: 0.55; cursor: not-allowed; }
+          }
+        }
+      }
     }
 
     .messageSpace {
@@ -236,73 +443,6 @@ const welcomeSuggestions = [
       right: 16px;
       bottom: 12px;
       z-index: 1;
-    }
-
-    .welcomeMessage {
-      display: flex;
-      flex-direction: column;
-      gap: 18px;
-      padding: 28px 16px 16px;
-      color: var(--el-text-color-primary);
-
-      .welcomeHeader {
-        display: flex;
-        align-items: center;
-        gap: 12px;
-
-        .welcomeIcon {
-          display: grid;
-          place-items: center;
-          flex-shrink: 0;
-          width: 70px;
-          height: 42px;
-          border-radius: var(--ui-radius-large);
-          background: transparent;
-          color: var(--el-color-primary);
-
-          .welcomeLogo {
-            width: 100%;
-            height: 100%;
-            object-fit: contain;
-            border-radius: inherit;
-          }
-        }
-
-        .welcomeLabel { margin: 0 0 4px; font-size: 12px; color: var(--el-text-color-secondary); }
-        h3 { margin: 0; font-size: 18px; font-weight: 600; line-height: 1.4; }
-      }
-
-      .welcomeDescription { margin: 0; font-size: 13px; line-height: 1.7; color: var(--el-text-color-regular); }
-
-      .welcomeSuggestions {
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
-
-        .welcomeSuggestion {
-          height: auto;
-          margin: 0;
-          padding: 12px;
-          text-align: left;
-          white-space: normal;
-          line-height: 1.5;
-
-          > span { display: flex; align-items: center; gap: 12px; width: 100%; min-width: 0; }
-          svg { flex-shrink: 0; color: var(--el-text-color-secondary); }
-          .suggestionContent {
-            display: flex;
-            flex: 1;
-            flex-direction: column;
-            gap: 2px;
-            min-width: 0;
-            strong { font-size: 13px; font-weight: 500; }
-            span { font-size: 12px; color: var(--el-text-color-secondary); }
-          }
-          .suggestionArrow { color: var(--el-text-color-placeholder); }
-        }
-      }
-
-      .welcomeHint { margin: 0; font-size: 12px; line-height: 1.6; color: var(--el-text-color-secondary); }
     }
 
     .messageRow {

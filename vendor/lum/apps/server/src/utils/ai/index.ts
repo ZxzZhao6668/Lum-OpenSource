@@ -16,6 +16,8 @@ import { readFile, stat } from "@lum/file";
 import { resolveWorkspacePath } from "@/utils/workspace/files";
 import { getReadableFileMimeType } from "@/lib/documentFormats";
 import { readDocument } from "@/utils/documents";
+import { getMcpModelBinding, listMcpModelBindings, type McpModelBinding } from "@/utils/mcp/modelBindings";
+import { mcpChatApi, mcpChatProvider, streamMcpChat } from "@/utils/ai/mcpChat";
 
 export { fetchProviderModels } from "@/utils/ai/models";
 
@@ -96,6 +98,17 @@ export function getModelLimits(providerId: string, model: z.infer<typeof provide
 }
 
 export function getConfiguredModel(providerId: string, modelId: string) {
+  if (providerId === mcpChatProvider) {
+    const binding = getMcpModelBinding(modelId, "chat");
+    if (!binding) throw Object.assign(new Error("所选 MCP 对话模型已停用或删除，请重新选择"), { status: 400 });
+    const limits = getModelLimits(providerId, { id: binding.model, label: binding.label });
+    // Pi 的自定义供应商需要 baseUrl，实际连接与鉴权由 MCP 服务配置负责。
+    const baseUrl = "mcp://lum";
+    const provider = { apiUrl: baseUrl, apiKey: "", protocol: mcpChatApi, maxRequestBytes: undefined, maxRequestImageBytes: undefined } as const;
+    const model = { id: binding.id, label: binding.label, reasoning: false, reasoningLevels: [] as ThinkingLevel[],
+      thinkingLevelMap: {}, compat: undefined, contextWindow: limits.contextWindow, maxOutputTokens: limits.maxTokens };
+    return { provider, model, baseUrl, binding };
+  }
   const parsed = providerSchema.safeParse(getConfiguredProviders().find(item => item?.id === providerId));
   if (!parsed.success) throw Object.assign(new Error("请先在设置中配置模型供应商"), { status: 400 });
   const provider = parsed.data;
@@ -108,7 +121,7 @@ export function getConfiguredModel(providerId: string, modelId: string) {
 }
 
 export function listAiModels() {
-  return withDefaultModels(getConfiguredProviders().flatMap(item => {
+  const native = getConfiguredProviders().flatMap(item => {
     const parsed = providerSchema.extend({ id: z.string().min(1), label: z.string() }).safeParse(item);
     if (!parsed.success) return [];
     const provider = parsed.data;
@@ -120,7 +133,13 @@ export function listAiModels() {
         reasoningLevels: getModelReasoning(provider.id, model, provider.protocol).reasoningLevels,
       };
     });
-  }), "language");
+  });
+  const mcp = listMcpModelBindings("chat").map((binding: McpModelBinding) => {
+    const limits = getModelLimits(mcpChatProvider, { id: binding.model, label: binding.label });
+    return { providerId: mcpChatProvider, providerLabel: "MCP", protocol: mcpChatApi, modelId: binding.id, label: binding.label,
+      contextWindow: limits.contextWindow, maxOutputTokens: limits.maxTokens, reasoningLevels: [], family: binding.family, supportsTools: !!binding.inputs.tools };
+  });
+  return withDefaultModels([...native, ...mcp], "language");
 }
 
 const aiApis = {
@@ -168,7 +187,7 @@ export function referenceContent(protocol: string, prompt: string, references: A
   references.forEach((item, index) => {
     content.push(textPart(`{{ref ${referenceOffset + index + 1}}}${item.dataType === "STRING" ? `\n${item.value}` : ""}`));
     if (item.dataType === "STRING") return;
-    if (protocol === "openai-completions") {
+    if (protocol === "openai-completions" || protocol === mcpChatApi) {
       content.push(item.dataType === "IMAGE"
         ? { type: "image_url", image_url: { url: item.value } }
         : { type: "video_url", video_url: { url: item.value } });
@@ -211,7 +230,10 @@ export function streamAi(
     maxTokens: configuredModel.maxOutputTokens,
   };
   const files = createFileTransport({ ...provider, apiUrl: baseUrl }, { signal, replayStaleFiles: maxRetries > 0 });
-  return aiApis[provider.protocol].streamSimple(model, context, {
+  const stream = configured.binding
+    ? streamMcpChat.bind(undefined, configured.binding)
+    : aiApis[configured.provider.protocol].streamSimple;
+  return stream(model, context, {
     apiKey: provider.apiKey,
     signal,
     ...(thinkingLevel === undefined || thinkingLevel === "off" ? {} : { reasoning: thinkingLevel }),
@@ -225,6 +247,7 @@ export function streamAi(
         const messages = body[field] as { role: string; content: unknown }[];
         // ACT: 后续 Anthropic 工具结果也使用 user 角色，附件只补充到最初的输入。
         const firstUser = messages.findIndex(message => message.role === "user");
+        if (firstUser < 0) throw new Error("请先添加用户消息，再附加参考内容");
         const attachmentContent = referenceContent(provider.protocol, "", references).slice(1);
         body = { ...body, [field]: messages.map((message, index) => index === firstUser
           ? { ...message, content: [

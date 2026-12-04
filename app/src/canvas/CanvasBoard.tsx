@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   Background,
   BackgroundVariant,
@@ -100,7 +100,7 @@ function Board({ onBack }: { onBack?: () => void }) {
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const history = useRef<string[]>([]);
   const stateRef = useRef(state);
-  stateRef.current = state;
+  useLayoutEffect(() => { stateRef.current = state; }, [state]);
   const activeFile = state.files.find((f) => f.id === state.activeId) ?? state.files[0];
 
   // 贴着左侧图标条摆放
@@ -108,11 +108,14 @@ function Board({ onBack }: { onBack?: () => void }) {
     const host = document.querySelector(".laper-host");
     const panel = host?.querySelector<HTMLElement>(".bg-panel");
     const rail = host?.querySelector<HTMLElement>("[data-dsh-rail]");
-    const pr = panel?.getBoundingClientRect();
-    const rr = rail?.getBoundingClientRect();
-    const railRight = rr ? Math.round(rr.right) : 40;
-    if (pr && pr.width > 0) setFrame({ left: Math.round(pr.right) + 8, top: Math.round(rr?.top ?? pr.top) });
-    else setFrame({ left: Math.min(40, railRight) + 8, top: Math.round(rr?.top ?? 40) });
+    const measure = requestAnimationFrame(() => {
+      const pr = panel?.getBoundingClientRect();
+      const rr = rail?.getBoundingClientRect();
+      const railRight = rr ? Math.round(rr.right) : 40;
+      if (pr && pr.width > 0) setFrame({ left: Math.round(pr.right) + 8, top: Math.round(rr?.top ?? pr.top) });
+      else setFrame({ left: Math.min(40, railRight) + 8, top: Math.round(rr?.top ?? 40) });
+    });
+    return () => cancelAnimationFrame(measure);
   }, []);
 
   // 载入

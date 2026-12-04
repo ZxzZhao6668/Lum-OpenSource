@@ -5,7 +5,10 @@ import { isCanvasFile } from "@/pages/workspace/canvasFile";
 
 type Files = ReturnType<typeof useWorkspaceFiles>;
 type CanvasFile = { lumCanvas?: true; toonflowCanvas?: true; nodes: Node[]; edges: Edge[]; viewport: ViewportTransform };
-export type DocumentNode = { canvasPath: string; nodeId: string; label: string; nodeType?: string; parentNode?: string };
+export type DocumentNode = {
+  canvasPath: string; nodeId: string; label: string; nodeType?: string; parentNode?: string;
+  shortDramaArtifact?: { sourcePath: string; subtitlePath: string };
+};
 export type DocumentNodeOptions = { canvasPath?: string; includeGroups?: boolean; signal?: AbortSignal; onError?: (path: string, error: unknown) => void };
 
 export function remapNodeReferences(node: Pick<Node, "data">, ids: ReadonlyMap<string, string>, copying = true) {
@@ -16,6 +19,10 @@ export function remapNodeReferences(node: Pick<Node, "data">, ids: ReadonlyMap<s
     delete node.data.imageWorkbenchAttempt;
     delete node.data.imageWorkbenchResult;
     delete node.data.imageWorkbenchCrop;
+    // 文稿副本归当前用户管理，重发源文稿时只能更新或移除原节点。
+    if (typeof node.data.writingSource?.sourceKey === "string" && node.data.writingSource.sourceKey.startsWith("clip:manuscript:")) {
+      delete node.data.writingSource;
+    }
   }
   const remapReference = (value: string) => {
     try {

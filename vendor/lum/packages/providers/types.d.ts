@@ -72,11 +72,19 @@ interface MediaRequest {
 
 /** 数值均为实际可执行边界；宿主再施加 500 MB 输入、2 GB 输出上限。 */
 interface EnhancementCapabilities {
+  /** 接口接收原视频的公网地址，宿主在首次提交前校验链接与本地原片一致。 */
+  requiresPublicSourceUrl?: boolean;
   outputSize?: "provider";
   /** 供应商公开的点数单价。此模式由 startVideoUpscale 直接提交。 */
   unitPricing?: { pointsPerSecond: number; minimumSeconds: number; pointsPerQuery: number };
+  /** 按片源总像素所属档和目标档显示元/秒，仅 rates 中有价的升档路线可提交。 */
+  routePricing?: {
+    currency: "CNY"; minimumAmount: number; minimumSeconds: number;
+    sourceTiers: { id: string; minPixels: number }[];
+    rates: Record<string, Record<string, number>>;
+  };
   /** 第一个档位为默认值；scale 存在时输出宽高按等倍率计算，缺省时由供应商决定成片尺寸。 */
-  outputPresets?: { id: string; label: string; pointsPerSecond: number; scale?: number }[];
+  outputPresets?: { id: string; label: string; pointsPerSecond?: number; scale?: number; shortEdge?: number }[];
   bitRateRange?: { min: number; max: number; default: number };
   maxInputBytes: number;
   maxOutputBytes: number;
@@ -117,6 +125,7 @@ interface EnhancementMetadata {
 }
 /** 宿主绑定的精确源；不暴露文件路径或任意文件访问能力。range 为 [start,end)。 */
 interface EnhancementSource {
+  readonly publicUrl?: string;
   readonly metadata: Readonly<EnhancementMetadata>;
   uploadTemporary?: () => Promise<string>;
   upload(url: string, range?: { start: number; end: number }): Promise<{ eTag: string | null }>;
@@ -319,6 +328,8 @@ interface ProviderDefinition<TRules extends readonly ProviderFormRule[] = readon
   generateVideo?: GenerateMedia<VideoRequest, ProviderConfig<TRules>>;
   editVideo?: GenerateMedia<VideoEditRequest, ProviderConfig<TRules>>;
   upscaleVideo?: GenerateMedia<VideoUpscaleRequest, ProviderConfig<TRules>>;
+  /** 按当前账号只读查询可用的视频超分模型及其能力；空数组表示当前账号无可用模型。 */
+  listVideoUpscaleModels?: (this: ProviderContext<ProviderConfig<TRules>>) => Promise<ProviderModel[]>;
   /** 用户启动按公开单价结算的增强任务；沿用已核验的 source 和 options，仅提交一次。 */
   startVideoUpscale?: GenerateMedia<VideoUpscalePreparationRequest, ProviderConfig<TRules>>;
   /** 显式用户操作才调用；不得从只读 getPrice 调用，不自动重试创建报价。 */

@@ -1,4 +1,4 @@
-import { canvasOperations } from "@lum/tool-canvas/runtime";
+import { assertRevisionRequest, canvasOperations, canvasRevisionPlan, type CanvasRevisionScope } from "@lum/tool-canvas/runtime";
 import type { CanvasInfo, CanvasContext } from "@lum/tools-scaffold/runtime";
 import { asrRequestSchema } from "@lum/tools-scaffold/runtime";
 import type { AgentEvent } from "@/agent/runtime/types";
@@ -9,7 +9,7 @@ type PendingCall = { cwd: string; finish(response: CanvasResult): void };
 // ACT: 回传仅在当前 Server 进程存活期间有效；多进程部署需共享请求通道。
 const pendingCalls = new Map<string, PendingCall>();
 
-export function createCanvasContext(cwd: string, canvas: CanvasInfo, send: (event: Extract<AgentEvent, { type: "canvasCall" }>) => void, onCancel: (reason: Error) => void) {
+export function createCanvasContext(cwd: string, canvas: CanvasInfo, send: (event: Extract<AgentEvent, { type: "canvasCall" }>) => void, onCancel: (reason: Error) => void, revisionScope?: CanvasRevisionScope) {
   const activeCalls = new Set<string>();
   let queue = Promise.resolve();
   let disposed = false;
@@ -20,7 +20,9 @@ export function createCanvasContext(cwd: string, canvas: CanvasInfo, send: (even
       const pending = queue.then(() => {
         if (disposed) throw new Error("画布调用所属对话已结束");
         signal?.throwIfAborted();
-        const schema = request.name === "transcribeAudio" ? asrRequestSchema : canvasOperations.find(item => item.name === request.name)?.parameters;
+        if (revisionScope) assertRevisionRequest(revisionScope, request.name, request.args);
+        const schema = request.name === "proposeCanvasRevision" && revisionScope ? canvasRevisionPlan
+          : request.name === "transcribeAudio" ? asrRequestSchema : canvasOperations.find(item => item.name === request.name)?.parameters;
         if (!schema) throw new Error("画布操作不存在");
         const args = schema.parse(request.args);
         const callId = crypto.randomUUID();

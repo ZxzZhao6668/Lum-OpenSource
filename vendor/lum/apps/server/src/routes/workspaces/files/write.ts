@@ -8,12 +8,25 @@ import { success } from "@/lib/responseFormat";
 
 const router = Router();
 
-export default router.put("/", validateFields({ directory: z.string().min(1).max(4096), path: z.string().max(4096), exclusive: z.enum(["true", "false"]).optional(), expectedRevision: z.string().regex(/^[a-f0-9]{64}$/).optional(), encoding: z.enum(["utf-8", "utf-8-bom", "utf-16le", "utf-16be"]).optional() }, "query"), async (req, res) => {
+export default router.put("/", validateFields({ directory: z.string().min(1).max(4096), path: z.string().max(4096), exclusive: z.enum(["true", "false"]).optional(), expectedRevision: z.string().regex(/^[a-f0-9]{64}$/).optional(), encoding: z.enum(["utf-8", "utf-8-bom", "utf-16le", "utf-16be"]).optional(), storage: z.enum(["storyboard"]).optional() }, "query"), async (req, res) => {
   if (!req.is("application/octet-stream") || (req.body !== undefined && !Buffer.isBuffer(req.body))) {
     throw Object.assign(new Error("请发送文件原始内容"), { status: 400 });
   }
   const { directory, path } = await u.workspaceFile.resolveWorkspaceFile(req, req.query.directory as string, req.query.path as string);
   u.workspaceFile.protectWorkspaceRoot(directory, path);
+  if (req.query.storage === "storyboard") {
+    if (!u.workspaceFile.isStoryboardStorage(directory, path) || (!req.query.expectedRevision && req.query.exclusive !== "true")) {
+      throw Object.assign(new Error("分镜作品保存路径或版本无效"), { status: 400 });
+    }
+    const invalid = Object.assign(new Error("分镜作品文件格式无效"), { status: 400 });
+    let board: { lumStoryboard?: unknown; lumStoryboardCollection?: unknown; version?: unknown; works?: unknown; episodes?: unknown } | null;
+    try { board = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(req.body)); }
+    catch { throw invalid; }
+    if (board?.version !== 1 || !(board.lumStoryboard === true && Array.isArray(board.episodes) ||
+      board.lumStoryboardCollection === true && Array.isArray(board.works))) throw invalid;
+  } else {
+    u.workspaceFile.protectStoryboardStorage(directory, path);
+  }
   const release = u.workspaceFile.lockWorkspaceFiles([path]);
   let revision: string | undefined;
   try {

@@ -25,11 +25,12 @@
           <el-select :modelValue="selectedModelChoice ? selectedModel : ''" filterable :disabled="disabled" :teleported="false" placeholder="选择模型" aria-label="选择模型" noDataText="请先在设置中添加模型" @update:modelValue="selectedModel = $event" @change="reasoningEffort = ''">
             <template #prefix><modelIcon v-if="selectedModelChoice" :model="selectedModelChoice.modelId" :size="18" /></template>
             <template #label="{ label }"><modelLabel :label="label" :providerId="selectedModelChoice?.providerId" /></template>
-            <el-option-group v-for="provider in customProviders" :key="provider.id" :label="provider.label">
-              <el-option v-for="model in provider.models" :key="model.id" :label="model.label" :value="JSON.stringify([provider.id, model.id])">
+            <el-option-group v-for="provider in modelGroups" :key="provider.id" :label="provider.label">
+              <el-option v-for="model in provider.models" :key="model.modelId" :label="model.label" :value="model.value">
                 <div class="modelOption">
-                  <modelIcon :model="model.id" :size="16" />
+                  <modelIcon :model="model.modelId" :size="16" />
                   <modelLabel class="modelOptionLabel" :label="model.label" :providerId="provider.id" />
+                  <el-text v-if="model.protocol === 'lum-mcp-chat' && !model.supportsTools" size="small" type="info">仅对话</el-text>
                 </div>
               </el-option>
             </el-option-group>
@@ -57,12 +58,14 @@ import { IconChevronDown, IconChevronUp } from "@tabler/icons-vue";
 import { modelIcon } from "@lum/model-icons";
 import modelLabel from "@lum/node-shared/modelLabel";
 import type { ThinkingLevel } from "@lum/server/modelReasoning";
-import { customProviders, modelChoices } from "@/stores/settings";
+import { groupNodeModels } from "@lum/node-shared/groupNodeModels";
+import { modelChoices } from "@/stores/settings";
 
 const selectedModel = defineModel<string>({ default: "" });
 const reasoningEffort = defineModel<string>("reasoningEffort", { default: "" });
 const props = withDefaults(defineProps<{ active?: boolean; disabled?: boolean }>(), { active: true, disabled: false });
 const visible = ref(false);
+const modelGroups = computed(() => groupNodeModels(modelChoices.value));
 const reasoningId = useId();
 const reasoningLabels: Record<ThinkingLevel, string> = { off: "关闭", minimal: "最小", low: "低", medium: "中", high: "高", xhigh: "极高", max: "最高" };
 const selectedModelChoice = computed(() => modelChoices.value.find(item => item.value === selectedModel.value));

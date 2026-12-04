@@ -1,6 +1,6 @@
 <template>
-  <el-button v-if="!inline" :text="!target" :size="target ? 'small' : undefined" :disabled="disabled || creating || !getCanvasActive() || !!target && !file" @click.stop="open">
-    {{ editable ? '创建可编辑副本' : target ? target.data.videoEnhancementAttempt ? '查看报价与任务' : '配置超分' : '视频超分' }}
+  <el-button v-if="!inline" :text="!target" :size="target ? 'small' : undefined" :icon="!target && !editable ? IconBadgeHd : undefined" :title="!target && !editable ? '高清视频超分' : undefined" :disabled="disabled || creating || !getCanvasActive() || !!target && !file" @click.stop="open">
+    {{ editable ? '创建可编辑副本' : target ? target.data.videoEnhancementAttempt ? '查看报价与任务' : '配置超分' : '高清' }}
   </el-button>
   <videoEnhancementPanel v-if="(inline || opened) && target" :key="file?.url" :node="node" :file="file" :target="target" :inline="inline" @close="close" />
 </template>
@@ -8,6 +8,7 @@
 <script setup lang="ts">
 import { defineAsyncComponent, inject, nextTick, ref, watch } from "vue";
 import { ElButton, ElMessage } from "element-plus";
+import { IconBadgeHd } from "@tabler/icons-vue";
 import { useVueFlow, type GraphNode } from "@vue-flow/core";
 import type { NodeMediaValue } from "@lum/nodes-scaffold/runtime";
 import { useNodePersistence } from "@lum/nodes-scaffold/nodeDocument";
@@ -31,16 +32,20 @@ async function open() {
   if (!flow.nodeTypes?.value?.[videoEnhancementNodeType]) { ElMessage.error("请先启用视频节点插件"); return; }
   creating.value = true;
   try {
-    const id = crypto.randomUUID();
+    const existingDraft = !props.editable && flow.getEdges.value.filter(edge => edge.source === source.id && edge.sourceHandle === "video" && edge.targetHandle === "derivedFrom")
+      .map(edge => flow.findNode(edge.target)).find(node => node?.type === videoEnhancementNodeType && node.data.videoEnhancementDraft && !node.data.videoEnhancementAttempt);
+    const id = existingDraft ? existingDraft.id : crypto.randomUUID();
     const file = props.file;
     if (props.editable && !file) return;
-    await batchHistory(async () => {
-      const position = nextEnhancementPosition(source, flow.getNodes.value.map(enhancementBounds));
-      const data = props.editable && file ? { label: "超分视频 · 编辑副本", outputs: { video: { dataType: "VIDEO", value: { url: file.url, mimeType: file.mimeType } } } } : { label: "视频超分", videoEnhancementDraft: true };
-      flow.addNodes({ id, type: videoEnhancementNodeType, position, data });
-      flow.addEdges({ id: crypto.randomUUID(), source: source.id, sourceHandle: "video", target: id, targetHandle: "derivedFrom" });
-    });
-    await context.save();
+    if (!existingDraft) {
+      await batchHistory(async () => {
+        const position = nextEnhancementPosition(source, flow.getNodes.value.map(enhancementBounds));
+        const data = props.editable && file ? { label: "超分视频 · 编辑副本", outputs: { video: { dataType: "VIDEO", value: { url: file.url, mimeType: file.mimeType } } } } : { label: "视频超分", videoEnhancementDraft: true };
+        flow.addNodes({ id, type: videoEnhancementNodeType, position, data });
+        flow.addEdges({ id: crypto.randomUUID(), source: source.id, sourceHandle: "video", target: id, targetHandle: "derivedFrom" });
+      });
+      await context.save();
+    }
     await nextTick();
     const current = getPersistence?.(), child = flow.findNode(id);
     if (!child || !getCanvasActive() || context.directory !== current?.directory || context.canvasPath !== current.canvasPath) return;

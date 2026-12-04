@@ -35,7 +35,8 @@ export const imageGenerationSchema = z.strictObject({
   ratio: z.string().trim().min(1).max(64).optional(),
 }).refine(request => request.providerId === "lum-mcp-models" || sharedFields.ratio.safeParse(request.ratio).success, { path: ["ratio"], message: "图片比例格式无效" });
 export const videoGenerationSchema = z.strictObject({
-  enhancement: z.strictObject({ source: z.strictObject({ path: relativePath, mimeType: z.string().regex(/^video\/[a-z0-9.+-]+$/i) }), sourceNodeId: z.string().min(1).max(512), sourceHandleId: z.string().min(1).max(512), sourceSha256: z.string().regex(/^[a-f0-9]{64}$/).optional(), options: enhancementOptionsSchema }).optional(),
+  enhancement: z.strictObject({ source: z.strictObject({ path: relativePath, mimeType: z.string().regex(/^video\/[a-z0-9.+-]+$/i) }), sourceNodeId: z.string().min(1).max(512), sourceHandleId: z.string().min(1).max(512), sourceSha256: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+    sourceTaskId: z.uuid().optional(), publicSourceUrl: z.httpUrl().max(16384).optional(), uploadToTos: z.boolean().optional(), options: enhancementOptionsSchema }).optional(),
   sourceClip: videoReference.optional(),
   sourceRange: z.strictObject({ start: z.number().finite().nonnegative(), end: z.number().finite().positive() }).refine(range => range.end > range.start).optional(),
   ...sharedFields,

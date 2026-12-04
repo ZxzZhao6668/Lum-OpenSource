@@ -1,5 +1,6 @@
 <template>
   <panel class="canvasMenuPanel" position="top-left">
+    <slot name="projectMenu" />
     <el-card class="canvasMenu" shadow="never" :bodyStyle="{ padding: '2px 4px' }">
       <div class="menuContent">
         <el-input v-model="projectNameDraft" class="workspaceNameInput" :style="{ '--workspaceName': JSON.stringify(projectNameDraft || ' ') }" size="small" :title="directory" :disabled="!workspaceStore.project" aria-label="项目名称"
@@ -39,16 +40,6 @@
     </el-card>
     <div class="menuExtension"><slot /></div>
   </panel>
-  <panel v-if="providerBalances.length" class="balanceMenuPanel" position="top-right">
-    <div class="balanceList" tabindex="0" aria-label="供应商余额">
-      <el-card v-for="item in providerBalances" :key="item.id" class="balanceCard" shadow="never" :bodyStyle="{ padding: '2px 4px' }">
-        <el-button class="balanceTrigger" text :loading="item.loading" :title="item.error || `点击刷新 ${item.label} 余额`" :aria-label="`刷新 ${item.label} 余额`" @click="refreshProviderBalance(item.id)">
-          <span class="providerLabel">{{ item.label }}</span>
-          <span>{{ item.balance ? `${balanceFormat.format(Math.min(item.balance.balance, item.balance.keyBalance ?? Infinity))} ${item.balance.unit}` : '—' }}</span>
-        </el-button>
-      </el-card>
-    </div>
-  </panel>
   <el-dropdown ref="itemMenu" trigger="contextmenu" virtualTriggering :virtualRef="menuAnchor" placement="bottom-start" :showArrow="false" :hideOnClick="false" :appendTo="canvasPicker" popperClass="canvasActionMenu" @command="handleItemCommand" @visibleChange="(opened: boolean) => { if (!opened) moveVisible = false; }">
     <template #dropdown>
       <el-dropdown-menu v-if="menuEntry">
@@ -72,26 +63,25 @@
 
 <script setup lang="ts">
 import axios from "axios";
-import { locale, translate } from "@lum/i18n/vue";
+import { translate } from "@lum/i18n/vue";
 import { computed, inject, nextTick, onBeforeUnmount, ref, shallowRef, watch, type ShallowRef } from "vue";
 import { Panel, useVueFlow, type FlowExportObject } from "@vue-flow/core";
 import { ElMessage, ElMessageBox, type DropdownInstance, type FilterNodeMethodFunction, type InputInstance, type LoadFunction, type TreeInstance } from "element-plus";
 import { IconVector, IconCheck, IconChevronDown, IconChevronUp, IconChevronRight, IconDots, IconFolder, IconFolderOpen, IconFolderPlus, IconPlus, IconSearch } from "@tabler/icons-vue";
 import { useWorkspaceStore } from "@/stores/workspace";
-import useWorkspaceFiles from "@/lib/workspaceFiles";
+import useWorkspaceFiles, { type TextSnapshot } from "@/lib/workspaceFiles";
 import { getCanvasAssetDirectories, isCanvasFile } from "@/pages/workspace/canvasFile";
 import { findRemainingCanvas } from "../canvasFiles";
 import { isolateWritingTextNodes } from "../writingMaterials";
-import { providerBalances, refreshProviderBalance } from "@/lib/providerBilling";
 
 const props = defineProps<{
   directory?: string;
   initialCanvasId?: string;
   activateCanvas?: (id: string, signal?: AbortSignal) => Promise<void>;
   flushSave: (action?: () => Promise<void>) => Promise<void>;
+  setSaveSnapshot: (snapshot: Pick<TextSnapshot, "revision" | "encoding">) => void;
 }>();
 const workspaceStore = useWorkspaceStore();
-const balanceFormat = computed(() => new Intl.NumberFormat(locale.value, { maximumFractionDigits: 6 }));
 const workspaceName = computed(() => workspaceStore.project?.name || translate("未命名工作区"));
 const projectNameDraft = ref("");
 watch([() => workspaceStore.project?.directory, workspaceName], () => {
@@ -105,7 +95,7 @@ function saveProjectName(event: Event) {
   projectNameDraft.value = workspaceName.value;
 }
 
-type Canvas = { id: string; name: string; flow?: Pick<FlowExportObject, "nodes" | "edges" | "viewport"> };
+type Canvas = { id: string; name: string };
 const canvases = inject<ShallowRef<Canvas[]>>("canvasList", shallowRef<Canvas[]>([]));
 const getRetainedNodes = inject<(id: string) => { id: string; data?: unknown }[]>("canvasAssetNodes", () => []);
 const performFileAction = inject<(directory: string, action: "copy" | "rename" | "move" | "delete", path: string, target?: string, entryType?: "canvas" | "directory") => Promise<void>>("performWorkspaceFileAction");
@@ -124,7 +114,7 @@ const newCanvasId = ref<string | null>(null);
 const nameInput = ref<InputInstance>();
 const canvasName = ref("");
 const renameError = ref("");
-const { toObject, setNodes, setEdges, setViewport } = useVueFlow();
+const { setNodes, setEdges, setViewport } = useVueFlow();
 type CanvasEntry = { path: string; name: string; type: "file" | "directory"; children?: CanvasEntry[]; empty?: boolean; draft?: boolean };
 const folders = inject<ShallowRef<CanvasEntry[]>>("canvasFolders", shallowRef<CanvasEntry[]>([]));
 const loadedDirectories = inject<ShallowRef<string[]>>("canvasLoadedDirectories", shallowRef<string[]>([]));
@@ -367,45 +357,42 @@ function checkCanvasDirectory(directory: string, signal?: AbortSignal) {
   if (props.directory !== directory) throw new Error("工作目录已切换，本次画布操作已停止");
 }
 
-async function applyCanvas(canvasId: string, directory: string, signal?: AbortSignal) {
+async function applyCanvas(canvasId: string, directory: string, signal?: AbortSignal, reload = false) {
   checkCanvasDirectory(directory, signal);
   const nextCanvas = canvases.value.find(canvas => canvas.id === canvasId);
   const currentCanvas = canvases.value.find(canvas => canvas.id === activeCanvasId.value);
   if (!nextCanvas) throw new Error("画布不存在，请重新获取画布列表");
-  if (nextCanvas === currentCanvas) return;
-  if (currentCanvas && props.activateCanvas) {
+  if (nextCanvas === currentCanvas && !reload) return;
+  if (currentCanvas && props.activateCanvas && !reload) {
     await props.activateCanvas(canvasId, signal);
     checkCanvasDirectory(directory, signal);
     return;
   }
-  if (!nextCanvas.flow) {
-    const files = useWorkspaceFiles(directory);
-    const snapshot = await files.readTextSnapshot(nextCanvas.id, { signal });
-    const data = JSON.parse(snapshot.text) as Partial<NonNullable<Canvas["flow"]>> & { lumCanvas?: boolean; toonflowCanvas?: boolean } | null;
-    checkCanvasDirectory(directory, signal);
-    if ((data?.lumCanvas !== true && data?.toonflowCanvas !== true) || !Array.isArray(data.nodes) || !Array.isArray(data.edges) || !data.viewport
-      || ![data.viewport.x, data.viewport.y, data.viewport.zoom].every(Number.isFinite) || data.viewport.zoom <= 0) throw new Error("画布文件格式无效");
-    // 旧画布可能保存了临时导出进度，重新打开时任务已不存在。
-    for (const node of data.nodes) if (node.type === "remote-videoNode" && node.data) delete node.data.exportProgress;
-    if (await isolateWritingTextNodes(files, { nodes: data.nodes, edges: data.edges }, signal)) {
-      checkCanvasDirectory(directory, signal);
-      await files.writeTextSnapshot(nextCanvas.id, JSON.stringify(data), snapshot);
-      checkCanvasDirectory(directory, signal);
-    }
-    nextCanvas.flow = { nodes: data.nodes, edges: data.edges, viewport: data.viewport };
-  }
-  await props.flushSave();
+  if (!reload) await props.flushSave();
   checkCanvasDirectory(directory, signal);
-  if (currentCanvas) currentCanvas.flow = toObject();
+  const files = useWorkspaceFiles(directory);
+  const snapshot = await files.readTextSnapshot(nextCanvas.id, { signal });
+  const data = JSON.parse(snapshot.text) as Partial<Pick<FlowExportObject, "nodes" | "edges" | "viewport">> & { lumCanvas?: boolean; toonflowCanvas?: boolean } | null;
+  checkCanvasDirectory(directory, signal);
+  if ((data?.lumCanvas !== true && data?.toonflowCanvas !== true) || !Array.isArray(data.nodes) || !Array.isArray(data.edges) || !data.viewport
+    || ![data.viewport.x, data.viewport.y, data.viewport.zoom].every(Number.isFinite) || data.viewport.zoom <= 0) throw new Error("画布文件格式无效");
+  // 旧画布可能保存了临时导出进度，重新打开时任务已不存在。
+  for (const node of data.nodes) if (node.type === "remote-videoNode" && node.data) delete node.data.exportProgress;
+  if (await isolateWritingTextNodes(files, { nodes: data.nodes, edges: data.edges }, signal)) {
+    checkCanvasDirectory(directory, signal);
+    snapshot.revision = await files.writeTextSnapshot(nextCanvas.id, JSON.stringify(data), snapshot);
+    checkCanvasDirectory(directory, signal);
+  }
   // 应用画布数据时暂时清空文件名，避免初始化触发自动保存。
   activeCanvasId.value = "";
-  setNodes(nextCanvas.flow.nodes);
+  setNodes(data.nodes);
   // 命中宽度由画布统一配置，不使用旧文件中的覆盖值。
-  setEdges(nextCanvas.flow.edges.map(({ interactionWidth, ...edge }) => edge));
-  await setViewport(nextCanvas.flow.viewport);
+  setEdges(data.edges.map(({ interactionWidth, ...edge }) => edge));
+  await setViewport(data.viewport);
   await nextTick();
   checkCanvasDirectory(directory);
   boundCanvas.value = nextCanvas;
+  props.setSaveSnapshot(snapshot);
   activeCanvasId.value = nextCanvas.id;
   signal?.throwIfAborted();
 }
@@ -503,7 +490,7 @@ async function createCanvasFile(directory: string, name?: string, signal?: Abort
     const id = `${canvasName}.json`;
     try {
       await files.writeJson(id, { lumCanvas: true, ...flow }, true);
-      return { id, name: canvasName, flow };
+      return { id, name: canvasName };
     } catch (err) {
       if (name !== undefined || !axios.isAxiosError<{ data?: { code?: string } }>(err) || err.response?.status !== 409 || err.response.data.data?.code !== "EEXIST") throw err;
     }
@@ -806,56 +793,40 @@ async function saveCanvas(event?: Event) {
   }
 }
 
-function syncDocumentNode(canvasId: string, nodeId: string, handleId: string, text: string, inline: boolean) {
-  const node = canvases.value.find(canvas => canvas.id === canvasId)?.flow?.nodes.find(node => node.id === nodeId);
-  if (!node) return;
-  const data = node.data ??= {};
-  const output = data.outputs?.[handleId];
-  if (output?.dataType === "STRING") output.value = text;
-  else if (inline) (data.outputs ??= {})[handleId] = { dataType: "STRING", value: text };
+async function reloadCanvas() {
+  const directory = getCanvasDirectory();
+  await applyCanvas(activeCanvasId.value, directory, treeController.signal, true);
 }
 
-defineExpose({ getCanvases, peekCanvases, initialized, addCanvas, switchCanvas, renameCanvas, syncCanvasPath, syncDocumentNode, loadError });
+defineExpose({ getCanvases, peekCanvases, initialized, addCanvas, switchCanvas, renameCanvas, syncCanvasPath, reloadCanvas, loadError });
 </script>
 
 <style lang="scss" scoped>
 .canvasMenuPanel.vue-flow__panel {
   left: 0;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
-  max-width: calc(50% - 90px);
-}
+  gap: 8px;
+  width: max-content;
+  max-width: calc(50% - 170px);
+  pointer-events: none;
 
-.balanceMenuPanel.vue-flow__panel {
-  max-width: calc(50% - 90px);
-
-  .balanceList {
-    display: flex;
-    gap: 6px;
-    max-width: 520px;
-    overflow-x: auto;
-    scrollbar-width: thin;
-
-    .balanceCard {
-      flex-shrink: 0;
-      font-variant-numeric: tabular-nums;
-      .providerLabel { color: var(--el-text-color-secondary); font-size: 12px; }
-      .balanceTrigger {
-        height: 28px;
-        padding: 0 3px;
-        font-size: 13px;
-        :deep(> span) { display: flex; align-items: center; gap: 4px; }
-      }
-    }
-  }
+  > * { pointer-events: auto; }
 }
 
 @container canvasWorkspace (max-width: 1040px) {
-  .balanceMenuPanel.vue-flow__panel {
-    top: 50px;
+  .canvasMenuPanel.vue-flow__panel {
+    max-width: min(calc(100% - 335px), calc(50vw - 140px));
+  }
+}
+
+@container canvasWorkspace (max-width: 700px) {
+  .canvasMenuPanel.vue-flow__panel {
+    top: 42px;
     max-width: calc(100% - 30px);
   }
+
 }
 
 .canvasPicker {
@@ -930,8 +901,8 @@ defineExpose({ getCanvases, peekCanvases, initialized, addCanvas, switchCanvas, 
 }
 
 .canvasMenu {
-  margin-left: 76px;
   min-width: 0;
+  max-width: 100%;
 
   .menuContent {
     display: flex;

@@ -1,7 +1,7 @@
 <template>
   <div class="mcpServers">
     <div class="mcpToolbar">
-      <el-text size="small" type="info">{{ localSupported ? "连接本地或远程 MCP 服务，供 Agent 调用工具。" : "连接远程 MCP 服务，供 Agent 调用工具。" }}</el-text>
+      <el-text size="small" type="info">连接提供对话或图片生成工具的 MCP 服务，可将工具接入模型列表。</el-text>
       <el-button v-if="canManage" size="small" type="primary" :icon="IconPlus" :disabled="loading" @click="openEditor()">添加 MCP</el-button>
     </div>
     <el-alert v-if="listError" class="listError" :title="listError" type="error" :closable="false" showIcon>
@@ -29,6 +29,7 @@
           </label>
           <el-text v-else size="small" type="info">{{ server.enabled ? "已启用" : "已禁用" }}</el-text>
           <div v-if="canManage" class="serverActions">
+            <el-button size="small" :disabled="loading || pendingServers.has(server.id)" @click="modelServer = server">接入为模型</el-button>
             <el-button size="small" :disabled="loading || pendingServers.has(server.id)" @click="openEditor(server)">编辑</el-button>
             <el-popconfirm
               :title="`确定删除“${server.name}”吗？`"
@@ -47,6 +48,7 @@
       </el-card>
     </div>
 
+    <mcpModelDialog v-if="modelServer && visible && canManage" :serverId="modelServer.id" :serverName="modelServer.name" :enabled="modelServer.enabled" :initialKind @close="modelServer = undefined" />
     <el-dialog
       v-model="editorVisible"
       :title="form.id ? '编辑 MCP' : '添加 MCP'"
@@ -178,10 +180,11 @@
 <script setup lang="ts">
 import axios from "axios";
 import { t, translate } from "@lum/i18n/vue";
-import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { computed, defineAsyncComponent, onBeforeUnmount, ref, watch } from "vue";
 import { ElMessage } from "element-plus";
 import { IconPlus, IconFileCode, IconPackage, IconCircleCheck, IconAlertCircle, IconLoader2 } from "@tabler/icons-vue";
 import mcpImportForm from "./mcpImportForm.vue";
+import { refreshMcpModels } from "@/stores/settings";
 
 type McpServerConfig = {
   id?: string;
@@ -197,7 +200,9 @@ type McpServerConfig = {
   loadError?: string;
 };
 type TestResult = { tools: { name: string; description?: string }[]; serverName?: string };
-const { visible = true } = defineProps<{ visible?: boolean }>();
+const { visible = true, initialKind = "chat" } = defineProps<{ visible?: boolean; initialKind?: "chat" | "image" }>();
+const mcpModelDialog = defineAsyncComponent(() => import("./mcpModelDialog.vue"));
+const modelServer = ref<{ id: string; name: string; enabled: boolean }>();
 const transportLabels = { stdio: "本地（stdio）", http: "远程（Streamable HTTP）", sse: "远程（SSE）" };
 const requestHeaders = { "x-lum-workspace": "1" };
 const servers = ref<(McpServerConfig & { id: string })[]>([]);
@@ -255,6 +260,7 @@ watch(
   () => [visible, refreshKey.value],
   async (_value, _previous, onCleanup) => {
     if (!visible) {
+      modelServer.value = undefined;
       editorVisible.value = false;
       testController?.abort();
       return;
@@ -307,6 +313,7 @@ function openEditor(server?: McpServerConfig) {
 }
 
 function finishImport(count: number) {
+  refreshMcpModels();
   editorVisible.value = false;
   refreshKey.value++;
   ElMessage.success(`已导入 ${count} 个 MCP 服务`);
@@ -351,6 +358,7 @@ async function saveServer() {
     const { data } = await axios.put("/api/mcp/servers/save", { server }, { headers: requestHeaders, signal: controller.signal });
     if (controller.signal.aborted) return;
     if (data.code !== 200) throw new Error(data.message || "保存 MCP 服务失败");
+    refreshMcpModels();
     editorVisible.value = false;
     refreshKey.value++;
     ElMessage.success("MCP 服务已保存");
@@ -390,6 +398,7 @@ async function setEnabled(server: McpServerConfig, enabled: boolean) {
     if (controller.signal.aborted) return;
     if (data.code !== 200) throw new Error(data.message || "更新 MCP 状态失败");
     server.enabled = enabled;
+    refreshMcpModels();
   } catch (cause) {
     if (!controller.signal.aborted) ElMessage.error(errorMessage(cause));
   } finally { pendingServers.value.delete(server.id); }
@@ -403,6 +412,7 @@ async function removeServer(server: McpServerConfig) {
     if (controller.signal.aborted) return;
     if (data.code !== 200) throw new Error(data.message || "删除 MCP 服务失败");
     servers.value = servers.value.filter(item => item.id !== server.id);
+    refreshMcpModels();
     ElMessage.success("MCP 服务已删除");
   } catch (cause) {
     if (!controller.signal.aborted) {
@@ -455,7 +465,7 @@ async function removeServer(server: McpServerConfig) {
           font-size: 12px;
           color: var(--el-text-color-secondary);
         }
-        .serverActions { display: flex; gap: 8px; .el-button { margin-left: 0; } }
+        .serverActions { display: flex; flex-wrap: wrap; gap: 8px; .el-button { margin-left: 0; } }
       }
     }
   }

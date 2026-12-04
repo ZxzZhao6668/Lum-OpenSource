@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { hasDirectEnhancementPricing } from "@lum/tools-scaffold/runtime";
 import { dirname, join, relative } from "node:path";
 import { lstat, mkdir, readFile, readdir, realpath, writeAtomic } from "@lum/file";
 import type { ProviderTaskData } from "@lum/providers";
@@ -257,10 +258,22 @@ function publicData(task: MediaTask) {
   return data;
 }
 
+export async function enhancementSourceAddress(cwd: string, owner: { taskId: string; nodeId: string; canvasPath: string }, source: { path: string; metadata: { sha256: string } }) {
+  const origin = (await load(cwd, owner.taskId, taskPath(cwd, owner.taskId)))?.record;
+  if (origin?.state !== "succeeded" || origin.mediaType !== "video" || origin.nodeId !== owner.nodeId || origin.canvasPath !== owner.canvasPath) return;
+  const file = origin.checkpoint.files?.find(file => file.path === source.path && file.hash === source.metadata.sha256);
+  const asset = file && origin.checkpoint.assets?.[file.index];
+  return asset?.mediaType === "video" ? asset.url : undefined;
+}
+
 function enhancementProgress(task: MediaTask): EnhancementTaskProgress | undefined {
   if (!task.record.enhancement) return;
   const { providerData, enhancementFileStage } = task.record.checkpoint;
   if (enhancementFileStage) return { stage: enhancementFileStage };
+  if (providerData?.kind === "starcubeTopaz") {
+    if (providerData.stage === "download") return { stage: "download", remoteStatus: "complete" };
+    return { stage: "poll", remoteStatus: providerData.remoteStatus === "running" ? "processing" : "requested" };
+  }
   if (providerData?.kind === "a7wTopazVideo" || providerData?.kind === "a7wFlashVsr") {
     const stage = providerData.stage === "download" ? "download" : "poll";
     const remoteStatus = providerData.remoteStatus === "completed" ? "complete" : providerData.remoteStatus === "processing" ? "processing" : "requested";
@@ -288,7 +301,8 @@ async function snapshot(task: MediaTask) {
   const req = task.record.request;
   const a7wTask = frozen && (req?.providerId === "a7w" && (checkpoint?.kind === "a7wTopazVideo" || checkpoint?.kind === "a7wFlashVsr")
     || req?.providerId === "a7wSeedance25" && req.modelId === "flashvsr" && checkpoint?.kind === "a7wFlashVsr");
-  const remoteId = a7wTask ? checkpoint?.taskId : undefined;
+  const starcubeTask = frozen && req?.providerId === "starcubeTopaz" && checkpoint?.kind === "starcubeTopaz";
+  const remoteId = a7wTask || starcubeTask ? checkpoint?.taskId : undefined;
   const externalTaskId = (typeof remoteId === "string" || typeof remoteId === "number" && Number.isSafeInteger(remoteId))
     && /^[A-Za-z0-9_-]{1,128}$/.test(String(remoteId)) ? String(remoteId) : undefined;
   return { taskId, state, preparation, externalTaskId, resumable: await resumable(task), nodeId, canvasPath, providerData: publicData(task), ...(generationProgress ? { generationProgress } : {}), ...(progress ? { progress } : {}), ...(result ? { result } : {}) };
@@ -319,7 +333,11 @@ async function execute(task: MediaTask, resume: boolean) {
       }),
     };
     const files = record.enhancement
-      ? await executeEnhancement(record.cwd, record.mediaType as "video", record.request!, record.enhancement, execution, task.controller!.signal)
+      ? await executeEnhancement(record.cwd, record.mediaType as "video", record.request!, record.enhancement, execution, task.controller!.signal, async () => {
+        const input = record.request && "enhancement" in record.request ? record.request.enhancement : undefined;
+        if (!input) return;
+        if (input.sourceTaskId && record.canvasPath) return enhancementSourceAddress(record.cwd, { taskId: input.sourceTaskId, nodeId: input.sourceNodeId, canvasPath: record.canvasPath }, record.enhancement!.source);
+      })
       : await generateMedia(record.cwd, record.mediaType!, record.request!, task.controller!.signal, execution);
     await locked(task.key, async () => {
       if (record.state !== "running") return;
@@ -478,14 +496,17 @@ async function enhancementOwner(cwd: string, owner: TaskOwner) {
 export function prepareEnhancement(cwd: string, taskId: string, mediaType: "video", request: MediaGenerationRequest, owner: TaskOwner) {
   return createEnhancement(cwd, taskId, mediaType, request, owner, false);
 }
-export function startEnhancement(cwd: string, taskId: string, mediaType: "video", request: MediaGenerationRequest, owner: TaskOwner) {
-  return createEnhancement(cwd, taskId, mediaType, request, owner, true);
+export function startEnhancement(cwd: string, taskId: string, mediaType: "video", request: MediaGenerationRequest, owner: TaskOwner, allowTosUpload = false) {
+  return createEnhancement(cwd, taskId, mediaType, request, owner, true, allowTosUpload);
 }
-async function createEnhancement(cwd: string, taskId: string, mediaType: "video", request: MediaGenerationRequest, owner: TaskOwner, direct: boolean) {
+async function createEnhancement(cwd: string, taskId: string, mediaType: "video", request: MediaGenerationRequest, owner: TaskOwner, direct: boolean, allowTosUpload = false) {
   if (mediaType !== "video") invalid("当前仅支持视频超分");
   cwd = await realpath(cwd);
   owner = await enhancementOwner(cwd, owner);
   const parsed = requestSchemas[mediaType].parse(request);
+  if (parsed.enhancement?.uploadToTos && (!allowTosUpload || parsed.providerId !== "starcubeTopaz" || parsed.operation !== "upscale")) {
+    invalid("请在本机画布的星立方高清节点提交 TOS 原片上传", 403);
+  }
   const key = taskPath(cwd, taskId);
   const ownerKey = serialize([cwd, owner.canvasPath, owner.nodeId]);
   return locked(ownerKey, () => locked(key, async () => {
@@ -506,8 +527,9 @@ async function createEnhancement(cwd: string, taskId: string, mediaType: "video"
     if (activeCount >= 1000) invalid("增强任务过多，请稍后重试", 429);
     const context = await enhancementProvider(cwd, mediaType, parsed);
     const legacyPrice = legacyFlashUnitPrice(parsed.providerId, parsed.modelId, context.revision);
-    if (direct && !context.capabilities.unitPricing && !legacyPrice) invalid("此超分模型需要先准备报价", 409);
-    if (!direct && context.capabilities.unitPricing) invalid("此模型按显示的单价直接开始超分", 409);
+    const directPrice = hasDirectEnhancementPricing(context.capabilities);
+    if (direct && !directPrice && !legacyPrice) invalid("此超分模型需要先准备报价", 409);
+    if (!direct && directPrice) invalid("此模型按显示的单价直接开始超分", 409);
     const now = Date.now();
     const task: MediaTask = { key, blobs: [], active: false, record: {
       version: 1, cwd, taskId, mediaType, request: parsed, ...owner, state: "preparing", createdAt: now, updatedAt: now, checkpoint: {},

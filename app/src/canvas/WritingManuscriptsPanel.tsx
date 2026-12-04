@@ -39,32 +39,29 @@ function ManuscriptList({sourceId, ready}: {sourceId: string; ready: boolean}) {
   const mounted = useRef(false);
   const submitting = useRef(false);
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(() => {
     const request = ++revision.current;
-    setLoading(true);
-    try {
-      const entries = await collectWritingManuscripts(sourceId);
+    return collectWritingManuscripts(sourceId).then(entries => {
       if (!mounted.current || request !== revision.current) return;
       setItems(entries);
       const keys = new Set(entries.map(item => item.key));
       setSelected(previous => previous.filter(key => keys.has(key)));
       setLoadError('');
-    } catch (error) {
+    }, error => {
       if (mounted.current && request === revision.current) setLoadError(error instanceof Error ? error.message : String(error));
-    } finally {
+    }).finally(() => {
       if (mounted.current && request === revision.current) setLoading(false);
-    }
+    });
   }, [sourceId]);
 
   useEffect(() => {
     mounted.current = true;
     void refresh();
-    const onChange = () => { void refresh(); };
+    const onChange = () => { setLoading(true); void refresh(); };
     window.addEventListener('focus',onChange);
     window.addEventListener('dsh:content-updated',onChange);
     return () => {
       mounted.current = false;
-      revision.current++;
       window.removeEventListener('focus',onChange);
       window.removeEventListener('dsh:content-updated',onChange);
     };
@@ -86,7 +83,8 @@ function ManuscriptList({sourceId, ready}: {sourceId: string; ready: boolean}) {
       const result = await sendWritingManuscripts(chosen,sourceId);
       if (mounted.current) {
         setNotice('新增 ' + result.created + ' 个文本节点，更新 ' + result.updated + ' 个，已有 ' + result.unchanged +
-          ' 个内容相同。' + (result.conflicts.length ? '已保留手动修改的节点：' + result.conflicts.join('、') : ''));
+          ' 个内容相同。' + (result.conflicts.length ? '已保留手动修改的节点：' + result.conflicts.join('、') + '。' : '') +
+          (result.warnings ?? []).join('。'));
       }
     } catch (error) {
       if (mounted.current) setNotice(error instanceof Error ? error.message : String(error));
@@ -109,7 +107,7 @@ function ManuscriptList({sourceId, ready}: {sourceId: string; ready: boolean}) {
     <div className="productionActions">
       <button type="button" disabled={!visible.length} onClick={() => setSelected(s => [...new Set([...s,...visible.map(item => item.key)])])}>选择本类</button>
       <button type="button" disabled={!selected.length} onClick={() => setSelected([])}>清空选择</button>
-      <button type="button" disabled={loading} onClick={() => {setNotice(''); void refresh();}}>刷新</button>
+      <button type="button" disabled={loading} onClick={() => {setNotice('');setLoading(true);void refresh();}}>刷新</button>
     </div>
     <div className="productionList manuscriptList" aria-busy={loading}>
       {loadError ? <p role="alert">{loadError}</p> : !visible.length ?
@@ -132,20 +130,29 @@ export function WritingManuscriptsPanel({ready,close}: {ready:boolean;close:()=>
   const [status,setStatus] = useState('正在读取写作项目…');
   useEffect(() => {
     let active = true;
-    void (async () => {
+    let revision = 0;
+    const refresh = async () => {
+      const request = ++revision;
       try {
         const projects = currentProjectId ? [await getProject(currentProjectId)].filter((p): p is Project => !!p && !p.trashedAt) : await listWritingProjectChoices();
-        if (!active) return;
+        if (!active || request !== revision) return;
         let saved: string | null = null;
         try {saved=localStorage.getItem(sourcePreference);} catch { /* Storage may be unavailable. */ }
         setSources(projects);
-        setSource((projects.find(p => p.id === saved) ?? projects[0])?.id ?? '');
+        setSource(selected => (projects.find(p => p.id === selected) ?? projects.find(p => p.id === saved) ?? projects[0])?.id ?? '');
         setStatus(projects.length ? '' : '暂无可读取的写作项目。');
       } catch (error) {
-        if (active) setStatus(error instanceof Error ? error.message : String(error));
+        if (active && request === revision) setStatus(error instanceof Error ? error.message : String(error));
       }
-    })();
-    return () => { active = false; };
+    };
+    void refresh();
+    window.addEventListener('focus',refresh);
+    window.addEventListener('dsh:project-renamed',refresh);
+    return () => {
+      active = false;
+      window.removeEventListener('focus',refresh);
+      window.removeEventListener('dsh:project-renamed',refresh);
+    };
   },[]);
   return <aside className="productionMaterials manuscriptPanel" aria-label="写作文稿">
     <header><strong>写作文稿</strong><button type="button" className="materialClose" aria-label="关闭写作文稿" onClick={close}>×</button></header>

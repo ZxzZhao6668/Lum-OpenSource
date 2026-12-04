@@ -6,7 +6,7 @@
       v-show="visible"
       id="agentPanel"
       class="floatingAgent"
-      :class="{ docked, dragging: interaction?.mode === 'move' }"
+      :class="{ docked, shortPanel: height < 240, dragging: interaction?.mode === 'move' }"
       :style="panelStyle"
       aria-label="AI 对话"
       @pointerdown="startMenuMove"
@@ -22,13 +22,13 @@
         role="separator"
         :aria-label="handle.label"
         :aria-orientation="handle.edge === 'bottom' ? 'horizontal' : 'vertical'"
-        :aria-valuemin="Math.min(handle.edge === 'bottom' ? 240 : 320, resizeLimit(handle.edge))"
+        :aria-valuemin="Math.min(resizeMinimum(handle.edge), resizeLimit(handle.edge))"
         :aria-valuemax="resizeLimit(handle.edge)"
         :aria-valuenow="handle.edge === 'bottom' ? height : width"
         tabindex="0"
         @pointerdown.stop="startInteraction($event, handle.edge)"
         @keydown="resizeWithKeyboard($event, handle.edge)" />
-      <agent v-model="visible">
+      <agent ref="agentView" v-model="visible">
         <template #menuActions>
           <el-button
             text
@@ -52,17 +52,36 @@ import { IconLayoutSidebarRight, IconAppWindowBottomRight } from "@tabler/icons-
 import agent from "@/components/agent/index.vue";
 
 const visible = defineModel<boolean>({ default: false });
+const props = defineProps<{ balanceVisible?: boolean; hasHostProjectTools?: boolean }>();
 const emit = defineEmits<{ resize: [width: number] }>();
+const agentView = ref<InstanceType<typeof agent>>();
+defineExpose({ getSelectedModel: () => agentView.value?.getSelectedModel(),
+  openFeedbackAgent: async () => {
+    if (!agentView.value) throw new Error("总 Agent 面板尚未就绪");
+    await agentView.value.openFeedbackAgent();
+  },
+  addNodeMention: (mention: import("@lum/server/agent/types").AgentMention) => agentView.value?.addNodeMention(mention) ?? Promise.resolve(false),
+});
 const docked = ref(false);
 const viewport = reactive({ width: window.innerWidth, height: window.innerHeight });
-const gap = computed(() => Math.min(15, viewport.width / 2, viewport.height / 2));
-const maxWidth = computed(() => Math.max(0, docked.value ? viewport.width * 0.45 : viewport.width - gap.value * 2));
+const compact = computed(() => viewport.width <= 760);
+const gap = computed(() => compact.value ? 8 : 15);
+const compactBounds = reactive({ top: 8, bottom: viewport.height - 8 });
+const railWidth = computed(() => Math.min(172, Math.max(94, viewport.width * 0.29)));
+const leftLimit = computed(() => compact.value ? railWidth.value : Math.min(390, viewport.width * 0.44));
+const bottomLimit = computed(() => compact.value ? compactBounds.bottom : viewport.height - gap.value);
+const maxWidth = computed(() => {
+  if (docked.value && !compact.value) return viewport.width * 0.45;
+  return Math.max(0, viewport.width - leftLimit.value - (docked.value ? 0 : gap.value));
+});
 const preferredWidth = ref(420);
 const width = computed(() => Math.min(preferredWidth.value, maxWidth.value));
 const preferredHeight = ref<number>();
-const height = computed(() =>
-  docked.value ? viewport.height : Math.min(preferredHeight.value ?? viewport.height * 0.8, viewport.height - gap.value * 2)
-);
+const height = computed(() => {
+  if (docked.value && !compact.value) return viewport.height - topLimit.value;
+  const available = Math.max(0, bottomLimit.value - topLimit.value);
+  return docked.value ? available : Math.min(preferredHeight.value ?? viewport.height * 0.88, available);
+});
 const resizeHandles = computed(
   () =>
     [
@@ -77,11 +96,22 @@ const resizeHandles = computed(
 );
 const right = ref(15);
 const bottom = ref(15);
-const left = computed(() => Math.max(gap.value, Math.min(viewport.width - width.value - right.value, viewport.width - gap.value - width.value)));
-const top = computed(() => Math.max(gap.value, Math.min(viewport.height - height.value - bottom.value, viewport.height - gap.value - height.value)));
+const left = computed(() => Math.max(leftLimit.value, Math.min(viewport.width - width.value - right.value, viewport.width - gap.value - width.value)));
+const panelLeft = computed(() => docked.value ? viewport.width - width.value : left.value);
+const topLimit = computed(() => {
+  if (compact.value) return compactBounds.top;
+  if (props.hasHostProjectTools) return props.balanceVisible ? 104 : 54;
+  // The right-aligned balance cards can include a horizontal scrollbar.
+  if (props.balanceVisible) return 64;
+  // Leave the centered tabs reachable when the panel extends into the middle of the window.
+  const center = viewport.width / 2;
+  if (panelLeft.value < center + 120 && panelLeft.value + width.value > center - 120) return 51;
+  return docked.value ? 0 : gap.value;
+});
+const top = computed(() => Math.max(topLimit.value, Math.min(viewport.height - height.value - bottom.value, bottomLimit.value - height.value)));
 const panelStyle = computed(() => ({
-  left: `${docked.value ? viewport.width - width.value : left.value}px`,
-  top: `${docked.value ? 0 : top.value}px`,
+  left: `${panelLeft.value}px`,
+  top: `${docked.value ? topLimit.value : top.value}px`,
   width: `${width.value}px`,
   height: `${height.value}px`,
 }));
@@ -100,8 +130,8 @@ const interaction = shallowRef<{
 type ResizeEdge = "left" | "right" | "bottom";
 
 function movePanel(x: number, y: number) {
-  right.value = viewport.width - width.value - Math.max(gap.value, Math.min(x, viewport.width - gap.value - width.value));
-  bottom.value = viewport.height - height.value - Math.max(gap.value, Math.min(y, viewport.height - gap.value - height.value));
+  right.value = viewport.width - width.value - Math.max(leftLimit.value, Math.min(x, viewport.width - gap.value - width.value));
+  bottom.value = viewport.height - height.value - Math.max(topLimit.value, Math.min(y, bottomLimit.value - height.value));
 }
 
 function resizeAnchor(edge: ResizeEdge) {
@@ -110,15 +140,20 @@ function resizeAnchor(edge: ResizeEdge) {
 }
 
 function resizeLimit(edge: ResizeEdge, anchor = resizeAnchor(edge)) {
-  if (edge === "left") return Math.min(maxWidth.value, anchor - (docked.value ? 0 : gap.value));
-  return Math.max(0, (edge === "right" ? viewport.width : viewport.height) - gap.value - anchor);
+  if (edge === "left") return Math.max(0, Math.min(maxWidth.value, anchor - leftLimit.value));
+  return Math.max(0, (edge === "right" ? viewport.width - gap.value : bottomLimit.value) - anchor);
+}
+
+function resizeMinimum(edge: ResizeEdge) {
+  if (edge === "bottom") return compact.value ? 128 : 240;
+  return compact.value ? 208 : 320;
 }
 
 function resizePanel(edge: ResizeEdge, value: number, anchor = resizeAnchor(edge)) {
   const x = left.value;
   const y = top.value;
   const limit = resizeLimit(edge, anchor);
-  const size = Math.min(limit, Math.max(Math.min(edge === "bottom" ? 240 : 320, limit), value));
+  const size = Math.min(limit, Math.max(Math.min(resizeMinimum(edge), limit), value));
   if (edge === "bottom") preferredHeight.value = size;
   else preferredWidth.value = size;
   if (!docked.value) movePanel(edge === "left" ? anchor - width.value : edge === "right" ? anchor : x, edge === "bottom" ? anchor : y);
@@ -182,8 +217,73 @@ function resizeViewport() {
 }
 
 watch([visible, docked], () => stopInteraction());
+
+watch([visible, compact], ([open, narrow], _, onCleanup) => {
+  if (!open || !narrow) return;
+  const workspacePage = document.querySelector<HTMLElement>(".workspacePage");
+  if (!workspacePage) return;
+  const workspace = workspacePage;
+
+  const topControls = ".panelSwitcher, .canvasMenuPanel, .workspacePage > .workspaceMenu";
+  const bottomControls = ".bottomTools, .canvasControlsPanel, .canvasViewportHint";
+  const tracked = new Set<Element>();
+  let frame = 0;
+  const resizeObserver = new ResizeObserver(scheduleMeasure);
+  const mutations = new MutationObserver(scheduleMeasure);
+  mutations.observe(workspace, { childList: true, subtree: true });
+
+  function scheduleMeasure() {
+    if (!frame) frame = requestAnimationFrame(measure);
+  }
+
+  function measure() {
+    frame = 0;
+    const controls = new Set(workspace.querySelectorAll(`${topControls}, ${bottomControls}, .balanceMenuPanel`));
+    for (const control of tracked) {
+      if (controls.has(control)) continue;
+      resizeObserver.unobserve(control);
+      tracked.delete(control);
+    }
+    let top = gap.value;
+    let bottom = viewport.height - gap.value;
+    for (const control of controls) {
+      if (!tracked.has(control)) {
+        resizeObserver.observe(control);
+        tracked.add(control);
+      }
+      if (getComputedStyle(control).visibility === "hidden") continue;
+      const rect = control.getBoundingClientRect();
+      if (!rect.width || !rect.height) continue;
+      if (control.matches(topControls) || (control.matches(".balanceMenuPanel") && rect.top < viewport.height / 2)) {
+        top = Math.max(top, rect.bottom + gap.value);
+      } else {
+        bottom = Math.min(bottom, rect.top - gap.value);
+      }
+    }
+    compactBounds.top = top;
+    compactBounds.bottom = Math.max(top, bottom);
+    workspace.style.setProperty("--agentRailWidth", `${railWidth.value}px`);
+    workspace.style.setProperty("--agentRailTop", `${top}px`);
+    workspace.style.setProperty("--agentRailBottom", `${viewport.height - compactBounds.bottom}px`);
+  }
+
+  workspace.dataset.agentCompact = "";
+  measure();
+  const stopResize = watch(() => [viewport.width, viewport.height], scheduleMeasure);
+  onCleanup(() => {
+    stopResize();
+    cancelAnimationFrame(frame);
+    resizeObserver.disconnect();
+    mutations.disconnect();
+    delete workspace.dataset.agentCompact;
+    workspace.style.removeProperty("--agentRailWidth");
+    workspace.style.removeProperty("--agentRailTop");
+    workspace.style.removeProperty("--agentRailBottom");
+  });
+}, { flush: "post" });
+
 watch(
-  () => (visible.value && docked.value ? width.value : 0),
+  () => !visible.value || compact.value ? 0 : docked.value ? width.value : viewport.width - left.value,
   (value) => emit("resize", value),
   { immediate: true }
 );
@@ -203,8 +303,8 @@ onBeforeUnmount(() => {
   max-height: 100dvh;
   border: 1px solid var(--el-border-color-light);
   border-radius: var(--ui-radius-large, 12px);
-  background: color-mix(in srgb, var(--el-bg-color-overlay) 70%, transparent);
-  backdrop-filter: blur(6px);
+  background: color-mix(in srgb, var(--el-bg-color-overlay) 88%, transparent);
+  backdrop-filter: blur(8px);
   box-shadow: var(--el-box-shadow-light);
 
   &.docked {
@@ -217,6 +317,22 @@ onBeforeUnmount(() => {
   :deep(.agent) {
     border-radius: inherit;
   }
+  &.shortPanel {
+    :deep(.agent) {
+      overflow: hidden auto;
+      overscroll-behavior: contain;
+    }
+
+    :deep(.agentConversation) { flex: 1 0 240px; }
+
+    :deep(.agentMenu) {
+      position: sticky;
+      z-index: 1;
+      top: 0;
+      background: var(--el-bg-color-overlay);
+    }
+  }
+
   &:not(.docked) :deep(.agentMenu) {
     cursor: grab;
     touch-action: none;

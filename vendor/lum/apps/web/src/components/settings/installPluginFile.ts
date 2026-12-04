@@ -1,4 +1,15 @@
 import axios from "axios";
+import { h } from "vue";
+import { ElMessageBox } from "element-plus";
+import cliSetup from "../../../../../packages/nodes/libtvImportNode/src/cliSetup.vue";
+
+export function showNodeSetup(type: string, name: string) {
+  if (type !== "node" || name !== "libtvImportNode") return;
+  void ElMessageBox.alert(h(cliSetup), "首次使用需安装 LibTV 官方 CLI", {
+    confirmButtonText: "知道了",
+    closeOnPressEscape: true,
+  }).catch(() => {});
+}
 
 export async function installPluginFile(type: "node" | "tool" | "skill" | "agent" | "ext", file: File, mode: boolean | "createOnly" = false) {
   if (!file.size || file.size > 20 * 1024 * 1024) throw new Error("请选择非空且不超过 20 MB 的插件文件");
@@ -15,6 +26,7 @@ export async function installPluginFile(type: "node" | "tool" | "skill" | "agent
   if (data.code !== 200) throw new Error(data.message || "安装插件失败");
   const name = data.data?.name;
   if (typeof name !== "string" || !name.trim()) throw new Error("安装接口未返回有效的插件名称");
+  if (mode !== "createOnly") showNodeSetup(type, name);
   window.dispatchEvent(new CustomEvent("lum:plugin-installed", { detail: { type, name } }));
   if (type === "ext") window.dispatchEvent(new CustomEvent("lum:ext-updated", { detail: { name } }));
   return name;

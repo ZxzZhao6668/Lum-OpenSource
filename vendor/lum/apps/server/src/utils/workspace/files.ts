@@ -165,6 +165,16 @@ export async function createWorkspaceDirectory(path: string) {
   finally { creatingDirectories.delete(key); }
 }
 
+export function isStoryboardStorage(directory: string, path: string) {
+  return lockKey(path) === lockKey(resolve(directory, "分镜作品.json"));
+}
+
+export function protectStoryboardStorage(directory: string, path: string) {
+  if (isStoryboardStorage(directory, path)) {
+    throw Object.assign(new Error("分镜作品由分镜面板管理，请在分镜面板中操作"), { status: 403, code: "ERESERVEDWORKSPACE" });
+  }
+}
+
 export function protectWorkspaceRoot(directory: string, path: string) {
   if (directory === path) throw Object.assign(new Error("不能修改工作区根目录"), { status: 400 });
 }

@@ -7,7 +7,7 @@
       v-else
       ref="carousel"
       :height="placement === 'banner' ? 'auto' : '104px'"
-      :autoplay="visibleAdvertisements.length > 1 && !paused && !hovered && !focused && !reduceMotion"
+      :autoplay="visibleAdvertisements.length > 1 && !paused && !hovered && !focused && !lumMotionOff"
       :interval="interval * 1000"
       :pauseOnHover="true"
       :arrow="visibleAdvertisements.length < 2 ? 'never' : focused ? 'always' : 'hover'"
@@ -18,7 +18,7 @@
         <homeAdvertisement :advertisement="advertisement" :placement="placement" @activate="emit('activate', $event)" @close="closedAdvertisements.add(advertisement)" @imageError="failedImages.add(advertisement.imageUrl)" />
       </el-carousel-item>
     </el-carousel>
-    <button v-if="(placement === 'sidebar' || mode === 'carousel') && visibleAdvertisements.length > 1 && !reduceMotion" class="rotationToggle" type="button" :aria-label="paused ? '播放轮播' : '暂停轮播'" :title="paused ? '播放轮播' : '暂停轮播'" @click="paused = !paused">
+    <button v-if="(placement === 'sidebar' || mode === 'carousel') && visibleAdvertisements.length > 1 && !lumMotionOff" class="rotationToggle" type="button" :aria-label="paused ? '播放轮播' : '暂停轮播'" :title="paused ? '播放轮播' : '暂停轮播'" @click="paused = !paused">
       <icon-player-play v-if="paused" :size="12" aria-hidden="true" />
       <icon-player-pause v-else :size="12" aria-hidden="true" />
     </button>
@@ -26,10 +26,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, nextTick, onMounted, ref, watch } from "vue";
 import type { CarouselInstance } from "element-plus";
 import { IconPlayerPause, IconPlayerPlay } from "@tabler/icons-vue";
 import type { HomeAdvertisement } from "@lum/server/channel";
+import { lumMotionOff } from "@/lib/lumAppearance";
 import homeAdvertisement from "./homeAdvertisement.vue";
 
 const props = withDefaults(defineProps<{
@@ -46,8 +47,6 @@ const carousel = ref<CarouselInstance>();
 const paused = ref(false);
 const hovered = ref(false);
 const focused = ref(false);
-const motionPreference = window.matchMedia("(prefers-reduced-motion: reduce)");
-const reduceMotion = ref(motionPreference.matches);
 const visibleAdvertisements = computed(() => props.advertisements.filter(advertisement =>
   !closedAdvertisements.value.has(advertisement)
   && (!advertisement.endsAt || advertisement.endsAt > now.value)
@@ -82,12 +81,9 @@ function leaveFocus(event: FocusEvent) {
   focused.value = event.currentTarget instanceof Node && event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget);
 }
 
-function updateMotionPreference() { reduceMotion.value = motionPreference.matches; }
 onMounted(() => {
-  motionPreference.addEventListener("change", updateMotionPreference);
   void syncSlideVisibility();
 });
-onUnmounted(() => motionPreference.removeEventListener("change", updateMotionPreference));
 </script>
 
 <style lang="scss" scoped>

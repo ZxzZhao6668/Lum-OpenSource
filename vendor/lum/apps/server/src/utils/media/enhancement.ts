@@ -1,13 +1,16 @@
 import { createHash } from "node:crypto";
+import { hasDirectEnhancementPricing } from "@lum/tools-scaffold/runtime";
 import type { MediaGenerationRequest, GeneratedMedia } from "@lum/tools-scaffold/runtime";
-import type { ProviderTaskData } from "@lum/providers";
+import type { EnhancementSource, ProviderTaskData } from "@lum/providers";
 import { z } from "zod";
 import conf from "@/utils/conf";
-import { getMediaProvider, loadMediaProviderSource } from "./provider";
+import { accountVideoUpscaleModels, getMediaProvider, loadMediaProviderSource } from "./provider";
 import { enhancementCapabilitiesSchema, enhancementMetadataSchema, enhancementQuoteSchema } from "./enhancementSchemas";
-import { inspectEnhancementFile, createEnhancementSource, validateEnhancementOptions, downloadEnhancementOutput } from "./enhancementFiles";
+import { inspectEnhancementFile, createEnhancementSource, validateEnhancementOptions, downloadEnhancementOutput, verifyPublicEnhancementSource } from "./enhancementFiles";
 import { resolveWorkspacePath } from "@/utils/workspace/files";
 import type { MediaGenerationTask } from "./generation";
+import { getTosSettings } from "./tosSettings";
+import { uploadTosVideo } from "./tosUpload";
 
 export const frozenEnhancementSchema = z.strictObject({
   preparationId: z.uuid(), source: z.strictObject({ path: z.string(), metadata: enhancementMetadataSchema }),
@@ -30,31 +33,39 @@ export function legacyFlashUnitPrice(id: string, model: string, revision: string
 function invalid(message: string): never { throw Object.assign(new Error(message), { status: 409 }); }
 function stable(value: unknown): string { return JSON.stringify(value, (_key, item) => item && typeof item === "object" && !Array.isArray(item) ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b))) : item); }
 export async function enhancementProvider(cwd: string, type: "video", request: MediaGenerationRequest,
-  save?: (data: ProviderTaskData) => Promise<void>, frozen?: FrozenEnhancement, signal?: AbortSignal) {
+  save?: (data: ProviderTaskData) => Promise<void>, frozen?: FrozenEnhancement, signal?: AbortSignal, resumeAccepted = false) {
   if (type !== "video") invalid("当前仅支持视频超分");
   if (request.operation !== "upscale" || !request.enhancement) invalid("缺少明确的增强源和参数");
   const allowed = new Set(["operation", "enhancement", "providerId", "modelId", "prompt", "outputDirectory"]);
   if (Object.keys(request).some(key => !allowed.has(key) && request[key as keyof MediaGenerationRequest] !== undefined)) invalid("增强请求不能混入生成或编辑参数");
   const info = await getMediaProvider(request.providerId);
-  const model = info.models.find(model => model.id === request.modelId && model.type === type && model.operation === "upscale");
-  if (!model?.enhancementCapabilities) invalid("模型没有明确的增强能力");
-  const capabilities = enhancementCapabilitiesSchema.parse(model.enhancementCapabilities);
   const configs = conf.get("settings", {}).mediaProviderConfigs as Record<string, Record<string, unknown>> | undefined;
   const config = configs?.[info.id] ?? {};
   if (!hasEnhancementConfiguration(info.rules, config)) invalid("请先在媒体模型设置中配置供应商 API Key");
   const revision = createHash("sha256").update(info.source).digest("hex");
   const configRevision = createHash("sha256").update(stable(config)).digest("hex");
-  if (frozen && (frozen.revision !== revision || frozen.configRevision !== configRevision || stable(frozen.capabilities) !== stable(capabilities))) invalid("供应商代码、配置或模型能力已变化，不能推进原任务");
+  if (frozen && (frozen.revision !== revision || frozen.configRevision !== configRevision)) invalid("供应商代码或配置已变化，不能推进原任务");
+  let capabilities: FrozenEnhancement["capabilities"];
+  if (info.supportsUpscaleCatalog && frozen && resumeAccepted) {
+    // 上游已接单。当前账号可选模型可能变化，按已冻结的能力取回原任务。
+    capabilities = frozen.capabilities;
+  } else {
+    const models = info.supportsUpscaleCatalog ? await accountVideoUpscaleModels(info, config, signal) : info.models;
+    const model = models.find(model => model.id === request.modelId && model.type === type && model.operation === "upscale");
+    if (!model?.enhancementCapabilities) invalid(info.supportsUpscaleCatalog ? "当前账号没有此超分模型，请刷新后重新选择" : "模型没有明确的增强能力");
+    capabilities = enhancementCapabilitiesSchema.parse(model.enhancementCapabilities);
+    if (frozen && stable(frozen.capabilities) !== stable(capabilities)) invalid("模型能力已变化，请重新选择超分参数");
+  }
   const source = await inspectEnhancementFile(cwd, request.enhancement!.source.path, type, Math.min(500000000, capabilities.maxInputBytes), signal);
   if (request.enhancement.sourceSha256 && request.enhancement.sourceSha256 !== source.metadata.sha256) invalid("原视频内容已变化，请重新读取源视频");
   if (frozen && stable(source) !== stable(frozen.source)) invalid("增强源已变化，不能提交或恢复原任务");
   validateEnhancementOptions(source.metadata, request.enhancement!.options, capabilities, type);
   await resolveWorkspacePath(cwd, request.outputDirectory ?? "assets/generated", true);
-  const allowA7wUpload = info.id === "a7w" || (info.id === "a7wSeedance25" && model.id === "flashvsr");
+  const allowA7wUpload = info.id === "a7w" || (info.id === "a7wSeedance25" && request.modelId === "flashvsr");
   const temporaryUploadKey = allowA7wUpload && typeof config.apiKey === "string" ? config.apiKey.trim().replace(/^Bearer\s+/i, "") : undefined;
   const scoped = await createEnhancementSource(cwd, source, signal, fetch, temporaryUploadKey);
   const provider = await loadMediaProviderSource(info.source, config, signal, undefined, cwd, save, scoped);
-  const direct = !!capabilities.unitPricing;
+  const direct = hasDirectEnhancementPricing(capabilities);
   const executable = direct ? typeof provider.startVideoUpscale === "function"
     : typeof provider.upscaleVideo === "function" && typeof provider.prepareVideoUpscale === "function";
   if (!executable || typeof provider.resumeTask !== "function") invalid("供应商缺少实际增强或同 ID 恢复方法");
@@ -62,7 +73,8 @@ export async function enhancementProvider(cwd: string, type: "video", request: M
 }
 
 export async function executeEnhancement(cwd: string, type: "video", request: MediaGenerationRequest, frozen: FrozenEnhancement,
-  task: MediaGenerationTask, signal?: AbortSignal): Promise<GeneratedMedia[]> {
+  task: MediaGenerationTask, signal?: AbortSignal, getSourceUrl?: () => Promise<string | undefined>): Promise<GeneratedMedia[]> {
+  const hasCheckpoint = !!(task.checkpoint.providerData || task.checkpoint.assets?.length || task.checkpoint.files?.length);
   const context = await enhancementProvider(cwd, type, request, data => {
     const previous = task.checkpoint.providerData;
     if (data.kind === "a7wFlashVsr" && previous?.kind === data.kind && previous.taskId === data.taskId
@@ -70,13 +82,40 @@ export async function executeEnhancement(cwd: string, type: "video", request: Me
       data = { ...data, remoteStatus: previous.remoteStatus };
     }
     return task.save({ providerData: data, enhancementFileStage: undefined });
-  }, frozen, signal);
-  const source = context.scoped.uploadTemporary ? { ...context.scoped, uploadTemporary: async () => {
+  }, frozen, signal, task.resume && hasCheckpoint).catch((cause: unknown) => {
+    if (task.resume || hasCheckpoint || frozen.quote) throw cause;
+    // Direct submission starts below. A failed local or catalog preflight cannot have created a paid order.
+    const detail = cause instanceof Error ? cause.message : String(cause);
+    throw Object.assign(new Error(`超分任务未提交：${detail}`, { cause }), { code: "MEDIA_TASK_FAILED" });
+  });
+  let source: EnhancementSource = context.scoped.uploadTemporary ? { ...context.scoped, uploadTemporary: async () => {
     await task.save({ enhancementFileStage: "upload" });
     const result = await context.scoped.uploadTemporary!();
     await task.save({ enhancementFileStage: "accept" });
     return result;
   } } : context.scoped;
+  if (context.capabilities.requiresPublicSourceUrl && !task.resume && !task.checkpoint.files?.length) {
+    try {
+      const input = request.enhancement!;
+      let publicUrl = input.publicSourceUrl || await getSourceUrl?.();
+      if (publicUrl) {
+        await verifyPublicEnhancementSource(publicUrl, frozen.source.metadata, signal);
+      } else if (input.uploadToTos && request.providerId === "starcubeTopaz") {
+        const settings = await getTosSettings();
+        if (!settings) throw Error("请在媒体模型设置中配置火山 TOS，或为原片填写公网直链");
+        await task.save({ enhancementFileStage: "upload" });
+        publicUrl = await uploadTosVideo(settings, context.scoped, signal);
+        signal?.throwIfAborted();
+        await task.save({ enhancementFileStage: "accept" });
+      } else {
+        throw Error("此供应商需要原片公网地址，请在超分节点填写视频直链");
+      }
+      source = { ...source, publicUrl };
+    } catch (cause) {
+      signal?.throwIfAborted();
+      throw Object.assign(Error(cause instanceof Error ? cause.message : "公网原片校验失败"), { code: "MEDIA_TASK_FAILED" });
+    }
+  }
   const options = request.enhancement!.options;
   const saved = task.checkpoint.files;
   if (saved?.length) {
@@ -91,7 +130,7 @@ export async function executeEnhancement(cwd: string, type: "video", request: Me
   } else if (task.resume) {
     if (!task.checkpoint.providerData) invalid("缺少同 ID 恢复凭据；不得重新提交增强任务");
     assets = await context.provider.resumeTask!(task.checkpoint.providerData);
-  } else if (context.capabilities.unitPricing) {
+  } else if (hasDirectEnhancementPricing(context.capabilities)) {
     assets = await context.provider.startVideoUpscale!({ operation: "upscale", model: request.modelId, source, options });
   } else if (!frozen.quote && legacyFlashUnitPrice(request.providerId, request.modelId, context.revision)) {
     const input = { operation: "upscale" as const, model: request.modelId, source, options };

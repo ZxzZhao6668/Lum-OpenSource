@@ -1,7 +1,5 @@
 import './desktopShell.css';
 import type { InstallerUpdateAction, InstallerUpdateSnapshot } from './installerUpdateBridge';
-import { prepareWorkspaceNavigation } from '../canvas/productionBridge';
-import { flushWorkspaceEditors } from '../writing/workspaceFeedback';
 
 declare global {
   interface Window {
@@ -91,8 +89,12 @@ export function installDesktopShell() {
     if (frame && frame.closest('[data-connection]')?.getAttribute('data-connection') !== 'ready') {
       throw Error('画布连接尚未就绪，无法确认已保存。请重新连接后安装');
     }
+    const { flushWorkspaceEditors } = await import('../writing/workspaceFeedback');
     await flushWorkspaceEditors();
-    if (frame) await prepareWorkspaceNavigation('leave', true);
+    if (frame) {
+      const { prepareWorkspaceNavigation } = await import('../canvas/productionBridge');
+      await prepareWorkspaceNavigation('leave', true);
+    }
   }, () => releaseEditing?.());
   const unsubscribe = bridge.onQuitRequest(reason => {
     const unsaved = reason === 'unsaved';
