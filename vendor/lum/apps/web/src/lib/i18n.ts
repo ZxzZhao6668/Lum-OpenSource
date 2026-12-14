@@ -1,6 +1,6 @@
 import axios, { type AxiosInstance } from "axios";
 import { computed, watch } from "vue";
-import { detectLocale, isRtlLocale } from "@lum/i18n";
+import { detectLocale, isRtlLocale, prepareLocale } from "@lum/i18n";
 import { locale, setLocale, translate } from "@lum/i18n/vue";
 import { uiSettings } from "@/stores/settings";
 import type { LocaleConfig } from "vue-stream-markdown";
@@ -36,7 +36,19 @@ export function registerApiLanguage(client: AxiosInstance) {
 }
 
 export function registerLanguage() {
-  const applyLanguage = () => setLocale(uiSettings.value.language === "system" ? detectLocale(navigator.languages) : uiSettings.value.language);
+  let revision = 0;
+  let pending = Promise.resolve();
+  const applyLanguage = () => {
+    const change = ++revision;
+    const language = uiSettings.value.language === "system" ? detectLocale(navigator.languages) : uiSettings.value.language;
+    pending = prepareLocale(language).then(() => {
+      if (change === revision) setLocale(language);
+    }).catch(error => {
+      if (change !== revision) return;
+      console.error("界面语言包加载失败，使用英文", language, error);
+      setLocale("en");
+    });
+  };
   const stopSettings = watch(() => uiSettings.value.language, applyLanguage, { immediate: true, flush: "sync" });
   const stopDocument = watch(locale, value => {
     document.documentElement.lang = value;
@@ -44,11 +56,15 @@ export function registerLanguage() {
   }, { immediate: true });
   const stopRequests = registerApiLanguage(axios);
   window.addEventListener("languagechange", applyLanguage);
-  return () => {
-    stopSettings();
-    stopDocument();
-    stopRequests();
-    window.removeEventListener("languagechange", applyLanguage);
+  return {
+    ready: () => pending,
+    stop() {
+      revision++;
+      stopSettings();
+      stopDocument();
+      stopRequests();
+      window.removeEventListener("languagechange", applyLanguage);
+    },
   };
 }
 

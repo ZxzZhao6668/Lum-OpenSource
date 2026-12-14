@@ -1,4 +1,7 @@
 import type { ShotAsset } from "@lum/node-shot-script/shotData";
+import { validReferenceUses, type ReferenceUses } from "@lum/node-shared/referenceUse";
+import { cameraLenses, validCameraDirection, type CameraDirection } from "./boardCameraDirection";
+import { isFrameDirecting } from "./boardDirecting";
 import type { BoardAsset, BoardProject, BoardShot } from "./boardProject";
 import { isBoardAssetPath } from "./boardProject";
 
@@ -9,6 +12,7 @@ export type AssetKind = keyof typeof entryLabels;
 export type AssetTab = typeof assetTabs[number]["kind"];
 export type SheetOrientation = "landscape" | "portrait";
 export type AssetMedia = Pick<BoardAsset, "path" | "mimeType">;
+export type AssetReference = AssetMedia & { label?: string; sourceKey?: string };
 export const giantScaleLabel = "巨物与宏大场景";
 export const sceneScaleAnchorLimit = 600;
 export type SceneScale = { anchors: string };
@@ -19,6 +23,7 @@ export interface CameraCapture {
   point: [number, number];
   target: [number, number];
   lens: number;
+  direction?: CameraDirection;
   marked: AssetMedia;
   crop?: AssetMedia; composite?: AssetMedia;
 }
@@ -29,9 +34,15 @@ export interface AssetRecord {
 }
 export interface AssetEntry {
   id: string; kind: AssetKind; name: string; prompt: string; records: AssetRecord[];
-  parentId?: string; defaultChildId?: string; adopted?: string; reference?: AssetMedia; capture?: CameraCapture;
+  imageModelKey?: string;
+  referenceUses?: ReferenceUses;
+  parentId?: string; defaultChildId?: string; adopted?: string; reference?: AssetMedia; references?: AssetReference[]; capture?: CameraCapture;
   sceneScale?: SceneScale; sheetOrientation?: SheetOrientation;
   voice?: { sex: string; age: string; tone: string; audio?: AssetMedia };
+}
+
+export function assetReferences(entry: AssetEntry): AssetReference[] {
+  return entry.references ?? (entry.reference ? [entry.reference] : []);
 }
 
 export function newAssetEntry(kind: AssetKind, name: string, parentId?: string): AssetEntry {
@@ -217,18 +228,18 @@ export function shotAssetOptions(project: BoardProject) {
 
 export function groupBoardAssetReferences(assets: BoardAsset[]) {
   const references: { asset: BoardAsset; names: string[] }[] = [];
-  const characterSheets = new Map<string, string[]>();
+  const files = new Map<string, string[]>();
   for (const asset of assets) {
-    // 历史分镜可能同时绑定同一张角色表的多个视角 ID。
-    const sheet = asset.kind === "character" && asset.mimeType.startsWith("image/") ? asset.path : undefined;
-    const names = sheet ? characterSheets.get(sheet) : undefined;
+    // 多格可能以不同素材名称引用同一份媒体，保留所有名称用于上游编号。
+    const key = JSON.stringify([asset.path, asset.mimeType]);
+    const names = files.get(key);
     if (names) {
       if (!names.includes(asset.name)) names.push(asset.name);
       continue;
     }
     const group = { asset, names: [asset.name] };
     references.push(group);
-    if (sheet) characterSheets.set(sheet, group.names);
+    files.set(key, group.names);
   }
   return references;
 }
@@ -255,9 +266,19 @@ export function renameAssetReferences(project:BoardProject,entry:AssetEntry) {
   for(const e of project.assetCatalog??[]) if(e.id===entry.id || e.parentId===entry.id)
     for(const r of e.records) r.ids.forEach((id,i)=>names.set(id,assetReferenceName(project,e,i,r.ids.length===1)));
   const oldLabels=Array.from(new Set(project.assets.map(a=>a.name))).filter(Boolean).sort((a,b)=>b.length-a.length);
+  const visible = new Set(availableAssets(project).map(asset => asset.id));
   for(const ep of project.episodes) for(const sc of ep.scenes) for(const shot of sc.shots){
     const replaced=new Map<string,string>();
-    for(const a of project.assets) if(shot.refs.includes(a.id) && names.has(a.id)) replaced.set(a.name,names.get(a.id)!);
+    const bound = new Set([...shot.refs, shot.frames.first, shot.frames.last]);
+    const choices = project.assets.filter(asset => visible.has(asset.id) || bound.has(asset.id));
+    for (const asset of choices) {
+      const next = names.get(asset.id);
+      if (!next || next === asset.name) continue;
+      // 独立视频提示词可以直接键入 @，同名时只跟随本镜已明确绑定的版本。
+      const sameName = choices.filter(item => item.name === asset.name);
+      const linked = sameName.filter(item => bound.has(item.id));
+      if ((linked.length ? linked : sameName).every(item => names.get(item.id) === next)) replaced.set(asset.name, next);
+    }
     if(!replaced.size)continue;
     const update=(s:string)=>s.split("@").map((part,i)=>{
       if(!i)return part;
@@ -266,7 +287,18 @@ export function renameAssetReferences(project:BoardProject,entry:AssetEntry) {
     }).join("");
     shot.prompt=update(shot.prompt);
     if (shot.imagePrompt) shot.imagePrompt=update(shot.imagePrompt);
-    for(const f of shot.segments)f.scene=update(f.scene);
+    if (shot.video?.promptOverride !== undefined) shot.video.promptOverride = update(shot.video.promptOverride);
+    for (const frame of shot.segments) {
+      frame.scene = update(frame.scene);
+      frame.camera = update(frame.camera);
+      if (frame.shotSize) frame.shotSize = update(frame.shotSize);
+      if (frame.note) frame.note = update(frame.note);
+      if (frame.directing) {
+        const design = { ...frame.directing };
+        for (const field of Object.keys(design) as (keyof typeof design)[]) design[field] = update(design[field]);
+        if (isFrameDirecting(design)) frame.directing = design;
+      }
+    }
   }
   for(const a of project.assets)if(names.has(a.id))a.name=names.get(a.id)!;
 }
@@ -280,13 +312,19 @@ export function validAssetCatalog(value: unknown, assets: Set<string>): boolean 
   const coords = (a: unknown, n: number): a is number[] => Array.isArray(a) && a.length === n && a.every(v => Number.isFinite(v) && v >= 0 && v <= 1);
   const capture = (c: unknown) => obj(c) && typeof c.source === "string" && coords(c.box, 4) && c.box[2]! > 0 && c.box[3]! > 0 &&
     c.box[0]! + c.box[2]! <= 1.00001 && c.box[1]! + c.box[3]! <= 1.00001 && coords(c.point, 2) && coords(c.target, 2) &&
-    [24,35,50,85].includes(Number(c.lens)) && media(c.marked) && (c.crop===undefined || media(c.crop)) && (c.composite===undefined || media(c.composite));
+    cameraLenses.includes(Number(c.lens)) && validCameraDirection(c.direction) &&
+    media(c.marked) && (c.crop===undefined || media(c.crop)) && (c.composite===undefined || media(c.composite));
   const keys = new Map<string, AssetKind>();
   for (const e of value) {
     if (!obj(e) || typeof e.id !== "string" || !e.id || keys.has(e.id) || typeof e.kind !== "string" || !Object.hasOwn(entryLabels, e.kind) ||
       typeof e.name !== "string" || typeof e.prompt !== "string" || !Array.isArray(e.records) ||
+      (e.imageModelKey !== undefined && typeof e.imageModelKey !== "string") ||
+      !validReferenceUses(e.referenceUses) ||
       !sceneScale(e.sceneScale, e.kind) || (e.sheetOrientation !== undefined && (e.kind !== "character" || !validOrientation(e.sheetOrientation))) ||
-      (e.reference !== undefined && !media(e.reference)) || (e.capture !== undefined && !capture(e.capture)) ||
+      (e.reference !== undefined && !media(e.reference)) ||
+      (e.references !== undefined && (!Array.isArray(e.references) || !e.references.every(ref => obj(ref) && media(ref) &&
+        (ref.label === undefined || typeof ref.label === "string") && (ref.sourceKey === undefined || typeof ref.sourceKey === "string")))) ||
+      (e.capture !== undefined && !capture(e.capture)) ||
       (e.voice !== undefined && (!obj(e.voice) || [e.voice.sex,e.voice.age,e.voice.tone].some(s => typeof s !== "string") ||
         (e.voice.audio !== undefined && !media(e.voice.audio,"audio/"))))) return false;
     keys.set(e.id, e.kind as AssetKind);

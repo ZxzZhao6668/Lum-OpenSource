@@ -1,6 +1,22 @@
 <template>
   <div class="providerList">
+    <div class="providerActions">
+      <el-button class="addButton" :icon="IconPlus" @click="openProvider">添加供应商</el-button>
+      <el-button class="addButton" :icon="IconSettings" @click="openCustomProvider()">添加自定义供应商</el-button>
+      <mcpModelAccess kind="chat" />
+    </div>
     <div class="itemList">
+      <el-card v-if="codexTextModels.length" class="providerItem" shadow="never">
+        <div class="providerHeader">
+          <div class="providerInfo">
+            <div class="providerHeading">
+              <el-text class="providerName" tag="strong">Codex</el-text>
+              <el-tag size="small" type="info" effect="plain">本机</el-tag>
+            </div>
+            <el-text class="providerId" size="small" type="info">使用本机 Codex 登录。可在通用设置中选择默认模型和推理档位，也可在画布节点单独选择。</el-text>
+          </div>
+        </div>
+      </el-card>
       <el-card v-for="item in customProviders" :key="item.id" class="providerItem" shadow="never">
         <div class="providerHeader">
           <div v-if="item.icon" class="providerMark" aria-hidden="true">
@@ -27,11 +43,6 @@
         </div>
       </el-card>
     </div>
-    <div class="providerActions">
-      <el-button class="addButton" :icon="IconPlus" @click="openProvider">添加供应商</el-button>
-      <el-button class="addButton" :icon="IconSettings" @click="openCustomProvider()">添加自定义供应商</el-button>
-      <mcpModelAccess kind="chat" />
-    </div>
     <component :is="addProviderDialog" v-model="providerDialogVisible" />
     <component :is="addCustomProviderDialog" v-model="customProviderDialogVisible" :provider="editingProvider" />
   </div>
@@ -40,7 +51,7 @@
 <script setup lang="ts">
 import { defineAsyncComponent, ref, shallowRef, type Component } from "vue";
 import { ElMessage } from "element-plus";
-import { customProviders, saveSettings, type CustomProvider } from "@/stores/settings";
+import { codexTextModels, customProviders, saveSettings, type CustomProvider } from "@/stores/settings";
 import { IconPlus, IconSettings, IconEdit, IconTrash } from "@tabler/icons-vue";
 import { languageProviders } from "@lum/providers";
 import mcpModelAccess from "../pluginMarket/mcpModelAccess.vue";

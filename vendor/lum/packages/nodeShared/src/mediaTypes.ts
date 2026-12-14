@@ -11,7 +11,27 @@ export function getMediaMimeType(file: Pick<File, "name" | "type">) {
   return !type || type === "application/octet-stream" ? mediaMimeTypes[file.name.split(".").at(-1)?.toLowerCase() ?? ""] ?? type : type;
 }
 
+export function videoDownloadName(label: string | undefined, file?: { url: string; mimeType: string }) {
+  if (!file) return undefined;
+  const sourceName = file.url.split(/[\\/]/).at(-1) ?? "";
+  const sourceExt = /\.([a-z0-9]{1,10})$/i.exec(sourceName)?.[1]?.toLowerCase();
+  const mime = file.mimeType.split(";")[0]?.trim().toLowerCase();
+  const mimeExt = Object.keys(mediaMimeTypes).find(ext => mediaMimeTypes[ext] === mime && mime?.startsWith("video/"));
+  const extension = sourceExt && mediaMimeTypes[sourceExt]?.startsWith("video/") ? sourceExt : mimeExt || sourceExt;
+  const suffix = extension ? "." + extension : "";
+  const name = (label?.trim() || sourceName || "视频").replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_").replace(/[. ]+$/, "");
+  const stem = name.replace(/\.([a-z0-9]{1,10})$/i, (ending, ext: string) =>
+    ext.toLowerCase() === extension || (extension && mediaMimeTypes[ext.toLowerCase()]?.startsWith("video/")) ? "" : ending);
+  const safeStem = /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\s*\.|$)/i.test(stem.trimEnd()) ? "_" + stem : stem;
+  // 为扩展名留出空间，同时满足桌面保存框和文件系统的名称长度限制。
+  const { read } = new TextEncoder().encodeInto(safeStem, new Uint8Array(240 - suffix.length));
+  return (safeStem.slice(0, read).replace(/[. ]+$/, "") || "视频") + suffix;
+}
+
 export type ReferenceImageInfo = { width?: number; height?: number; sizeBytes: number };
+export type ReplaceNodeImage = (file: File, signal: AbortSignal) => Promise<void>;
+export type OpenNodeImagePicker = (nodeId: string, apply: ReplaceNodeImage, signal: AbortSignal) => void;
+export const nodeImageSizeLimit = 100 * 1024 ** 2;
 export const seedanceImageBytesLimit = 30 * 1024 ** 2;
 
 export function isSeedance25Model(model: { modelId: string; label?: string }) {

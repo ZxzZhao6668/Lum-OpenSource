@@ -38,6 +38,7 @@
             <option v-for="model in analysisModels" :key="model.key" :value="model.key">{{ model.label }}</option>
           </select>
         </label>
+        <slot name="thinking" :disabled="captureLocked" />
         <button type="button" :disabled="!analysis && (!url || !analysisModel || captureLocked)"
           @click="analysis ? stopAnalysis() : analyzeOverview()">{{ analysis ? '停止分析' : 'AI 分析机位' }}</button>
         <span v-if="analysis" class="analysisStatus" role="status">{{ analysisHasContent ? '正在分析分镜与片场总览…' : '正在分析片场总览…' }}</span>
@@ -62,11 +63,9 @@
         </ul>
         <div class="analysisControls suggestionActions">
           <label>生图模型
-            <select :value="imageModel" :disabled="captureLocked || !imageModels.length"
+            <select :value="imageModel" :disabled="captureLocked || imageModels.every(model => model.disabled)"
               @change="emit('selectImageModel', ($event.target as HTMLSelectElement).value)">
-              <option v-if="!imageModels.length" value="">未配置生图模型</option>
-              <option v-else-if="!imageModel" value="">请选择生图模型</option>
-              <option v-for="model in imageModels" :key="model.key" :value="model.key">{{ model.label }}</option>
+              <option v-for="model in imageModels" :key="model.key" :value="model.key" :disabled="model.disabled">{{ model.label }}</option>
             </select>
           </label>
           <label>分辨率
@@ -77,7 +76,7 @@
             </select>
           </label>
           <span class="analysisStatus" aria-live="polite">已选 {{ selectedSuggestions.length }} 个机位 · 每机位 {{ imageCount }} 张 · 共 {{ selectedSuggestions.length * imageCount }} 张</span>
-          <button type="button" class="confirm" :disabled="captureLocked || !imageReady || !imageModel || !selectedSuggestions.length"
+          <button type="button" class="confirm" :disabled="captureLocked || !imageReady || !imageModelAvailable || !selectedSuggestions.length"
             @click="submitSuggestions">{{ queueBusy ? '正在新增机位…' : '新增机位并生图' }}</button>
         </div>
         <p v-if="queueError" class="captureError" role="alert">{{ queueError }}</p>
@@ -85,11 +84,14 @@
       </section>
       <footer class="captureFooter">
         <div class="captureControls">
-          <label>焦段 <select v-model.number="lens" :disabled="busy"><option v-for="mm in [24,35,50,85]" :key="mm" :value="mm">{{ mm }} mm</option></select></label>
+          <label>焦段 <select v-model.number="lens" :disabled="busy"><option v-for="mm in cameraLenses" :key="mm" :value="mm">{{ mm }} mm</option></select></label>
+          <boardCameraDirectionEditor :modelValue="direction" :lens="lens" :ratio="ratio" :disabled="captureLocked" :canAttach="canAttach"
+            @update:modelValue="applyDirection" />
           <button v-if="manualBox" type="button" :disabled="busy" @click="manualBox=undefined">清除框选</button>
         </div>
         <button type="button" class="confirm" :disabled="!url || !ready || busy || !!gesture || queueBusy" @click="confirm">{{ busy ? '正在保存取景…' : '取景' }}</button>
       </footer>
+      <small v-if="direction">画面要求随本次取景保存。批量新增机位各自使用 AI 建议。</small>
     </div>
   </el-dialog>
 </template>
@@ -99,6 +101,8 @@ import { computed, onScopeDispose, ref, shallowRef, useId, watch } from "vue";
 import { IconCamera, IconCrosshair } from "@tabler/icons-vue";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 import { markCameraImage, type CameraDraft } from "./boardAssetImages";
+import boardCameraDirectionEditor from "./boardCameraDirectionEditor.vue";
+import { cameraLenses, type CameraDirection } from "./boardCameraDirection";
 import type { AssetRecord, CameraCapture } from "./boardAssetCatalog";
 import type { CameraSuggestion } from "./boardCameraAnalysis";
 import { automaticCameraBox, cameraFrustum, cameraRectangle, clampFrameValue, moveCameraFraming, usableCameraAim,
@@ -106,16 +110,28 @@ import { automaticCameraBox, cameraFrustum, cameraRectangle, clampFrameValue, mo
 
 const props=defineProps<{
   directory:string; overview:AssetRecord; previous?:CameraCapture;
+  ratio:string; canAttach:boolean;
   analyze:(shotId:string,signal:AbortSignal)=>Promise<CameraSuggestion[]>;
   analysisModels:{key:string;label:string}[]; analysisModel:string;
   analysisSceneLabel:string; analysisShots:{id:string;label:string;hasContent:boolean}[]; currentShotId:string;
   queueSuggestions:(suggestions:CameraSuggestion[],aspect:number)=>Promise<void>;
-  imageModels:{key:string;label:string}[]; imageModel:string; imageSizes:string[]; imageSize:string; imageCount:number;
+  imageModels:{key:string;label:string;disabled:boolean}[]; imageModel:string; imageModelAvailable:boolean; imageSizes:string[]; imageSize:string; imageCount:number;
 }>();
 const emit=defineEmits<{close:[];capture:[value:CameraCapture];selectModel:[key:string];selectImageModel:[key:string];selectImageSize:[size:string]}>();
 const hintId=useId();
 const old=props.previous?.source===props.overview.id ? props.previous : undefined;
-const lens=ref(old?.lens ?? 35);
+const baseLens=ref(old?.lens ?? 35);
+const direction = ref<CameraDirection | undefined>(old?.direction && { ...old.direction });
+const lens = computed({
+  get: () => direction.value?.lens ?? baseLens.value,
+  set: mm => {
+    if (direction.value) direction.value.lens = mm;
+    else baseLens.value = mm;
+  },
+});
+function applyDirection(value?: CameraDirection) {
+  direction.value = value;
+}
 const point=ref<CameraPoint>(old ? [...old.point] : [.5,.68]);
 const target=ref<CameraPoint|undefined>(old && usableCameraAim(old.point,old.target) ? [...old.target] : undefined);
 const manualBox=ref<CameraBox|undefined>(old ? [...old.box] : undefined);
@@ -166,7 +182,7 @@ watch(analysisShotId,()=>{
     point.value=old ? [...old.point] : [.5,.68];
     target.value=old && usableCameraAim(old.point,old.target) ? [...old.target] : undefined;
     manualBox.value=old ? [...old.box] : undefined;
-    lens.value=old?.lens ?? 35;
+    lens.value=old?.direction?.lens ?? old?.lens ?? 35;
   }
   analysisError.value="";
   setSuggestions([]);
@@ -209,7 +225,7 @@ function previewSuggestion(suggestion:CameraSuggestion) {
   rotating.value=false;
 }
 async function submitSuggestions() {
-  if (captureLocked.value || !imageReady.value || !props.imageModel || !selectedSuggestions.value.length) return;
+  if (captureLocked.value || !imageReady.value || !props.imageModelAvailable || !selectedSuggestions.value.length) return;
   const indices=[...selectedIndices.value];
   const selection=selectedSuggestions.value;
   const source=suggestions.value;
@@ -347,7 +363,8 @@ async function confirm() {
   busy.value=true;
   error.value="";
   try {
-    const view:CameraDraft={box:manualBox.value ?? automaticCameraBox(frustum.value),point:[...point.value],target:[...target.value],lens:lens.value};
+    const view:CameraDraft={box:manualBox.value ?? automaticCameraBox(frustum.value),point:[...point.value],target:[...target.value],lens:baseLens.value};
+    if (direction.value) view.direction = direction.value;
     const images=await markCameraImage(files,image,view);
     if(alive)emit("capture",{...view,source:props.overview.id,...images});
   } catch(cause) {error.value=cause instanceof Error ? cause.message : String(cause);}

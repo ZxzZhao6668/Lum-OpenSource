@@ -17,6 +17,34 @@
     <span v-else class="groupLabel" :tabindex="readOnly ? undefined : 0" :title="readOnly ? data.label || '分组' : `${data.label || '分组'}（双击编辑名称）`" @dblclick.stop="editLabel" @keydown.enter.stop.prevent="editLabel">
       {{ data.label || "分组" }}
     </span>
+    <div v-if="!readOnly && !editingLabel && (selected || marker)" class="tagBox nodrag nopan nowheel"
+      @pointerdown.stop @mousedown.stop @click.stop @dblclick.stop @keydown.stop>
+      <button type="button" class="productionTag" aria-haspopup="dialog" :title="marker || '集场镜管理'" @click="openProduction">{{ marker.replace(/\s/g,'') || '集场镜管理' }}</button>
+      <dialog ref="productionDialog" class="productionDialog" aria-label="集场镜管理" @close="browsing=false">
+        <form @submit.prevent="saveProduction">
+          <h3>集场镜管理</h3>
+          <p>{{ data.label || '分组' }} · 留空可清除编号</p>
+          <div class="numbers">
+            <label v-for="field in productionFields" :key="field.key">{{ field.label }}
+              <input v-model="draft[field.key]" inputmode="numeric" maxlength="5" pattern="[0-9]{0,5}" placeholder="—" />
+            </label>
+          </div>
+          <p v-if="issue" role="alert">{{ issue }}</p>
+          <footer><button type="button" @click="productionDialog?.close()">取消</button><button class="saveTag">保存编号</button></footer>
+        </form>
+        <section v-if="groups.length">
+          <label>跳转分组
+            <select v-model="episodeFilter" aria-label="按集筛选">
+              <option value="">全部集</option>
+              <option v-for="id in episodes" :key="id" :value="id">第 {{ id }} 集</option>
+            </select>
+          </label>
+          <nav><button v-for="item in visibleGroups" :key="item.id" type="button" :aria-current="item.id===props.id" @click="jumpGroup(item.id)">
+            <b>{{ item.marker }}</b> {{ item.label }}
+          </button></nav>
+        </section>
+      </dialog>
+    </div>
     <div v-if="scene && !readOnly" class="sceneActions nodrag nopan" @pointerdown.stop @mousedown.stop @click.stop @dblclick.stop>
       <button type="button" @click="returnToScene">返回写作场次</button>
       <button type="button" aria-haspopup="dialog" @click="openImages">采用到本场分镜</button>
@@ -29,6 +57,10 @@
             <option v-for="image in images" :key="image.id" :value="image.id">{{ image.name }}</option>
           </select>
         </label>
+        <div v-if="picked && directory" class="picked">
+          <mentionThumbnail :key="picked.path" :directory="directory" :thumbnail="{url:picked.path, mimeType:picked.mimeType}" zoomLabel="放大分镜原图" />
+          {{ picked.name }}
+        </div>
         <button v-if="images.length" type="button" :disabled="!chosenImage || adopting" @click="adoptImage">确认为本场新镜头</button>
         <span v-else>将有图片输出的节点拖入此组后可采用。</span>
         <p role="status">{{ receipt }}</p>
@@ -55,6 +87,8 @@
 
 <script setup lang="ts">
 import { computed, inject, nextTick, onBeforeUnmount, ref, shallowRef, watch } from "vue";
+import { useWorkspaceStore } from "@/stores/workspace";
+import mentionThumbnail from "@/components/agent/mentionThumbnail.vue";
 import { embeddedHostOrigin, embeddedProjectId } from "@/lib/embeddedProject";
 import { parseWritingScene, sceneImageOutput } from "../writingScene";
 import { useVueFlow, type GraphNode, type NodeProps } from "@vue-flow/core";
@@ -62,6 +96,8 @@ import { ElMessage } from "element-plus";
 
 const props = withDefaults(defineProps<NodeProps & { readOnly?: boolean }>(), { readOnly: false });
 const flow = useVueFlow();
+const workspace = useWorkspaceStore();
+const directory = computed(()=>workspace.project?.directory);
 const hostOrigin = embeddedHostOrigin();
 const scene = computed(() => {
   if (!hostOrigin || !props.data?.writingScene) return;
@@ -75,8 +111,13 @@ function openImages() {
 }
 const images = computed(() => !scene.value || !showImages.value ? [] : flow.getNodes.value.flatMap(node => {
   const image = sceneImageOutput(flow.getNodes.value, props.id, node.id);
-  return image ? [{ id:node.id, name:image.name }] : [];
+  if (!image) return [];
+  const order=node.data.shotSource?.number;
+  const origin=Number.isSafeInteger(order) && order>0 ? "第 "+order+" 镜" : node.id.slice(-6);
+  return [{ id:node.id, name:image.name+" · "+origin, path:image.path, mimeType:image.mimeType }];
 }));
+const picked = computed(()=>images.value.find(image=>image.id===chosenImage.value));
+watch(chosenImage,()=>{ if(!adopting.value) receipt.value=""; });
 function returnToScene() {
   if (scene.value) window.parent.postMessage({type:"lum:returnWritingScene",scene:{...scene.value}},hostOrigin);
 }
@@ -94,12 +135,61 @@ function adoptImage() {
     cleanup();
     receipt.value = event.data.error || event.data.result?.error || (event.data.result?.shotId ? "已保存到本场分镜：" + event.data.result.name : "未收到采用回执");
   };
-  const timer = setTimeout(() => { cleanup(); receipt.value = "采用回执超时，请返回本场核对或重试"; },120000);
+  const timer = setTimeout(() => { cleanup(); receipt.value = "未收到采用回执，请先返回本场核对，避免重复添加"; },120000);
   window.addEventListener("message", receive); cancelAdoption = cleanup;
   window.parent.postMessage({type:"lum:adoptionRequest",id,method:"sceneImage",groupId:props.id,nodeId:chosenImage.value},hostOrigin);
 }
 onBeforeUnmount(() => cancelAdoption?.());
 const batchHistory = inject<((action: () => Promise<void>) => Promise<void>) | undefined>("batchCanvasHistory", undefined);
+const productionFields = [
+  {key:"episode",label:"集"}, {key:"scene",label:"场"}, {key:"start",label:"起始镜号"}, {key:"end",label:"结束镜号"}
+] as const;
+type Production = Record<typeof productionFields[number]["key"],string>;
+function numbers(data?:Partial<Production>): Production {
+  const read = (key:keyof Production) => /^\d{1,5}$/.test(String(data?.[key] ?? "")) ? String(data![key]) : "";
+  return {episode:read("episode"),scene:read("scene"),start:read("start"),end:read("end")};
+}
+function describe(value:Production) {
+  return [value.episode && "第 "+value.episode+" 集", value.scene && value.scene+" 场",
+    value.start && value.start+(value.end && value.end!==value.start ? "–"+value.end : "")+" 镜"].filter(Boolean).join(" · ");
+}
+const marker = computed(()=>describe(numbers(props.data.production)));
+const productionDialog = ref<HTMLDialogElement>();
+const browsing = ref(false), issue = ref(""), episodeFilter = ref("");
+const draft = ref(numbers());
+const groups = computed(()=>!browsing.value ? [] : flow.getNodes.value.flatMap(node=>{
+  if(node.type!=="canvasGroup" || !node.data.production) return [];
+  const tag=numbers(node.data.production), label=describe(tag);
+  return label ? [{id:node.id,tag,marker:label,label:String(node.data.label || "分组")}] : [];
+}).sort((a,b)=>{
+  for(const {key} of productionFields){
+    const diff=Number(a.tag[key] || Infinity)-Number(b.tag[key] || Infinity);
+    if(diff) return diff;
+  }
+  return a.label.localeCompare(b.label,"zh-CN",{numeric:true});
+}));
+const episodes = computed(()=>[...new Set(groups.value.map(row=>row.tag.episode).filter(Boolean))]);
+const visibleGroups = computed(()=>groups.value.filter(item=>!episodeFilter.value || item.tag.episode===episodeFilter.value));
+function openProduction() {
+  draft.value=numbers(props.data.production);
+  episodeFilter.value=issue.value="";
+  browsing.value=true;
+  productionDialog.value?.showModal();
+}
+async function saveProduction() {
+  if(props.readOnly || !flow.findNode(props.id)) return;
+  const tag=numbers(draft.value);
+  if(tag.end && (!tag.start || Number(tag.end)<Number(tag.start))) {issue.value="请填写起始镜号，结束镜号不能早于起始镜号";return;}
+  const commit = async()=>{ flow.updateNodeData(props.id,{production:describe(tag) ? tag : undefined}); };
+  try {
+    await (batchHistory ? batchHistory(commit) : commit());
+    productionDialog.value?.close();
+  } catch {issue.value="编号保存失败，请重试"; }
+}
+async function jumpGroup(id:string){
+  productionDialog.value?.close();
+  if(flow.findNode(id)) await flow.fitView({nodes:[id],padding:.25,maxZoom:1.15,duration:240});
+}
 const editingLabel = ref(false);
 const labelDraft = ref("");
 const labelInput = ref<HTMLInputElement>();
@@ -285,6 +375,32 @@ watch(
     &.bottomLeft { bottom: -5px; left: -5px; cursor: nesw-resize; }
     &.bottomRight { bottom: -5px; right: -5px; cursor: nwse-resize; }
   }
+  &:has(.tagBox) .groupLabel { max-width: 48%; }
+  .tagBox {
+    position:absolute;right:0;bottom:calc(100% + 7px);max-width:51%;font-size:12px;
+    button, input, select {
+      font:inherit;border-radius:6px;border:1px solid var(--el-border-color);background:var(--el-bg-color);
+      color:var(--el-text-color-primary);padding:6px 9px;
+    }
+    button {cursor:pointer;}
+    button:hover, [aria-current=true] {border-color:var(--el-color-primary);}
+    .productionTag {max-width:100%;padding:3px 8px;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;}
+  }
+  .productionDialog {
+    border:1px solid var(--el-border-color);border-radius:14px;padding:22px;width:min(430px,86vw);
+    background:var(--el-bg-color);color:var(--el-text-color-primary);font-size:14px;
+    &::backdrop { background:rgb(0 0 0 / .48); }
+    h3 {margin:0;} p {overflow-wrap:anywhere;color:var(--el-text-color-secondary);}
+    [role=alert]{color:var(--el-color-danger);}
+    .numbers {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;}
+    input {display:block;width:100%;margin-top:6px;box-sizing:border-box;}
+    footer {display:flex;gap:10px;justify-content:flex-end;margin:18px 0 0;}
+    button.saveTag {background:var(--el-color-primary);color:var(--el-bg-color);}
+    section{margin-top:16px;padding-top:12px;border-top:1px solid var(--el-border-color);}
+    nav{display:grid;gap:6px;max-height:35vh;overflow-y:auto;margin-top:10px;}
+    nav button{text-align:left;overflow-wrap:anywhere;} b{margin-right:.8em;}
+  }
+  .picked{display:flex;gap:8px;align-items:center;max-width:400px;overflow-wrap:anywhere;padding:10px 0;}
   .sceneActions {
     position: absolute;
     z-index: 2;

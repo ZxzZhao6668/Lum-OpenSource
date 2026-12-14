@@ -1,6 +1,11 @@
 <template>
   <aside ref="sidebarElement" class="assetSidebar nodrag nopan nowheel" aria-label="资产管理" @dblclick.stop @contextmenu.stop>
-    <el-segmented v-model="tab" class="sidebarTabs" :options="tabOptions" size="small" aria-label="资产管理视图" />
+    <div class="sidebarHeader">
+      <el-segmented v-model="tab" class="sidebarTabs" :options="tabOptions" size="small" aria-label="资产管理视图" />
+      <el-button class="toolbarButton" text aria-label="收起资产管理" title="收起资产管理" @click="visible = false">
+        <icon-arrow-bar-to-left :size="18" />
+      </el-button>
+    </div>
     <projectImages v-if="tab === 'project' && directory" :key="directory" :directory="directory" />
     <template v-else>
     <div class="sidebarToolbar">
@@ -29,7 +34,7 @@
           :key="row.node.id"
           class="sidebarRow"
           :class="{ groupRow: row.kind === 'group', active: row.node.selected }"
-          :style="{ paddingLeft: `${10 + row.depth * 22 + (tab === 'canvas' && row.kind !== 'group' ? 28 : 0)}px` }"
+          :style="{ paddingLeft: `min(${10 + row.depth * 22 + (tab === 'canvas' && row.kind !== 'group' ? 28 : 0)}px, 40%)` }"
           role="treeitem"
           tabindex="0"
           :aria-expanded="row.kind === 'group' ? !collapsed.has(row.node.id) : undefined"
@@ -52,9 +57,6 @@
       <p v-if="!rows.length" class="sidebarEmpty">{{ query.trim() || kindFilter !== 'all' ? '没有匹配的节点' : tab === 'assets' ? '还没有生成或导入的图片、视频、音频' : '画布上还没有节点' }}</p>
     </el-scrollbar>
     <footer class="sidebarFooter">
-      <el-button class="toolbarButton" text aria-label="收起资产管理" title="收起资产管理" @click="visible = false">
-        <icon-arrow-bar-to-left :size="18" />
-      </el-button>
       <span>{{ tab === 'assets' ? t`共 ${rows.length} 项资产` : t`共 ${nodeCount} 节点` }}</span>
     </footer>
     </template>
@@ -200,7 +202,7 @@ async function locateNode(node: GraphNode) {
   z-index: 5;
   display: flex;
   flex-direction: column;
-  width: var(--assetSidebarWidth);
+  width: min(100%, var(--assetSidebarWidth));
   // 顶部留给左上角的工作区菜单和画布菜单。
   padding: 62px 0 0;
   border-right: 1px solid var(--el-border-color-light);
@@ -209,20 +211,34 @@ async function locateNode(node: GraphNode) {
   box-sizing: border-box;
   cursor: default;
 
+  @container canvasWorkspace (max-width: 720px) { bottom: 108px; padding-top: 99px; }
+  .sidebarHeader {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 0 12px 12px;
+  }
+
   .sidebarTabs {
-    align-self: flex-start;
-    margin: 0 12px 10px;
-    padding: 0;
+    min-width: 0;
+    padding: 3px;
     --el-border-radius-base: var(--ui-radius-large);
-    --el-segmented-bg-color: transparent;
+    --el-segmented-bg-color: var(--lum-panel);
     --el-segmented-color: var(--el-text-color-secondary);
-    --el-segmented-item-selected-color: var(--el-text-color-primary);
-    --el-segmented-item-selected-bg-color: var(--el-fill-color-dark);
-    --el-segmented-item-hover-bg-color: var(--el-fill-color-light);
-    font-size: 14px;
+    --el-segmented-item-selected-color: var(--lum-link);
+    --el-segmented-item-selected-bg-color: var(--lum-accent-soft);
+    --el-segmented-item-hover-bg-color: var(--lum-hover);
+    font-size: 13px;
     font-weight: 600;
 
-    :deep(.el-segmented__item) { padding: 4px 14px; }
+    :deep(.el-segmented__item) { padding: 4px 12px; }
+  }
+
+  @container canvasWorkspace (max-width: 310px) {
+    .sidebarHeader { gap: 2px; padding-inline: 6px; }
+    .sidebarTabs :deep(.el-segmented__item) { padding-inline: 6px; }
+    .sidebarHeader .toolbarButton { flex-shrink: 0; }
   }
 
   .sidebarToolbar {
@@ -232,6 +248,7 @@ async function locateNode(node: GraphNode) {
     padding: 6px 12px;
     border-top: 1px solid var(--el-border-color-lighter);
     border-bottom: 1px solid var(--el-border-color-lighter);
+    [aria-pressed="true"] { color: var(--lum-link); background: var(--lum-accent-soft); }
 
     .filterButton {
       height: 28px;
@@ -272,7 +289,7 @@ async function locateNode(node: GraphNode) {
 
       &:hover { background: var(--el-fill-color-light); }
       &:focus-visible { outline: 2px solid var(--el-color-primary-light-3); outline-offset: -2px; }
-      &.active { background: var(--el-color-primary-light-9); }
+      &.active { background: var(--lum-accent-soft); color: var(--lum-link); box-shadow: inset 2px 0 var(--lum-link); }
       &.groupRow { font-weight: 600; }
 
       .rowToggle {
@@ -328,8 +345,8 @@ async function locateNode(node: GraphNode) {
   .sidebarFooter {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    height: 46px;
+    height: 36px;
+    flex-shrink: 0;
     padding: 0 14px 0 12px;
     border-top: 1px solid var(--el-border-color-lighter);
     color: var(--el-text-color-secondary);

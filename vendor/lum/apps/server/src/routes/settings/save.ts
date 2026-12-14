@@ -5,16 +5,22 @@ import { validateFields } from "@/lib/middleware";
 import { success } from "@/lib/responseFormat";
 import { maxSystemPromptLength } from "@/agent/runtime/prompt";
 import { t } from "@/lib/i18n";
+import { thinkingLevels } from "@/lib/modelReasoning";
 import { providerSchema } from "@/utils/ai";
 import { nodeToolPermissionsSchema } from "@lum/tool-canvas/runtime";
 
 const router = Router();
 let saveQueue = Promise.resolve();
+const defaultModel = z.object({ providerId: z.string().min(1).max(256), modelId: z.string().min(1).max(1024) });
 
 export default router.put("/", validateFields({ settings: z.record(z.string(), z.json()).and(z.object({
   agentSystemPrompt: z.string().max(maxSystemPromptLength, { error: () => t`系统提示词不能超过 ${maxSystemPromptLength} 个字符` }).optional(),
   agentNodeTools: nodeToolPermissionsSchema.optional(),
-  modelDefaults: z.object({language:z.object({providerId:z.string().min(1).max(256),modelId:z.string().min(1).max(1024)}).nullable().optional(),image:z.object({providerId:z.string().min(1).max(256),modelId:z.string().min(1).max(1024)}).nullable().optional(),video:z.object({providerId:z.string().min(1).max(256),modelId:z.string().min(1).max(1024)}).nullable().optional(),imageUpscale:z.object({providerId:z.string().min(1).max(256),modelId:z.string().min(1).max(1024)}).nullable().optional(),videoUpscale:z.object({providerId:z.string().min(1).max(256),modelId:z.string().min(1).max(1024)}).nullable().optional(),videoEdit:z.object({providerId:z.string().min(1).max(256),modelId:z.string().min(1).max(1024)}).nullable().optional()}).optional(),
+  modelDefaults: z.object({
+    language: defaultModel.extend({ thinkingLevel: z.enum(thinkingLevels).optional() }).nullish(),
+    image: defaultModel.nullish(), video: defaultModel.nullish(),
+    imageUpscale: defaultModel.nullish(), videoUpscale: defaultModel.nullish(), videoEdit: defaultModel.nullish(),
+  }).optional(),
   customProviders: z.array(providerSchema.extend({
     id: z.string().min(1), label: z.string(),
   })).optional(),
@@ -40,7 +46,7 @@ export default router.put("/", validateFields({ settings: z.record(z.string(), z
     else u.conf.set("settings", settings);
     await u.mcpRuntime.reloadMcpRuntime();
     return { customProviders: settings.customProviders ?? [], mediaProviderConfigs: settings.mediaProviderConfigs ?? {},
-      aiModels: u.ai.listAiModels(), nodeMenu: u.conf.get("settings.general.nodeMenu") ?? null };
+      aiModels: await u.ai.listAiModels(u.workspace.isLocalCodexRequest(req)), nodeMenu: u.conf.get("settings.general.nodeMenu") ?? null };
   });
   saveQueue = saving.then(() => {}, () => {});
   res.json(success(await saving, "设置已保存"));

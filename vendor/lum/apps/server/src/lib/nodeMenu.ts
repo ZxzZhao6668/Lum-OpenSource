@@ -65,13 +65,11 @@ export function resolveNodeMenu(saved: NodeMenuItem[], nodes: { type: string; la
   }
   updateLabels(items);
   const order: Record<string, number> = { "remote-textNode": 0, "remote-imageNode": 1, "remote-videoNode": 2, "remote-audioNode": 3 };
-  // 保留旧画布和胶卷预演对 3D 导演台的依赖。空白画布的白模预演入口使用 TrumanMap。
-  // 只影响没有保存过位置的节点；在设置的节点菜单里取消隐藏后以用户的设置为准。
-  const hiddenByDefault = new Set(["remote-director3dNode"]);
+  // 日常白模入口保留 TrumanMap，精细预演可从导出创建，已有菜单选择保持不变。
   for (const node of [...nodes].sort((left, right) => (order[left.type] ?? 4) - (order[right.type] ?? 4) || left.type.localeCompare(right.type))) {
     if (existing.has(node.type)) continue;
     existing.add(node.type);
-    items.push({ id: `node:${node.type}`, type: node.type, label: node.label, hidden: hiddenByDefault.has(node.type) });
+    items.push({ id: `node:${node.type}`, type: node.type, label: node.label, hidden: node.type === "remote-director3dNode" });
   }
   return items;
 }

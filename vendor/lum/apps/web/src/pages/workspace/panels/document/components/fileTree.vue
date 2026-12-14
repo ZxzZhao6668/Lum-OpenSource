@@ -1,7 +1,7 @@
 <template>
   <aside class="fileTree" aria-label="工作区文件">
     <header class="treeHeader" :class="{ dropTarget: dropTargetKey === 'root' }" @dragover.stop="dragOver($event, rootItem)" @dragleave="dragLeave" @drop.stop="dropFiles($event, rootItem)">
-      <span class="treeTitle"><icon-folder :size="16" aria-hidden="true" />工作区文件</span>
+      <span class="treeTitle"><icon-folder :size="18" aria-hidden="true" />工作区文件</span>
       <span class="treeActions">
         <el-button text circle size="small" :disabled="!directory || creating || busy" aria-label="新建文件" title="在当前目录新建文件" @click="createEntry(false)">
           <icon-file-plus :size="15" aria-hidden="true" />
@@ -28,10 +28,14 @@
     <el-alert v-if="loadError" class="loadError" :title="loadError" type="error" :closable="false" showIcon />
     <div ref="treeContent" v-loading="searching" class="treeContent" :class="{ dropTarget: dropTargetKey === 'root' }" role="tree" aria-label="工作区文件树" :aria-multiselectable="multiple" :aria-busy="searching || loadingKeys.size > 0" :aria-activedescendant="activeRowId" tabindex="0" @contextmenu.prevent="openBackgroundMenu" @keydown="onTreeKeydown" @pointerdown="locatingKey = undefined" @wheel.passive="locatingKey = undefined" @touchstart.passive="locatingKey = undefined"
       @dragover.stop="dragOver($event, rootItem)" @dragleave="dragLeave" @drop.stop="dropFiles($event, rootItem)">
-      <div v-if="directory && !treeRows.length && !loadingKeys.size && !searching" class="emptyTree">{{ searchTerm.trim() ? '没有匹配的文件或节点' : '暂无文件' }}</div>
-      <div class="treeRows" :style="{ height: `${treeVirtualizer.getTotalSize()}px` }">
+      <div v-if="directory && !treeRows.length && !loadingKeys.size && !searching && !loadError" class="emptyTree" role="status">
+        <icon-file-search v-if="searchTerm.trim()" :size="24" aria-hidden="true" />
+        <icon-folder-open v-else :size="24" aria-hidden="true" />
+        {{ searchTerm.trim() ? '没有匹配的文件或节点' : '暂无文件' }}
+      </div>
+      <div class="treeRows" :style="{ height: `${treeVirtualizer.getTotalSize()}px`, '--tree-row-height': `${rowHeight}px` }">
         <div v-for="{ row, data, index, start } in visibleRows" :id="`${treeId}-${index}`" :key="row.item.key" class="treeRow" :class="{ current: currentKey === row.item.key, focused: focusedItem?.key === row.item.key, dropTarget: dropTargetKey === row.item.key }" :data-key="row.item.key"
-          :style="{ transform: `translateY(${start}px)`, paddingLeft: `${(row.level - 1) * 16}px` }" role="treeitem" :aria-label="row.item.displayLabel || row.item.name" :aria-level="row.level" :aria-posinset="row.position" :aria-setsize="row.size"
+          :style="{ transform: `translateY(${start}px)`, paddingLeft: `min(${(row.level - 1) * 16}px, 38%)` }" role="treeitem" :aria-label="row.item.displayLabel || row.item.name" :aria-level="row.level" :aria-posinset="row.position" :aria-setsize="row.size"
           :aria-expanded="!row.item.isLeaf ? expandedSet.has(row.item.key) : undefined" :aria-selected="currentKey === row.item.key" :aria-checked="multiple && row.item.type !== 'node' ? checkedKeys.has(row.item.key) : undefined"
           :draggable="!busy && !creating && row.item.type !== 'node'"
           @dragstart.stop="startDrag($event, row.item)" @dragend.stop="clearDrag" @dragover.stop="dragOver($event, row.item)" @dragleave.stop="dragLeave" @drop.stop="dropFiles($event, row.item)"
@@ -56,7 +60,7 @@
         </div>
       </div>
     </div>
-    <el-dropdown ref="menu" trigger="contextmenu" virtualTriggering :virtualRef="menuAnchor" placement="bottom-start" :showArrow="false" @command="command => handleCommand(command)">
+    <el-dropdown ref="menu" popperClass="documentActions" trigger="contextmenu" virtualTriggering :virtualRef="menuAnchor" placement="bottom-start" :showArrow="false" @command="command => handleCommand(command)">
       <template #dropdown>
         <el-dropdown-menu v-if="menuItem" class="fileActionMenu" :aria-label="menuItem.name">
           <el-dropdown-item v-if="menuItem.type === 'node'" command="focusNode" :disabled="busy">在画布上聚焦</el-dropdown-item>
@@ -177,6 +181,7 @@ const treeRows = computed<TreeRow[]>(() => {
   append(childrenByKey.get("root") ?? [], 1);
   return rows;
 });
+const rowHeight = 34;
 const rowIndexes = computed(() => new Map(treeRows.value.map((row, index) => [row.item.key, index])));
 // ACT: 数据与展开状态完整保留，只挂载可见行和少量缓冲；目录仍按需读取。
 const treeVirtualizer = useVirtualizer<HTMLDivElement, HTMLDivElement>(computed(() => {
@@ -185,7 +190,7 @@ const treeVirtualizer = useVirtualizer<HTMLDivElement, HTMLDivElement>(computed(
     count: treeRows.value.length,
     getScrollElement: () => treeContent.value ?? null,
     getItemKey: (index: number) => treeRows.value[index]!.item.key,
-    estimateSize: () => 28,
+    estimateSize: () => rowHeight,
     overscan: 6,
     rangeExtractor: range => {
       const indexes = defaultRangeExtractor(range);
@@ -841,6 +846,7 @@ function loadChildren(item: FileTreeItem): Promise<void> {
 
 <style scoped lang="scss">
 .fileTree {
+  container: directoryTree / inline-size;
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -848,25 +854,48 @@ function loadChildren(item: FileTreeItem): Promise<void> {
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  background: var(--el-bg-color-overlay);
-  color: var(--el-text-color-regular);
+  color: var(--studio-ink);
+  --el-text-color-secondary: var(--studio-muted);
+  --el-text-color-placeholder: var(--studio-muted);
+  --el-text-color-regular: var(--studio-ink);
+  --el-fill-color-light: var(--studio-hover);
+  --el-mask-color: var(--studio-pane);
 
-  .dropTarget { outline: 1px solid var(--el-color-primary); outline-offset: -1px; background: var(--el-color-primary-light-9); }
+  .dropTarget { outline: 2px dashed var(--studio-accent); outline-offset: -2px; background: var(--studio-tint); }
+  .treeHeader, .treeTools {
+    .el-button {
+      flex: none;
+      margin: 0;
+      width: 28px;
+      height: 28px;
+      padding: 0;
+      border-radius: 8px;
+      color: var(--studio-muted);
+      &:enabled:hover { color: var(--studio-accent); background: var(--studio-hover); }
+      &[aria-pressed="true"] { background: var(--studio-tint); color: var(--studio-accent); }
+      &:focus-visible { outline: 2px solid var(--studio-accent); outline-offset: 1px; }
+      &:disabled { opacity: .45; }
+    }
+  }
 
   .treeHeader {
     display: flex;
     align-items: center;
     justify-content: space-between;
     flex-shrink: 0;
-    padding: 8px 10px 6px;
-    font-size: 12px;
+    padding: 12px 12px 10px 16px;
+    gap: 4px;
+    font-size: 15px;
 
     .treeTitle {
       display: flex;
       align-items: center;
       gap: 7px;
-      color: var(--el-text-color-primary);
+      min-width: 0;
+      white-space: nowrap;
+      overflow: hidden;
       font-weight: 600;
+      svg { flex: none; color: var(--studio-accent); }
     }
 
     .treeActions {
@@ -875,11 +904,6 @@ function loadChildren(item: FileTreeItem): Promise<void> {
       gap: 2px;
     }
 
-    .el-button {
-      width: 24px;
-      height: 24px;
-      padding: 0;
-    }
   }
 
   .loadError {
@@ -891,17 +915,34 @@ function loadChildren(item: FileTreeItem): Promise<void> {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 2px;
-    padding: 4px 8px 8px;
-    :deep(.el-input) { flex: 1 1 100%; min-width: 0; margin-bottom: 3px; }
-    :deep(.el-button) { margin-left: 0; flex-shrink: 0; }
+    gap: 6px 4px;
+    padding: 0 12px 8px;
+    margin-bottom: 8px;
+    border-bottom: 1px solid var(--studio-line);
+    :deep(.el-input) {
+      flex: 1 1 174px;
+      min-width: 0;
+      font-size: 13px;
+      .el-input__wrapper {
+        min-height: 32px;
+        border-radius: 9px;
+        padding-inline: 10px;
+        background: var(--studio-soft);
+        box-shadow: inset 0 0 0 1px var(--studio-line);
+        &:hover { background: var(--studio-hover); }
+        &.is-focus { background: var(--studio-paper); box-shadow: inset 0 0 0 1px var(--studio-accent); }
+      }
+    }
+    .el-button:last-child { margin-left: auto; }
   }
   .batchActions {
     display: flex;
     align-items: center;
     gap: 2px;
-    padding: 0 8px 6px;
-    font-size: 11px;
+    flex-wrap: wrap;
+    padding: 0 12px 8px;
+    font-size: 12px;
+    color: var(--studio-accent);
     > span { flex: 1; }
     :deep(.el-button) { margin-left: 0; padding: 4px; }
   }
@@ -910,11 +951,13 @@ function loadChildren(item: FileTreeItem): Promise<void> {
     flex: 1;
     min-height: 0;
     overflow: auto;
-    padding: 0 4px 6px;
+    padding: 0 8px 8px;
     overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: var(--studio-line) transparent;
     outline: none;
 
-    .emptyTree { padding: 18px 8px; text-align: center; font-size: 12px; color: var(--el-text-color-secondary); }
+    .emptyTree { display: grid; justify-items: center; gap: 10px; padding: 24px 8px; text-align: center; font-size: 13px; color: var(--studio-muted); }
     .treeRows { position: relative; width: 100%; }
     .treeRow {
       position: absolute;
@@ -923,31 +966,38 @@ function loadChildren(item: FileTreeItem): Promise<void> {
       display: flex;
       align-items: center;
       width: 100%;
-      height: 28px;
+      height: calc(var(--tree-row-height) - 2px);
       box-sizing: border-box;
       cursor: pointer;
+      border-radius: 8px;
       user-select: none;
-      &:hover { background: var(--el-fill-color-light); }
-      &.current { background: var(--el-color-primary-light-9); }
+      &:hover { background: var(--studio-hover); }
+      &.current {
+        background: var(--studio-tint);
+        color: var(--studio-accent);
+        font-weight: 600;
+        .fileItem svg { color: inherit; }
+        &::before { content: ""; position: absolute; inset: 8px auto 8px 0; width: 3px; border-radius: 2px; background: currentColor; }
+      }
       :deep(.el-checkbox) { height: 28px; margin-right: 7px; }
       .expandIcon {
         display: flex;
         align-items: center;
         justify-content: center;
         width: 24px;
-        height: 28px;
+        height: 100%;
         flex-shrink: 0;
         color: var(--el-text-color-placeholder);
         &.expanded:not(.loading) svg { transform: rotate(90deg); }
         &.loading svg { animation: treeLoading 1s linear infinite; }
       }
     }
-    &:focus-visible .treeRow.focused { outline: 1px solid var(--el-color-primary); outline-offset: -1px; }
+    &:focus-visible .treeRow.focused { outline: 2px solid var(--studio-accent); outline-offset: -2px; }
 
     .fileItem {
       display: flex;
       align-items: center;
-      gap: 7px;
+      gap: 8px;
       flex: 1;
       min-width: 0;
       padding-right: 6px;
@@ -959,15 +1009,26 @@ function loadChildren(item: FileTreeItem): Promise<void> {
         color: var(--el-text-color-secondary);
       }
       .fileIcon { width: 16px; height: 16px; flex-shrink: 0; object-fit: contain; }
-      .nodeId { flex-shrink: 0; color: var(--el-text-color-secondary); font: 10px Consolas, monospace; }
+      .nodeId { flex-shrink: 0; margin-left: auto; color: var(--studio-muted); font: 11px Consolas, monospace; }
 
       .fileName {
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
-        small { margin-left: 8px; color: var(--el-text-color-secondary); font-size: 10px; }
+        small { margin-left: 8px; color: var(--studio-muted); font-size: 11px; }
       }
     }
+  }
+  @container directoryTree (max-width: 326px) {
+    .treeTools :deep(.el-input) { flex-basis: 100%; }
+  }
+  @container directoryTree (max-width: 224px) {
+    .treeHeader { padding-inline: 8px; font-size: 12px; }
+    .treeHeader .el-button { width: 24px; }
+    .treeHeader .treeTitle svg, .treeContent .fileItem .nodeId { display: none; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .treeContent .treeRow .expandIcon.loading svg { animation: none; }
   }
 }
 

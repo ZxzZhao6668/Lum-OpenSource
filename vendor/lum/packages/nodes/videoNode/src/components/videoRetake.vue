@@ -3,12 +3,12 @@
     <div class="retakePanel" @keydown.stop @pointerdown.stop>
       <div v-if="notice" class="notice" role="status">{{ notice }}</div>
       <div v-if="error" class="error" role="alert">{{ error }}</div>
-      <div class="workGrid">
+      <div class="workGrid" :class="{ compareWide: expanded && preview && !boundaryPreview }">
         <section ref="sourcePane" class="sourcePane" aria-label="原片与选区">
           <div class="paneHeading"><strong>{{ node.data.label || '原片' }}</strong><span v-if="source">原片保留 · {{ seconds(source.media.duration) }} 秒</span></div>
           <div v-if="source" class="quiet">{{ source.media.video.displayWidth }} × {{ source.media.video.displayHeight }} · {{ frameRate }} fps（探测平均值） · {{ source.media.audio ? '有音轨' : '无音轨' }}</div>
           <p v-if="sourceError" class="error" role="alert">{{ sourceError }}</p>
-          <videoRetakePreview v-if="source && !sourceError" ref="comparison" :sourceSrc="sourceSrc" :sourceDuration="source.media.video.end" :selection="range"
+          <videoRetakePreview v-if="source && !sourceError" ref="comparison" v-model:expanded="expanded" :frameRate="Number(frameRate) || 0" :sourceSrc="sourceSrc" :sourceDuration="source.media.video.end" :selection="range"
             :candidateSrc="boundaryPreview ? undefined : preview?.src" :candidateStart="preview?.candidate.range.start" :playbackRange="boundaryPreview ?? preview?.attempt.range" />
           <div v-if="preview" class="buttonRow">
             <el-button v-if="preview.attempt.range.start > minimum" size="small" :disabled="!!busy" @click="listenBoundary('start')">试听原片入点</el-button>
@@ -109,6 +109,7 @@
                     <option v-for="item in catalogs?.language ?? []" :key="keyFor(item)" :value="keyFor(item)">{{ item.providerLabel }} · {{ item.label }}{{ item.isDefault ? '（全局默认）' : '' }}</option>
                   </select>
                 </label>
+                <codexThinking v-model="thinkingLevel" :model="languageModel" :disabled="!!busy" />
                 <label class="field">Skill
                   <select v-model="skillMode" aria-label="分析 Skill 模式" @change="skillMode === 'manual' && loadSkills()">
                     <option value="none">不使用 Skill</option>
@@ -148,7 +149,10 @@
         </label>
         <p class="quiet">{{ audioDescription }}</p>
         <p class="quiet">请核对台词、口型、节奏和音效是否仍同步。合成不会添加音乐。</p>
-        <div class="buttonRow"><el-button type="primary" :disabled="!!busy || !!unsavedResult" @click="adopt">确认采用并合成新视频</el-button></div>
+        <div class="buttonRow">
+          <el-button v-if="boundaryPreview" :disabled="!!busy" @click="boundaryPreview = undefined">返回同步对比</el-button>
+          <el-button type="primary" :disabled="!!busy || !!unsavedResult || !!boundaryPreview || !comparison?.ready" @click="adopt">确认采用并合成新视频</el-button>
+        </div>
       </section>
       <div v-if="unsavedResult" class="error" role="alert">新节点尚未确认保存，合成文件已保留。<el-button text :disabled="!!busy" @click="retryResultSave">重新保存结果节点</el-button></div>
 
@@ -209,6 +213,8 @@ import type { NodeMediaModel } from "@lum/nodes-scaffold/nodeAi";
 import type { NodeGenerationTask } from "@lum/node-shared/useNodeGeneration";
 import { requestMediaPromptSkill, type MediaPromptSkill } from "@lum/node-shared/mediaPromptEditing";
 import { parseVideoContinuity } from "@lum/node-shared/videoContinuity";
+import { codexThinkingLevel } from "@lum/node-shared/useTextModel";
+import codexThinking from "@lum/node-shared/codexThinking";
 import { planVideoRetakeRange, type VideoRetakeAudioPolicy, type VideoRetakeCandidate, type VideoRetakeSource, type VideoRetakeSourceIdentity, type VideoRetakeResult, type VideoRetakeTimes } from "../videoRetake";
 import { useVideoRetakeState, validateVideoRetakeRequest, type VideoRetakeAttempt, type VideoRetakeDraft } from "../videoRetakeState";
 import videoRetakePreview from "./videoRetakePreview.vue";
@@ -266,6 +272,8 @@ const skillMode = ref<VideoRetakeDraft["skill"]["mode"]>("none");
 const skillId = ref("");
 const requirements = ref("");
 const languageKey = ref("");
+const languageModel = computed(() => catalogs.value?.language.find(item => keyFor(item) === languageKey.value));
+const thinkingLevel = ref<string>();
 const audioPolicy = ref<VideoRetakeAudioPolicy>("preserve");
 const newSourceDraft = ref(false);
 const error = ref("");
@@ -273,6 +281,7 @@ const notice = ref("");
 const busy = ref("");
 const confirmation = shallowRef<{ title: string; message: string; action: string; resolve: (value: boolean) => void }>();
 const comparison = ref<InstanceType<typeof videoRetakePreview>>();
+const expanded = ref(false);
 const sourcePane = ref<HTMLElement>();
 const preview = shallowRef<{ src: string; candidate: VideoRetakeCandidate; attempt: VideoRetakeAttempt; sha256: string }>();
 const boundaryPreview = shallowRef<VideoRetakeTimes>();
@@ -428,6 +437,15 @@ function restoreDraft(saved: VideoRetakeDraft) {
   allowTrim.value = saved.allowTrim; skillMode.value = saved.skill.mode; skillId.value = saved.skill.id ?? "";
 }
 function setWholeRange() { start.value = minimum.value; end.value = maximum.value; }
+function restoreReviewDraft() {
+  const draft = node.data.boardRetake;
+  if (!draft || !sourceMatches(draft) || typeof draft.prompt !== "string" || !draft.prompt.trim()
+    || !Number.isFinite(draft.start) || !Number.isFinite(draft.end)) return;
+  const from = Math.max(minimum.value, draft.start), to = Math.min(maximum.value, draft.end);
+  if (from >= to) return;
+  start.value = from; end.value = to; prompt.value = draft.prompt;
+  notice.value = "已带入审片时段和修改建议。请核对范围、提示词和模型，原片会保留。";
+}
 function beginNewDraft() {
   if (!source.value) return;
   clearPreview();
@@ -495,6 +513,7 @@ async function loadSource(restore: boolean) {
     else {
       setWholeRange();
       if (previous && !saved) beginNewDraft();
+      if (!saved && restore) restoreReviewDraft();
     }
   }
   if (sourceSrc.value && inspected.sha256 === previous?.sha256 && inspected.path === previous.path) return;
@@ -516,7 +535,7 @@ async function loadCatalogs() {
     const items = await retake.loadCatalogs();
     assertCurrent();
     catalogs.value = items;
-    if (!languageKey.value || !items.language.some(item => keyFor(item) === languageKey.value)) languageKey.value = keyForDefault(items.language);
+    if (!languageModel.value) languageKey.value = keyForDefault(items.language.filter(item => item.isDefault || item.protocol !== "lum-codex"));
     if (method.value && !modelKey.value) changeMethod();
     catalogError.value = "";
   } catch (cause) { if (!signal.aborted) catalogError.value = failure(cause); }
@@ -568,10 +587,11 @@ function analysisContext() {
 }
 function analyze() {
   return perform("正在分析重拍文案…", async () => {
-    const language = catalogs.value?.language.find(item => keyFor(item) === languageKey.value);
+    const language = languageModel.value;
     if (!language) throw Error("未配置可用语言模型");
     await persistDraft();
-    await retake.analyze({ providerId: language.providerId, modelId: language.modelId, requirements: requirements.value, references: references.value.slice(0, 64), context: analysisContext() });
+    await retake.analyze({ providerId: language.providerId, modelId: language.modelId, thinkingLevel: codexThinkingLevel(language, thinkingLevel.value),
+      requirements: requirements.value, references: references.value.slice(0, 64), context: analysisContext() });
     assertCurrent();
     notice.value = "分析已返回。请核对后选用提示词或引用。";
   });
@@ -586,6 +606,11 @@ function generate() {
   return perform("正在检查源片并保存请求…", async () => {
     if (blockedAttempt.value) throw Error("已有结果未知的尝试，请先复查或明确放弃");
     comparison.value?.pause();
+    if (node.data.boardRetake) {
+      const confirmed = await confirm("确认生成重拍候选", "将按当前时段、提示词和模型提交一次生成请求，可能产生费用。采用前保留原视频。", "确认生成");
+      if (!confirmed) return;
+      assertCurrent();
+    }
     await persistDraft();
     busy.value = "正在准备片段／提交候选…";
     if (attempts.value.length) await retake.retry(); else await retake.submit();
@@ -691,6 +716,7 @@ function adopt() {
   return perform("等待确认合成…", async () => {
     const selected = preview.value;
     if (!selected || unsavedResult.value) throw Error("请先保存当前结果节点或重新选择候选");
+    if (boundaryPreview.value || !comparison.value?.ready) throw Error("请先核对原片与重拍候选");
     if (!flow.nodeTypes?.value?.["remote-videoNode"]) throw Error("请先启用视频节点插件");
     const policy = audioPolicy.value;
     comparison.value?.pause();
@@ -728,6 +754,8 @@ onMounted(() => reload(true));
   color: var(--el-text-color-primary);
 }
 .workGrid { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 14px; align-items: start; }
+.workGrid.compareWide { grid-template-columns: minmax(0, 1fr); }
+.compareWide .requestPane { display: none; }
 .sourcePane, .requestPane, .candidatePane, .adoptionPane {
   min-width: 0;
   display: grid;

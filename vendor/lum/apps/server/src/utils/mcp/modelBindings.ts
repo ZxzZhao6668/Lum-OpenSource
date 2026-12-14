@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import conf from "@/utils/conf";
-import { callSubscriptionTool, isSubscriptionBinding, subscriptionModels } from "./subscriptions";
 import { enabledMcpServer, getMcpModelTools, runMcpModelTool } from "./servers";
 
 const name = z.string().trim().min(1).max(160).refine(key => !["__proto__", "prototype", "constructor"].includes(key) && !/[\x00-\x1f]/.test(key), "无效的工具参数名");
@@ -22,8 +21,7 @@ export type McpModelValues = Partial<Record<InputName, unknown>>;
 
 export function listMcpModelBindings(kind?: McpModelBinding["kind"]) {
   const enabled = new Set(conf.get("mcpServers", []).filter(server => server.enabled).map(server => server.id));
-  const bindings = conf.get("mcpModelBindings", []).filter(binding => enabled.has(binding.serverId));
-  return [...bindings, ...subscriptionModels()].filter(binding => !kind || binding.kind === kind);
+  return conf.get("mcpModelBindings", []).filter(binding => enabled.has(binding.serverId) && (!kind || binding.kind === kind));
 }
 
 export function getMcpModelBinding(id: string, kind?: McpModelBinding["kind"]) {
@@ -92,6 +90,5 @@ export async function callMcpModel(binding: McpModelBinding, values: McpModelVal
     const value = key === "model" ? binding.model : values[key];
     if (value !== undefined) args[field] = value;
   }
-  if (isSubscriptionBinding(binding)) return callSubscriptionTool(binding, args, signal);
   return runMcpModelTool(binding.serverId, binding.tool, args, signal);
 }

@@ -97,6 +97,7 @@ function ManuscriptList({sourceId, ready}: {sourceId: string; ready: boolean}) {
   const term = query.trim().toLocaleLowerCase();
   const matches = items.filter(item => !term || [item.title,item.episodeTitle,item.text].some(s => s.toLocaleLowerCase().includes(term)));
   const visible = matches.filter(item => item.kind === kind);
+  const chosenKeys = new Set(selected);
   return <>
     <input type="search" className="materialSearch" aria-label="搜索写作文稿" placeholder="搜索章节、标题或正文" value={query} onChange={e => setQuery(e.target.value)}/>
     <div className="manuscriptKinds" role="group" aria-label="文稿类型">
@@ -113,12 +114,12 @@ function ManuscriptList({sourceId, ready}: {sourceId: string; ready: boolean}) {
       {loadError ? <p role="alert">{loadError}</p> : !visible.length ?
         <p className="materialEmpty">{loading ? '正在读取文稿…' : !items.length ? '这个项目还没有可用的写作文稿。' : term ? '本类没有匹配的文稿。' : '本类暂无文稿。'}</p> :
         visible.map(item => <ManuscriptEntry key={item.key} item={item} disabled={!ready || sending || !!loadError}
-          selected={selected.includes(item.key)} onSelect={() => setSelected(s => s.includes(item.key) ? s.filter(k => k!==item.key) : [...s,item.key])}
+          selected={chosenKeys.has(item.key)} onSelect={() => setSelected(s => s.includes(item.key) ? s.filter(k => k!==item.key) : [...s,item.key])}
           onInsert={() => void insert([item.key])}/>)}
     </div>
     <footer>
       <button type="button" className="manuscriptInsert" disabled={!ready || sending || !selected.length || !!loadError}
-        onClick={() => void insert(selected)}>{'将所选 ' + selected.length + ' 条放入画布'}</button>
+        onClick={() => void insert(selected)}>将所选 {selected.length} 条放入画布</button>
       <p role="status">{notice || (!ready ? '正在等待画布连接。' : '')}</p>
     </footer>
   </>;

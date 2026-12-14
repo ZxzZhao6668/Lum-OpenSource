@@ -77,15 +77,15 @@ function episode(ep: string): void {
 }
 
 /** Register a new document explicitly. Reading an unknown ID never creates a document. */
-export async function createEpisodeDocument(episodeId: string): Promise<DocumentSnapshot> {
+export async function createEpisodeDocument(episodeId: string, store = db): Promise<DocumentSnapshot> {
   episode(episodeId);
-  return db.transaction("rw", db.docs, async () => {
-    const existing = await db.docs.get(bodyKey(episodeId));
-    const metadata = await db.docs.get(metaKey(episodeId));
+  return store.transaction("rw", store.docs, async () => {
+    const existing = await store.docs.get(bodyKey(episodeId));
+    const metadata = await store.docs.get(metaKey(episodeId));
     if (existing || metadata) fail("CONFLICT", "Episode document already exists");
     const document: DocumentSnapshot = { episodeId, blocks: [], revision: 0, updatedAt: Date.now() };
-    await db.docs.add({ key: bodyKey(episodeId), payload: [], updatedAt: document.updatedAt });
-    await putMetadata(document);
+    await store.docs.add({ key: bodyKey(episodeId), payload: [], updatedAt: document.updatedAt });
+    await putMetadata(document, store);
     return document;
   });
 }
@@ -128,9 +128,9 @@ function equal(a: readonly ScriptBlock[], b: readonly ScriptBlock[]): boolean {
 }
 
 // All helpers below are called inside the caller's single db.docs transaction.
-async function loadState(ep: string): Promise<State> {
-  const body = await db.docs.get(bodyKey(ep));
-  const row = await db.docs.get(metaKey(ep));
+async function loadState(ep: string, store = db): Promise<State> {
+  const body = await store.docs.get(bodyKey(ep));
+  const row = await store.docs.get(metaKey(ep));
   // The original episode remains compatible with projects created before registration.
   if (ep !== "ep_001" && !body && !row) fail("UNKNOWN_EPISODE", `Unknown episode: ${ep}`);
   const blocks = body ? validateBlocks(body.payload) : [];
@@ -147,36 +147,36 @@ async function loadState(ep: string): Promise<State> {
     drifted: !!metadata && !equal(metadata.blocks, blocks),
   };
 }
-async function backupOriginal(state: State): Promise<void> {
+async function backupOriginal(state: State, store = db): Promise<void> {
   const key = backupKey(state.document.episodeId);
-  if (!(await db.docs.get(key))) {
-    await db.docs.add({ key, updatedAt: Date.now(), payload: {
+  if (!(await store.docs.get(key))) {
+    await store.docs.add({ key, updatedAt: Date.now(), payload: {
       schema: 1, episodeId: state.document.episodeId, existed: state.exists,
       revision: state.document.revision, blocks: state.document.blocks, updatedAt: state.document.updatedAt,
     } });
   }
 }
-async function putMetadata(document: DocumentSnapshot): Promise<void> {
+async function putMetadata(document: DocumentSnapshot, store = db): Promise<void> {
   const metadata: Metadata = { schema: 1, revision: document.revision, blocks: document.blocks };
-  await db.docs.put({ key: metaKey(document.episodeId), payload: metadata, updatedAt: Date.now() });
+  await store.docs.put({ key: metaKey(document.episodeId), payload: metadata, updatedAt: Date.now() });
 }
 function expect(state: State, expected: number, before?: readonly ScriptBlock[]): void {
   if (state.drifted || state.document.revision !== expected || (before && !equal(state.document.blocks, before))) {
     fail("CONFLICT", "Document changed; readDocument again and review a new proposal before retrying");
   }
 }
-async function commit(state: State, blocks: ScriptBlock[]): Promise<DocumentSnapshot> {
-  await backupOriginal(state);
+async function commit(state: State, blocks: ScriptBlock[], store = db): Promise<DocumentSnapshot> {
+  await backupOriginal(state, store);
   if (!equal(state.document.blocks.filter(b => b.type === "scene"), blocks.filter(b => b.type === "scene"))) {
-    await migrateSceneReferences(state.document.episodeId, state.document.blocks);
+    await migrateSceneReferences(state.document.episodeId, state.document.blocks, store);
   }
   const document: DocumentSnapshot = {
     episodeId: state.document.episodeId, blocks,
     revision: nextRevision(state.document.revision), updatedAt: Date.now(),
   };
   // Retain the old array payload for every existing reader.
-  await db.docs.put({ key: bodyKey(document.episodeId), payload: blocks, updatedAt: document.updatedAt });
-  await putMetadata(document);
+  await store.docs.put({ key: bodyKey(document.episodeId), payload: blocks, updatedAt: document.updatedAt });
+  await putMetadata(document, store);
   return document;
 }
 
@@ -185,37 +185,37 @@ async function commit(state: State, blocks: ScriptBlock[]): Promise<DocumentSnap
  * A legacy out-of-band write is reconciled to a NEW revision, atomically.
  * Legacy writers cannot offer CAS themselves: migrate them to saveDocument for full protection.
  */
-export async function readDocument(episodeId: string): Promise<DocumentSnapshot> {
+export async function readDocument(episodeId: string, store = db): Promise<DocumentSnapshot> {
   episode(episodeId);
-  return db.transaction("rw", db.docs, async () => {
-    const state = await loadState(episodeId);
+  return store.transaction("rw", store.docs, async () => {
+    const state = await loadState(episodeId, store);
     if (!state.metadata) {
       // Establish a CAS baseline even for the first read, before any legacy writer can race it.
-      await backupOriginal(state);
-      await putMetadata(state.document);
+      await backupOriginal(state, store);
+      await putMetadata(state.document, store);
     }
     if (state.drifted) {
-      await backupOriginal(state);
-      await migrateSceneReferences(episodeId, state.metadata!.blocks);
+      await backupOriginal(state, store);
+      await migrateSceneReferences(episodeId, state.metadata!.blocks, store);
       state.document.revision = nextRevision(state.document.revision);
       // A deleted legacy row is made an explicit empty array when reconciling.
       if (!state.exists) {
         state.document.updatedAt = Date.now();
-        await db.docs.put({ key: bodyKey(episodeId), payload: [], updatedAt: state.document.updatedAt });
+        await store.docs.put({ key: bodyKey(episodeId), payload: [], updatedAt: state.document.updatedAt });
       }
-      await putMetadata(state.document);
+      await putMetadata(state.document, store);
     }
     return state.document;
   });
 }
-export async function saveDocument(episodeId: string, blocks: readonly ScriptBlock[], expectedRevision: number): Promise<DocumentSnapshot> {
+export async function saveDocument(episodeId: string, blocks: readonly ScriptBlock[], expectedRevision: number, store = db): Promise<DocumentSnapshot> {
   episode(episodeId);
   revision(expectedRevision);
   const copy = validateBlocks(blocks);
-  return db.transaction("rw", db.docs, async () => {
-    const state = await loadState(episodeId);
+  return store.transaction("rw", store.docs, async () => {
+    const state = await loadState(episodeId, store);
     expect(state, expectedRevision);
-    return commit(state, copy);
+    return commit(state, copy, store);
   });
 }
 

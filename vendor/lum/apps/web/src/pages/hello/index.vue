@@ -13,7 +13,7 @@
         <el-button
           type="primary"
           :loading="saving"
-          :disabled="!modelChoices.length"
+          :disabled="!modelChoices.length && !codexTextModels.length"
           @click="completeSetup">
           开始使用
         </el-button>
@@ -49,7 +49,7 @@ import { defineAsyncComponent, ref } from "vue";
 import { useRouter } from "vue-router";
 import { ElMessage } from "element-plus";
 import { IconArrowLeft, IconDevices } from "@tabler/icons-vue";
-import { modelChoices } from "@/stores/settings";
+import { codexTextModels, modelChoices } from "@/stores/settings";
 import { useHelloStore } from "@/stores/hello";
 import bg from "./bg.vue";
 import languageSelect from "@/components/languageSelect.vue";

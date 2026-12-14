@@ -1,27 +1,39 @@
 <template>
   <el-dialog v-if="!pickerOnly" v-model="visible" title="资产中心" class="boardAssetCenter" modalClass="boardAssetShade" appendToBody :closeOnClickModal="true" :showClose="true">
-    <nav class="assetTabs" aria-label="资产分类"><button v-for="tab in assetTabs" :key="tab.kind" :aria-pressed="category===tab.kind" @click="selectTab(tab.kind)">
-      <component :is="icons[tab.kind]" :size="15" />{{ tab.label }}</button>
-      <button v-if="!active" class="assetAgentButton" @click="openAgent"><icon-sparkles :size="15" /> AI 编剧</button>
+    <nav class="assetTabs" aria-label="资产分类">
+      <button v-for="tab in assetTabs" :key="tab.kind" class="categoryButton" :aria-label="tab.label" :aria-pressed="category===tab.kind" @click="selectTab(tab.kind)">
+        <component :is="icons[tab.kind]" :size="16" aria-hidden="true" />{{ tab.label }}<small>{{ catalog.filter(item => item.kind === tab.kind).length }}</small>
+      </button>
+      <div class="catalogActions">
+        <button v-if="!active" class="assetAgentButton" @click="openAgent"><icon-sparkles :size="15" /> AI 编剧</button>
+        <button v-if="roots.length" class="createAsset" @click="addRoot"><icon-plus :size="15" />新增{{ entryLabels[category] }}</button>
+      </div>
     </nav>
     <div class="assetBody" :class="{editing:!!active}">
-      <div class="catalogScroll"><div class="catalogGrid">
-        <article v-for="item in roots" :key="item.id" class="family" :class="item.kind">
-          <boardAssetTile :entry="item" :directory="directory" :selected="item.id===active?.id" :portrait="item.kind==='character'" v-on="tileEvents" />
-          <div v-if="item.kind==='character'" class="children">
-            <div class="lookList">
-              <boardAssetTile v-for="child in children(item)" :key="child.id" :entry="child" :directory="directory" :selected="child.id===active?.id" v-on="tileEvents" />
+      <div class="catalogScroll">
+        <div v-if="!roots.length" class="emptyCatalog">
+          <component :is="icons[category]" :size="34" stroke="1.5" aria-hidden="true" />
+          <strong>还没有{{ entryLabels[category] }}资产</strong>
+          <p>新建后可以生成图片，也可以导入本地或画布中的成图。</p>
+          <button class="createAsset" @click="addRoot"><icon-plus :size="16" />新增{{ entryLabels[category] }}</button>
+        </div>
+        <div v-else class="catalogGrid">
+          <article v-for="item in roots" :key="item.id" class="family" :class="item.kind">
+            <boardAssetTile :entry="item" :directory="directory" :selected="item.id===active?.id" :portrait="item.kind==='character'" v-on="tileEvents" />
+            <div v-if="item.kind==='character'" class="children">
+              <div class="lookList">
+                <boardAssetTile v-for="child in children(item)" :key="child.id" :entry="child" :directory="directory" :selected="child.id===active?.id" v-on="tileEvents" />
+              </div>
+              <button class="addTile" @click="addChild(item)"><b>＋</b>新增妆造</button>
             </div>
-            <button class="addTile" @click="addChild(item)"><b>＋</b>新增妆造</button>
-          </div>
-          <div v-else-if="item.kind==='scene'" class="children">
-            <boardAssetTile v-for="child in children(item)" :key="child.id" :entry="child" :directory="directory" :selected="child.id===active?.id" v-on="tileEvents" />
-            <button class="addTile" @click="addChild(item)"><b>＋</b>新增机位</button>
-          </div>
-        </article>
-        <button class="addTile addFamily" @click="addRoot"><b>＋</b>新增{{ entryLabels[category] }}</button>
-      </div></div>
-      <boardAssetEditor v-if="active" :key="active.id" ref="inspector" :entry="active" :parent="parent" :recordId="initialRecord" :directory="directory" :project="project" :shot="shot" :persist="persist"
+            <div v-else-if="item.kind==='scene'" class="children">
+              <boardAssetTile v-for="child in children(item)" :key="child.id" :entry="child" :directory="directory" :selected="child.id===active?.id" v-on="tileEvents" />
+              <button class="addTile" @click="addChild(item)"><b>＋</b>新增机位</button>
+            </div>
+          </article>
+        </div>
+      </div>
+      <boardAssetEditor v-if="active" :key="active.id" ref="inspector" :entry="active" :parent="parent" :recordId="initialRecord" :listCanvasImages="listCanvasImages" :directory="directory" :project="project" :shot="shot" :persist="persist"
         @close="editingId=''" @preview="preview" @reference="chooseReference" @chooseCamera="chooseCamera">
         <template #agent>
           <button type="button" @click="openAgent"><icon-sparkles :size="14" /> AI 编剧</button>
@@ -37,7 +49,7 @@
       <div class="pickerList"><button v-for="{asset,selected} in choices" :key="asset.id" @click="useRef(asset)" :aria-pressed="!!selected">
         <mentionThumbnail v-if="asset.mimeType.startsWith('image/')" :directory="directory" :thumbnail="{url:asset.path,mimeType:asset.mimeType}"/>
         <span>{{ asset.name }}</span><strong>{{ selected?'✓':'＋' }}</strong></button></div>
-      <p v-if="!choices.length && familyFilter">这个资产还没有可引用的成图。</p>
+      <p v-if="!choices.length" role="status">{{ search.trim() ? '没有找到匹配的资产。' : familyFilter ? '这个资产还没有可引用的成图。' : '暂无可引用的成图。可以从下方添加素材。' }}</p>
       <div class="row"><button @click="pickerOpen=false;pickerOnly=false">打开资产中心</button>
         <button :disabled="busy" @click="upload?.click()">从本地添加</button><button :disabled="busy" @click="library=true">从素材库添加</button></div>
       <input ref="upload" type="file" multiple hidden accept="image/*,video/*,audio/*" @change="uploadFiles" />
@@ -61,13 +73,14 @@
 import { computed, nextTick, onScopeDispose, ref, watch } from "vue";
 import axios from "axios";
 import { ElMessage, ElMessageBox } from "element-plus";
-import { IconUserSquare, IconBuildingCastle, IconBox, IconSparkles } from "@tabler/icons-vue";
+import { IconUserSquare, IconBuildingCastle, IconBox, IconPlus, IconSparkles } from "@tabler/icons-vue";
 import { getMediaMimeType } from "@lum/node-shared/mediaTypes";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 import saveFile from "@/lib/saveFile";
 import mentionThumbnail from "@/components/agent/mentionThumbnail.vue";
 import assetLibrary from "../canvas/components/assetLibrary.vue";
 import boardAssetTile from "./boardAssetTile.vue";
+import type { ListCanvasImages } from "../canvas/canvasFiles";
 import boardAssetEditor from "./boardAssetEditor.vue";
 import { adoptedRecord, assetTabs, availableAssets, shotAssetOptions, bindShotAssets, characterReferenceAsset, createAssetFamily, entryLabels, importLegacyEntries, newAssetEntry, type AssetEntry, type AssetMedia, type AssetTab } from "./boardAssetCatalog";
 import { storeAssetBlob } from "./boardAssetImages";
@@ -76,7 +89,7 @@ import { insertManualPromptReference } from "./boardAutoReferences";
 import type { BoardAsset, BoardProject, BoardShot } from "./boardProject";
 import { useBoardAgent } from "./boardAgentContext";
 
-const props=defineProps<{directory:string;project:BoardProject;shot:BoardShot;persist:()=>Promise<void>;startPicker?:boolean;initialId?:string;initialRecord?:string}>();
+const props=defineProps<{directory:string;project:BoardProject;shot:BoardShot;referenceIds:string[];persist:()=>Promise<void>;listCanvasImages:ListCanvasImages;startPicker?:boolean;initialId?:string;initialRecord?:string}>();
 const visible=defineModel<boolean>({required:true}),emit=defineEmits<{tasks:[]}>();
 importLegacyEntries(props.project);
 const catalog=computed(()=>props.project.assetCatalog!);
@@ -102,7 +115,7 @@ watch([agentScope,agentMount],([target,mount])=>{
 function openAgent(){agent.open(agentScope.value,agentMount.value);}
 const upload=ref<HTMLInputElement>(), familyFilter=ref("");
 const mediaChoices=computed(()=>availableAssets(props.project,props.shot));
-const boundReferences=computed(()=>mediaChoices.value.filter(asset=>props.shot.refs.includes(asset.id)));
+const boundReferences=computed(()=>mediaChoices.value.filter(asset=>props.referenceIds.includes(asset.id)));
 function selectedReference(asset:BoardAsset) {
   const bound=boundReferences.value.find(item=>item.id===asset.id);
   if(bound || asset.kind!=="character" || !asset.mimeType.startsWith("image/")) return bound;
@@ -265,44 +278,157 @@ function uploadFiles(event:Event){const input=event.target as HTMLInputElement,l
 function importLibrary(entry:{name:string;path:string}){return importBlobs(async()=>{const {data}=await axios.get<Blob>("/api/assets/read",{params:{path:entry.path},responseType:"blob"});return [{name:entry.name,blob:data}];});}
 </script>
 <style lang="scss">
-.boardAssetShade {backdrop-filter:blur(6px);background:rgb(12 15 16 / 42%);}
-.el-dialog.boardAssetCenter {width:min(80vw,1440px);height:calc(100dvh - 82px);margin:60px 0 22px 12px;padding:0;display:flex;flex-direction:column;
-  color:var(--lum-text);background:var(--lum-glass-sheen),var(--lum-glass);backdrop-filter:var(--lum-glass-filter);border:1px solid var(--lum-glass-line);border-radius:var(--lum-radius);box-shadow:var(--lum-glass-shadow);
-  .el-dialog__header {padding:13px 44px;text-align:center;} .el-dialog__title {color:inherit;font-size:15px;font-weight:700;}
+html[data-lum-theme] .boardAssetShade.el-overlay {
+  background:rgb(10 26 29 / 32%);
+  > .el-overlay-dialog {backdrop-filter:none;}
+}
+html[data-lum-theme] .el-dialog.boardAssetCenter {
+  width:min(calc(100vw - 104px),1560px);
+  height:calc(100dvh - 64px);
+  margin:32px auto;
+  padding:0;
+  display:flex;
+  flex-direction:column;
+  color:var(--studio-ink);
+  background:var(--studio-paper);
+  border:1px solid var(--studio-edge);
+  border-radius:16px;
+  backdrop-filter:var(--studio-blur);
+  box-shadow:var(--studio-shadow);
+  .el-dialog__header {padding:18px 48px 0 20px;}
+  .el-dialog__title {color:inherit;font-size:18px;font-weight:650;}
   .el-dialog__body {display:flex;flex-direction:column;min-height:0;flex:1;color:inherit;}
-  .assetTabs {display:flex;flex-wrap:wrap;padding:0 22px;border-bottom:1px solid var(--lum-glass-line);}
-  .assetTabs button {display:inline-flex;gap:5px;align-items:center;justify-content:center;min-width:82px;padding:7px 12px;border:1px solid var(--lum-glass-line);border-bottom:0;background:var(--lum-glass-input);border-radius:7px 7px 0 0;color:var(--lum-muted);cursor:pointer;}
-  .assetTabs button[aria-pressed="true"] {background:#b7e96e;color:#202518;font-weight:700;}
-  .assetTabs .assetAgentButton {margin-left:auto;white-space:nowrap;}
-  .assetBody {min-height:0;flex:1;display:grid;grid-template-columns:minmax(0,1fr);} .assetBody.editing {grid-template-columns:minmax(0,2.1fr) minmax(275px,1fr);}
-  .catalogScroll {min-width:0;overflow:auto;padding:22px;scrollbar-width:thin;container:assetCatalog / inline-size;} .catalogGrid {display:grid;align-content:start;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;}
-  .editing .catalogGrid {grid-template-columns:repeat(2,minmax(0,1fr));}
-  .family {display:grid;gap:4px;padding:4px;background:var(--lum-glass-panel);border:1px solid var(--lum-glass-line);border-radius:9px;min-width:0;}
+  .assetInspector {background:var(--studio-soft);border-bottom-right-radius:16px;}
+  .assetTabs {
+    display:flex;
+    align-items:center;
+    flex-wrap:wrap;
+    gap:8px 16px;
+    padding:10px 20px 0;
+    border-bottom:1px solid var(--studio-line);
+    button {display:inline-flex;align-items:center;gap:7px;cursor:pointer;font:inherit;}
+    .categoryButton {
+      align-self:stretch;
+      min-height:42px;
+      padding:0 3px;
+      border:0;
+      border-bottom:2px solid transparent;
+      background:transparent;
+      color:var(--studio-muted);
+      small {font-size:12px;font-variant-numeric:tabular-nums;}
+      &:hover {color:var(--studio-ink);}
+      &[aria-pressed="true"] {border-color:var(--studio-accent);color:var(--studio-accent);font-weight:650;}
+    }
+    .catalogActions {display:flex;gap:8px;align-items:center;margin-left:auto;padding-bottom:8px;}
+    .assetAgentButton {white-space:nowrap;background:var(--studio-soft);border:1px solid var(--studio-line);border-radius:7px;padding:6px 10px;color:inherit;font-size:13px;}
+    .assetAgentButton:hover {border-color:var(--studio-muted);}
+  }
+  .assetTabs .createAsset,.emptyCatalog .createAsset {
+    display:inline-flex;align-items:center;gap:6px;padding:7px 12px;border:0;border-radius:7px;
+    background:var(--studio-accent);color:var(--studio-solid);font-size:13px;font-weight:600;cursor:pointer;
+    &:hover {background:color-mix(in srgb,var(--studio-accent) 90%,var(--studio-paper));}
+  }
+  .assetBody {
+    min-height:0;
+    flex:1;
+    display:grid;
+    grid-template-columns:minmax(0,1fr);
+    grid-template-rows:minmax(0,1fr);
+    &.editing {grid-template-columns:minmax(0,1fr) clamp(340px,30vw,470px);}
+  }
+  .catalogScroll {
+    min-width:0;
+    overflow:auto;
+    padding:clamp(12px,1.4vw,22px);
+    scrollbar-width:thin;
+    background:var(--studio-soft);
+    border-radius:0 0 16px 16px;
+    container:assetCatalog / inline-size;
+  }
+  .emptyCatalog {
+    display:grid;align-content:center;justify-items:center;gap:10px;
+    min-height:100%;text-align:center;
+    svg,p {color:var(--studio-muted);}
+    strong {font-size:16px;}
+    p {margin:0 0 8px;font-size:13px;line-height:1.6;}
+    button svg {color:inherit;}
+  }
+  .catalogGrid {display:grid;align-content:start;grid-template-columns:repeat(auto-fill,minmax(min(100%,334px),1fr));gap:12px;}
+  .family {
+    display:grid;gap:6px;padding:6px;min-width:0;
+    background:var(--studio-paper);border:1px solid var(--studio-line);border-radius:12px;
+    &:has(.assetTile.selected) {border-color:color-mix(in srgb,var(--studio-accent) 52%,var(--studio-line));}
+  }
   .character {grid-template-columns:minmax(0,1.04fr) minmax(0,1fr);aspect-ratio:1.09;}
-  .children {display:flex;gap:4px;overflow:auto;scrollbar-width:thin;}
+  .children {display:flex;gap:5px;overflow:auto;scrollbar-width:thin;overscroll-behavior-inline:contain;}
   .character .children {
     display:grid;grid-template-rows:minmax(0,1fr) minmax(0,1fr);overflow:hidden;min-height:0;
     .lookList {
-      display:grid;grid-auto-rows:100%;gap:4px;overflow:auto;scrollbar-width:thin;
+      display:grid;grid-auto-rows:100%;gap:5px;overflow:auto;scrollbar-width:thin;
       scroll-snap-type:y proximity;
       .assetTile {scroll-snap-align:start;}
     }
   }
-  .scene {grid-template-rows:auto auto;} .scene>.assetTile {aspect-ratio:2.28;} .scene .children>* {flex:0 0 37%;aspect-ratio:1.68;}
-  .prop>.assetTile {aspect-ratio:1.75;}
-  .addTile {min-width:0;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:6px;color:var(--lum-muted);font-size:12px;border:1px solid var(--lum-glass-line);border-radius:7px;background:var(--lum-glass-input);cursor:pointer;}
-  .addTile b {font-size:25px;font-weight:400;line-height:30px;width:32px;border:1px solid currentColor;border-radius:4px;} .addFamily {min-height:160px;}
-  .drawerHandles {position:absolute;left:100%;top:48%;display:grid;gap:4px;} .drawerHandles button {writing-mode:vertical-rl;letter-spacing:3px;padding:15px 8px;color:var(--lum-text);background:var(--lum-glass-panel);border:1px solid var(--lum-glass-line);border-radius:0 9px 9px 0;cursor:pointer;} .drawerHandles button:first-child {background:#a5d76a;color:#1d281b;}
-
-  @container assetCatalog (max-width:470px) {
-    .catalogGrid:has(.character) {grid-template-columns:1fr;}
+  .scene {
+    grid-template-columns:minmax(0,1fr);
+    > .assetTile {aspect-ratio:2.28;}
+    .children > * {flex:0 0 37%;aspect-ratio:1.68;}
+  }
+  .prop > .assetTile {aspect-ratio:1.75;}
+  .addTile {
+    min-width:0;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:5px;
+    color:var(--studio-muted);font-size:12px;border:1px dashed var(--studio-line);border-radius:7px;background:var(--studio-paper);cursor:pointer;
+    b {color:var(--studio-accent);font-size:23px;font-weight:400;line-height:1;}
+    &:hover {color:var(--studio-accent);border-color:var(--studio-accent);background:var(--studio-tint);}
+  }
+  .drawerHandles {
+    position:absolute;left:100%;top:50%;transform:translateY(-50%);display:grid;gap:4px;
+    button {writing-mode:vertical-rl;letter-spacing:3px;padding:15px 8px;color:var(--studio-ink);background:var(--studio-solid);border:1px solid var(--studio-line);border-radius:0 9px 9px 0;cursor:pointer;}
+    button:first-child {background:var(--studio-accent);color:var(--studio-solid);}
+  }
+  :is(.assetTabs,.catalogScroll,.drawerHandles) button:focus-visible {outline:2px solid var(--studio-accent);outline-offset:2px;}
+  @container assetCatalog (min-width:510px) and (max-width:680px) {
+    .catalogGrid {grid-template-columns:repeat(2,minmax(0,1fr));}
+  }
+  @media (max-width:860px) {
+    width:calc(100vw - 20px);
+    height:calc(100dvh - 28px);
+    margin:14px auto;
+    .drawerHandles {
+      left:auto;right:44px;top:13px;transform:none;
+      button:first-child {display:none;}
+      button {writing-mode:horizontal-tb;letter-spacing:normal;padding:5px 10px;border-radius:6px;font-size:12px;}
+    }
+    .catalogScroll {padding:10px;}
+  }
+  @media (max-width:720px) {
+    .assetBody.editing {grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(80px,.7fr) minmax(130px,1.5fr);}
+    .assetInspector {border-left:0;border-top:1px solid var(--studio-line);}
+    .assetTabs {
+      padding-inline:12px;gap:6px 12px;
+      .catalogActions {order:-1;width:100%;padding:0;}
+      .catalogActions:empty {display:none;}
+    }
   }
 }
-.refPicker {display:grid;gap:12px;
-  input,select,button {color:var(--lum-text);background:var(--lum-glass-input);border:1px solid var(--lum-glass-line);border-radius:6px;padding:7px;font:inherit;} button,summary {cursor:pointer;}
-  .pickerList {max-height:48vh;overflow:auto;display:grid;gap:5px;} .pickerList button,.row {display:flex;align-items:center;gap:8px;} .pickerList strong {margin-left:auto;} .row {flex-wrap:wrap;} select {max-width:180px;}
+.refPicker {
+  display:grid;grid-template-columns:minmax(0,1fr);gap:12px;
+  input,select,button {min-width:0;color:var(--studio-ink);background:var(--studio-soft);border:1px solid var(--studio-line);border-radius:7px;padding:8px;font:inherit;}
+  button,summary {cursor:pointer;}
+  input,select {background:var(--studio-paper);}
+  :is(input,select,button,summary):focus-visible {outline:2px solid var(--studio-accent);outline-offset:2px;}
+  button:hover:enabled {border-color:var(--studio-accent);}
+  .pickerList {
+    max-height:48vh;overflow:auto;display:grid;grid-template-columns:minmax(0,1fr);gap:5px;scrollbar-width:thin;
+    button {display:flex;align-items:center;gap:8px;text-align:left;}
+    button[aria-pressed=true] {border-color:var(--studio-accent);background:var(--studio-tint);}
+    span {overflow-wrap:anywhere;}
+    strong {margin-left:auto;}
+  }
+  p {text-align:center;color:var(--studio-muted);}
+  p[role=alert] {color:var(--el-color-danger);}
+  .row {display:flex;align-items:center;gap:8px;flex-wrap:wrap;}
+  select {max-width:180px;overflow:hidden;text-overflow:ellipsis;}
 }
 .previewTools button {background:transparent;border:0;color:#fff;cursor:pointer;padding:4px;}
-@media(max-width:1100px){.el-dialog.boardAssetCenter {width:calc(100vw - 66px);.catalogScroll{padding:12px;}}}
-@media(max-width:740px){.el-dialog.boardAssetCenter {width:calc(100vw - 18px);height:calc(100dvh - 36px);margin:18px 8px;.assetBody.editing{grid-template-columns:1fr;grid-template-rows:minmax(90px,.7fr) minmax(230px,1.5fr);}.catalogGrid{grid-template-columns:repeat(2,minmax(0,1fr));}.assetInspector{border-left:0;border-top:1px solid var(--lum-glass-line);}.drawerHandles{display:none;}.catalogScroll{padding:8px;}.assetTabs {padding:0 8px;}}}
 </style>

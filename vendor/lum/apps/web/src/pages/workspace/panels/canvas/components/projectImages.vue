@@ -4,7 +4,7 @@
       <el-radio-button value="name">文件名</el-radio-button>
       <el-radio-button value="semantic">语义</el-radio-button>
     </el-radio-group>
-    <el-input v-model="query" :maxlength="2048" :placeholder="mode === 'name' ? '搜索项目图片文件名' : '描述要找的项目图片'" clearable @keydown.enter.prevent="search" />
+    <el-input v-model="query" aria-label="搜索项目图片" :maxlength="2048" :placeholder="mode === 'name' ? '搜索项目图片文件名' : '描述要找的项目图片'" clearable @keydown.enter.prevent="search" />
     <div class="actions">
       <el-button v-if="mode === 'semantic'" size="small" type="primary" :disabled="loading || busy || !query.trim() || !files.length" @click="search">搜索项目图片</el-button>
       <el-button v-if="busy" size="small" @click="reset">取消搜索</el-button>
@@ -17,8 +17,8 @@
     <p v-if="!loading && !busy && (mode === 'name' || searched)">{{ results.length }} 张图片</p>
     <el-scrollbar class="results">
       <div v-for="entry in results.slice(0, shown)" :key="entry.path">
-        <div class="imageRow">
-          <button class="imageResult" type="button" :title="'定位图片与关联节点 · ' + entry.path" @click="findUses(entry)">
+        <div class="imageRow" :class="{ located: sourcePath === entry.path }">
+          <button class="imageResult" type="button" :aria-expanded="sourcePath === entry.path" :title="'定位图片与关联节点 · ' + entry.path" @click="findUses(entry)">
             <mentionThumbnail class="thumb" :directory="directory" :thumbnail="{url: entry.path, mimeType: mime(entry)}" />
             <span><strong>{{ entry.name }}</strong><small>{{ entry.path }}</small></span>
           </button>
@@ -135,18 +135,46 @@ onScopeDispose(() => { scan?.abort(); reset(); closePreview(); });
 <style scoped lang="scss">
 .projectImages {
   display: flex; flex: 1; min-height: 0; flex-direction: column; gap: 8px; padding: 4px 12px 12px;
-  .actions { display: flex; flex-wrap: wrap; }
-  p { margin: 0; font-size: 12px; }
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    .el-button { margin: 0; }
+  }
+  p { margin: 0; font-size: 12px; color: var(--lum-muted); line-height: 1.6; overflow-wrap: anywhere; }
+  p[role="alert"] { color: var(--el-color-danger); }
   .results { min-height: 0; }
-  .imageRow { display: flex; align-items: center; gap: 2px; }
+  .imageRow {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    margin-bottom: 2px;
+    border-radius: 8px;
+    &:hover { background: var(--lum-hover); }
+    &.located { background: var(--lum-accent-soft); }
+  }
   .imageRow .imageResult { min-width: 0; }
-  .sourceList { padding: 2px 6px 6px; }
-  .sourceList button { display: block; border: 0; background: none; color: var(--el-color-primary); cursor: pointer; text-align: left; }
+  .sourceList {
+    margin: 6px 8px 12px 26px;
+    padding-left: 12px;
+    border-left: 1px solid var(--lum-line);
+    button {
+      display: block;
+      border: 0;
+      padding: 4px;
+      background: none;
+      color: var(--lum-link);
+      cursor: pointer;
+      text-align: left;
+      overflow-wrap: anywhere;
+      &:hover { text-decoration: underline; }
+    }
+  }
+  button:focus-visible { outline: 1px solid var(--lum-link); outline-offset: -1px; border-radius: 7px; }
   .imageResult { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px; border: 0; background: transparent; color: inherit; text-align: left; cursor: pointer; }
-  .imageResult:hover { background: var(--el-fill-color-light); }
-  .thumb { width: 44px; height: 44px; flex: 0 0 44px; }
+  .thumb { width: 44px; height: 44px; flex: 0 0 44px; border-radius: 6px; overflow: hidden; }
   .imageResult > span:last-child { min-width: 0; }
   strong, small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  small { color: var(--el-text-color-secondary); }
+  small { color: var(--lum-muted); line-height: 1.7; }
 }
 </style>

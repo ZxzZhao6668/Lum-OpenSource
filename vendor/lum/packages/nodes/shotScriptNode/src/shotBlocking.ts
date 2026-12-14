@@ -116,11 +116,11 @@ function naturalNames(shot: Shot, known: Iterable<string>) {
     if (speaker) names.add(speaker);
   }
   // 仅识别有明确动作谓语的短主语，避免把对白内容、摄影描述当作人名。
-  const subjects = /(?:^|[。！？；，、\n]|\s)([\p{Script=Han}·]{1,8}?|[A-Z][a-z]+)\s*(?=(?:从|正站|站在|站起|坐在|坐下|起身|靠在|走|跑|退到|冲向|推开|望向|看向|盯着|转身|抬头|低头|开口|说[道话]|回答|问道))/gu;
+  const subjects = /(?:^|[。！？；，、\n]|\s)([\p{Script=Han}·]{1,8}?|[A-Z][a-z]+)\s*(?=(?:从|正站|站在|站起|坐在|坐下|起身|靠在|走|跑|退到|冲向|推开|放下|拿起|收起|拾起|抬眼|垂眼|望向|看向|盯着|转身|抬头|低头|开口|说[道话]|回答|问道))/gu;
   for (const match of text.matchAll(subjects)) {
     for (const name of match[1]!.split(/[和与]/)) {
       if (names.has(name) || [...names].some(knownName => name.includes(knownName))) continue;
-      if (/^(?:[他她它这那两三一众你我身镜画光眼双脚视]|随后|此时|接着|慢慢|缓缓|突然|转而|然后|转头|回头|偏头|抬头|低头|侧身|转身|快速|快步|缓步|慢步|向[左右前后东西南北])/.test(name)
+      if (/^(?:[他她它这那两三一众你我身镜画光眼双脚视]|随后|此时|接着|慢慢|缓缓|突然|转而|然后|转头|回头|偏头|抬头|低头|侧身|转身|抬眼|垂眼|抬手|伸手|抬眸|回眸|举目|凝神|抬起|放下|快速|快步|缓步|慢步|向[左右前后东西南北])/.test(name)
         || /[前旁边处中后上下来向的着步]$/.test(name) || landmarks.some(([pattern]) => pattern.test(name))) continue;
       if (/^[\p{Script=Han}·]{2,4}$/u.test(name) || /^[A-Z][a-z]+$/.test(name)) names.add(name);
     }
@@ -196,7 +196,7 @@ export function draftBlocking(doc: ShotDocument, previous?: BlockingPlan): Block
       plan.shots[shot.id] = existing;
       continue;
     }
-    const mentions = mentionedAssets(shot.description, doc.assets);
+    const mentions = mentionedAssets(shot.description, doc.assets, shot.originalAssets);
     const asset = mentions.find(a => a.kind === "scene") ?? sceneAssets.find(a => shot.description.includes(a.name));
     const sceneId = asset && safeId(asset.id) ? asset.id : lastScene?.id ?? "mainStage";
     let scene = plan.scenes.find(s => s.id === sceneId || (asset && s.name === asset.name));

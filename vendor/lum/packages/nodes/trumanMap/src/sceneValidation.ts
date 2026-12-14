@@ -1,5 +1,5 @@
 import { z } from "@lum/nodes-scaffold/runtime";
-import { assetThemes, assetStates, assetItemTypes, assetBlueprintPacks, primitiveShapes, type SceneDocument } from "./sceneDocument";
+import { assetThemes, assetStates, assetItemTypes, assetBlueprintPacks, isPerson, primitiveShapes, type SceneDocument } from "./sceneDocument";
 import { modelSchema } from "./modelGeometry";
 import { sceneShootingSchema } from "./shootingTakes";
 import { cameraTrackSchema, filmFormatKeys } from "./cameraDocument";
@@ -74,10 +74,20 @@ export const sceneWeatherLayersSchema = z.strictObject({
 });
 export const sceneWeatherLayersPatchSchema = sceneWeatherLayersSchema.partial().refine(value => Object.values(value).some(item => item !== undefined), "至少提供一个天气层");
 
-function isWorkspaceModel(value: string) {
-  return value.startsWith("assets/") && /\.glb$/i.test(value) && value.length <= 1024
+function isAssetPath(value: string) {
+  return value.startsWith("assets/")
     && value.split("/").every(part => !!part && part !== "." && part !== ".." && !/[\\<>:"|?*%\x00-\x1f]/.test(part));
 }
+
+export const actorBindingSchema = z.strictObject({
+  id: z.string().min(1).max(256),
+  name: z.string().trim().min(1).max(500),
+  path: z.string().max(600).refine(isAssetPath, "角色图必须在工作区 assets/ 内"),
+  mimeType: z.enum(["image/png", "image/jpeg", "image/webp"]),
+}).refine(({ path, mimeType }) => {
+  const extension = path.split(".").at(-1)?.toLowerCase();
+  return path.includes(".") && mimeType === "image/" + (extension === "jpg" ? "jpeg" : extension);
+}, "角色图的文件扩展名与图片格式不一致");
 
 const asset = z.strictObject({
   id: identifier,
@@ -96,7 +106,7 @@ const asset = z.strictObject({
   kind: z.enum(["primitive", "model"]),
   shape: z.enum(primitiveShapes).optional(),
   url: z.string().max(2048).refine(isAssetModelUrl, "仅支持固定版本 Holodeck 或 Objaverse 资产库中的 GLB 模型").optional(),
-  path: z.string().refine(isWorkspaceModel, "本地模型必须是 assets/ 内的 GLB 文件").optional(),
+  path: z.string().max(1024).refine(path => isAssetPath(path) && /\.glb$/i.test(path), "本地模型必须是 assets/ 内的 GLB 文件").optional(),
   thumbnail: z.string().max(2048).refine(isAssetThumbnailUrl, "缩略图地址不在允许的资产源内").optional(),
   sourceUrl: z.string().max(2048).refine(isAssetSourceUrl, "资产来源地址无效").optional(),
   provider: z.literal("objaverse").optional(),
@@ -151,7 +161,8 @@ const documentSchema = z.strictObject({
     height: coordinate.optional(),
     gravityEnabled: z.boolean().optional(),
     navigation: navigationSchema.optional(),
-  })).refine(objects => new Set(objects.map(object => object.id)).size === objects.length, "场景物体 ID 不能重复"),
+    actorBinding: actorBindingSchema.optional(),
+  }).refine(object => !object.actorBinding || isPerson(object.asset), "只有人物能绑定角色图")).refine(objects => new Set(objects.map(object => object.id)).size === objects.length, "场景物体 ID 不能重复"),
   objectGroups: z.array(z.strictObject({
     id: identifier,
     name: z.string().trim().min(1).max(160),

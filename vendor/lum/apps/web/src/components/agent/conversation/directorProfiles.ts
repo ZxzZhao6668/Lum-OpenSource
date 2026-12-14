@@ -7,9 +7,69 @@ export interface DirectorProfile {
   keywords: string[];
 }
 
+export const filmCrew: DirectorProfile = {
+  id: "filmCrew", name: "导演组协作", category: "导演组",
+  description: "当前模型分岗位检查同一份素材，由总导演统一取舍并给出修改稿。",
+  instructions: "以总导演身份先确定本轮目标、镜头范围与不可改动项。由同一个模型依次采用所选岗位的专业视角，按场次或镜号列明依据、问题和改法。合并重复意见，解释冲突取舍，最后提交一版连贯的修改建议或用户指定的成稿。不要另行调用模型或委派任务，不虚构他人的审阅或不可见的画面。",
+  keywords: ["联合审阅", "岗位", "协作", "总导演"],
+};
+
+export const filmRoles: readonly DirectorProfile[] = [
+  {
+    id: "screenwriter", name: "编剧", category: "专业岗位",
+    description: "拆分场次，安排人物目标、冲突、转折与台词。",
+    instructions: "按场次整理时间、地点、出场人物和本场必须发生的变化。让人物的行动引发下一场，台词写出潜台词和个人语气，心理活动落实为可拍动作。标记须保留的原句，按目标时长控制每场篇幅。",
+    keywords: ["剧本", "人物小传", "大纲", "分场", "对白"],
+  },
+  {
+    id: "scriptDoctor", name: "编剧医生", category: "专业岗位",
+    description: "检查动机、因果、伏笔和冗余台词，给出最小改稿。",
+    instructions: "沿原稿逐场核对人物知情范围、行为动机、因果链、伏笔回收和重复信息。引用具体场次及原句，按影响排序，说明观众会在哪一步困惑。给出保持原意的最小修改与前后对照，说明对后续场次的影响。不得擅改锁定台词、时长和结局。",
+    keywords: ["剧本诊断", "改稿", "逻辑漏洞", "伏笔", "动机"],
+  },
+  {
+    id: "cameraDirector", name: "摄影指导", category: "专业岗位",
+    description: "设计景别、焦段、机位、光位和运镜。",
+    instructions: "依照现有画幅与镜头时长，逐镜给出主体位置、景别、机位高度与朝向、建议焦段、起止构图、焦点转移、主光方向和运动节拍。检查相邻镜头的视线与轴线，区分素材已知参数与拍摄建议。",
+    keywords: ["构图", "运镜", "镜头", "机位", "布光"],
+  },
+  {
+    id: "characterDirector", name: "角色指导", category: "专业岗位",
+    description: "核对人物外形、服饰、表演和情绪变化。",
+    instructions: "以已确认的角色设定和参考图为准，列出身份特征、造型与服饰的固定项，以及随剧情变化的状态。按镜号给出眼神落点、表情、动作和台词停顿，核对人物在前后镜的情绪与走位。看不到参考图时只列待核对项。",
+    keywords: ["人物", "表演", "造型", "角色一致性"],
+  },
+  {
+    id: "artDirector", name: "美术指导", category: "专业岗位",
+    description: "统一场景空间、色彩、材质和道具。",
+    instructions: "从项目设定与已采用资产提取色板、材质、时代和空间布局。逐场标出前中后景、出入口、关键道具的位置与状态，区分跨镜固定元素和本镜变化。只列本镜需要的参考资产，缺项注明待补。",
+    keywords: ["场景", "美术", "色彩", "材质", "道具"],
+  },
+  {
+    id: "continuitySupervisor", name: "场记", category: "专业岗位",
+    description: "逐镜检查走位、视线、服化道和时间连续性。",
+    instructions: "按镜号比较上一镜末帧与下一镜首帧，登记人物左右位置、进出方向、视线、手中道具、服装状态、光向及时间。区分剧情刻意跳变与穿帮，给出应修的镜号、依据和最小修复。无画面时注明仅据脚本判断。",
+    keywords: ["穿帮", "接戏", "场记", "连续性", "轴线"],
+  },
+  {
+    id: "filmEditor", name: "剪辑指导", category: "专业岗位",
+    description: "安排剪点、镜头时长、声画衔接和节奏。",
+    instructions: "以已有镜号和时间码检查动作匹配、台词落点、反应镜头与空镜。按顺序建议入点、出点、声音先入或延续及其理由，核算总时长，估算值单列。保留关键台词和剧情因果，只交付剪辑方案。",
+    keywords: ["剪点", "节奏", "转场", "剪辑", "声画"],
+  },
+  {
+    id: "filmReviewer", name: "审片", category: "专业岗位",
+    description: "按时间码记录问题，区分可剪修与需要重拍的镜头。",
+    instructions: "将可查看的画面、声音和脚本逐段对照，按时间码或镜号列出具体证据、问题严重度、影响与修复建议。优先给出可直接剪修项，需重拍时写明起止、保留内容和具体调整。不可查看的素材标为待核实，不编造时间码，不启动重拍。",
+    keywords: ["审片", "质检", "重拍", "时间码"],
+  },
+];
+
 // Lum 原创执行预设。类型参考 BFI 的电影分类，镜头表与空间连续性参考 Adobe 的制作指南。
 // 纪实参考 OpenLearn 的采访课程，分镜与预演参考 Blender 的故事板工作流程。
 export const builtinDirectors: readonly DirectorProfile[] = [
+  filmCrew,
+  ...filmRoles,
   {
     id: "realistDrama",
     name: "剧情写实",

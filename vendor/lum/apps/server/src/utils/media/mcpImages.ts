@@ -9,7 +9,7 @@ export function listMcpImageModels(): MediaModel[] {
     providerId: mcpImageProviderId, providerLabel: "MCP", modelId: binding.id, label: binding.label, type: "image",
     supportsPrice: false, mode: binding.inputs.images ? ["text", "multiReference"] : ["text"],
     mcpImageInputs: { size: !!binding.inputs.size, aspectRatio: !!binding.inputs.aspectRatio },
-    imageSizes: binding.imageSizes, imageRatios: binding.imageRatios,
+    imageSizes: binding.imageSizes, imageRatios: binding.imageRatios, imageBatchMax: 1,
   }));
 }
 
@@ -17,6 +17,8 @@ export function resolveMcpImageModel(request: MediaGenerationRequest, mediaType:
   const binding = getMcpModelBinding(request.modelId, "image");
   if (!binding || mediaType !== "image" || request.operation && request.operation !== "generate")
     throw Object.assign(new Error("所选 MCP 生图模型已停用、被删除或不支持此操作"), { status: 400 });
+  if (request.n !== undefined && request.n !== 1)
+    throw Object.assign(new Error("此 MCP 图片模型每次请求仅支持一张图片"), { status: 400 });
   if (request.images?.length && !binding.inputs.images)
     throw Object.assign(new Error("此 MCP 模型未映射参考图参数，请移除参考图或选择支持图片输入的模型"), { status: 400 });
   for (const [key, value, choices, label] of [

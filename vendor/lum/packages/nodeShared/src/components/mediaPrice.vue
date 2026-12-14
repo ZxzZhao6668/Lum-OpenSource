@@ -1,7 +1,7 @@
 <template>
   <el-tooltip v-model:visible="infoVisible" :content="priceLabel" :disabled="!priceLabel" placement="top" :showArrow="false" :trigger="['hover', 'focus']" :triggerKeys="[]" :popperStyle="{ maxWidth: '280px', lineHeight: '1.6', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }">
-    <button type="button" class="mediaPrice" :aria-label="price?.price || priceLabel" :aria-busy="loading" @pointerdown.stop @click.stop="infoVisible = Boolean(priceLabel)">
-      <span>{{ loading ? "正在估价…" : price ? price.price : "无法计算价格" }}</span>
+    <button type="button" class="mediaPrice" :aria-label="displayPrice || priceLabel" :aria-busy="loading" @pointerdown.stop @click.stop="infoVisible = Boolean(priceLabel)">
+      <span>{{ loading ? "正在估价…" : displayPrice || "无法计算价格" }}</span>
       <icon-info-circle v-if="!loading && (!price || price.tips)" :size="14" aria-hidden="true" />
     </button>
   </el-tooltip>
@@ -9,14 +9,16 @@
 
 <script setup lang="ts">
 import { computed, inject, onScopeDispose, ref, watch } from "vue";
+import { formatMediaBatchPrice } from "../mediaBatchPrice";
 import { ElTooltip } from "element-plus";
 import { IconInfoCircle } from "@tabler/icons-vue";
 import { useNodeAi, type NodeMediaPrice, type NodeMediaPriceRequest } from "@lum/nodes-scaffold/nodeAi";
 
-const props = defineProps<{ input: Omit<NodeMediaPriceRequest, "directory">; supported: boolean }>();
+const props = defineProps<{ input: Omit<NodeMediaPriceRequest, "directory">; supported: boolean; multiplier?: number }>();
 const ai = useNodeAi();
 const getDirectory = inject<(() => string) | undefined>("workspaceDirectory", undefined);
 const price = ref<NodeMediaPrice | null>();
+const displayPrice = computed(() => price.value && formatMediaBatchPrice(price.value.price, props.multiplier ?? 1));
 const infoVisible = ref(false);
 const loading = ref(false);
 const error = ref("");

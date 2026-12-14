@@ -67,9 +67,14 @@
           class="messageRow"
           :style="{ transform: `translateY(${row.start}px)` }"
           :class="{ userMessage: item.role === 'user', editingMessage: editingId === item.id }">
-          <chat-item :role="item.role" :variant="item.role === 'user' ? 'base' : 'text'" :textLoading="!!item.streaming && !compacting && !item.parts?.some(part => part.type === 'tool' || part.content)" animation="moving" @vue:updated="measureMessage($event.el?.parentElement ?? null)">
+          <chat-item :role="item.role" :variant="item.role === 'user' ? 'base' : 'text'" :textLoading="!!item.streaming && !compacting && !item.parts?.some(part => part.type === 'tool' || part.content)" animation="moving" @vue:mounted="measureMessage($event.el?.parentElement ?? null)" @vue:updated="measureMessage($event.el?.parentElement ?? null)">
             <template #content>
               <div class="messageContent">
+                <details v-if="skillReads.has(item.id)" class="frameSummary">
+                  <summary><icon-books :size="14" aria-hidden="true" />本轮读取 · {{ skillReads.get(item.id)?.names.size }} 项技能</summary>
+                  <div>{{ [...(skillReads.get(item.id)?.names ?? [])].join('\n') }}</div>
+                  <toolMessage v-for="read in skillReads.get(item.id)?.parts" :key="read.id" v-model:collapsed="read.collapsed" :tool="read.tool" :directory="directory" @copy="emit('copy', $event)" />
+                </details>
                 <span v-if="item.role === 'user' && item.delivery?.mode === 'steer'" class="steeringLabel" title="当前任务的补充引导，已完成的操作不会撤销"><icon-corner-down-right :size="14" aria-hidden="true" />引导</span>
                 <div v-if="item.report" class="reportHeader"><icon-users-group :size="14" />{{ item.report.name }} 上报</div>
                 <div v-if="item.agentMessage" class="reportHeader"><icon-users-group :size="14" />来自 {{ item.agentMessage.fromName }} 的消息</div>
@@ -86,7 +91,17 @@
                     <messageMarkdown v-if="!(part.collapsed ?? true)" :content="part.content" :streaming="!!item.streaming" :directory="directory" />
                   </chat-reasoning>
                   <p v-else-if="part.type === 'tool' && part.tool.name === projectProgressToolName && part.tool.status === 'error'" class="messageError" role="status">本次进度更新失败，仍保留上一次进度。</p>
-                  <toolMessage v-else-if="part.type === 'tool' && part.tool.name !== projectProgressToolName && !isBrowserTool(part.tool)" v-model:collapsed="part.collapsed" :tool="part.tool" :directory="directory" @copy="emit('copy', $event)" />
+                  <template v-else-if="part.type === 'tool' && part.tool.name === 'readLumSkill'">
+                    <details v-if="part.tool.result && part.tool.result !== '未匹配到合适的技能'" class="frameSummary">
+                      <summary><icon-books :size="14" aria-hidden="true" />{{ part.tool.result.includes('\n') ? part.tool.result.split('\n')[0] : '本轮技能' }}</summary>
+                      <div>{{ part.tool.result.slice(part.tool.result.indexOf('\n') + 1) }}</div>
+                    </details>
+                  </template>
+                  <details v-else-if="codexChat && part.type === 'tool' && part.tool.name === 'readLumFrames'" class="frameSummary">
+                    <summary>{{ part.tool.result?.split('\n')[0] }} · 查看本轮资料</summary>
+                    <div>{{ part.tool.result?.split('\n').slice(1).join('\n') }}</div>
+                  </details>
+                  <toolMessage v-else-if="part.type === 'tool' && part.tool.name !== projectProgressToolName && !isBrowserTool(part.tool) && !skillReads.get(item.id)?.parts.includes(part)" v-model:collapsed="part.collapsed" :tool="part.tool" :directory="directory" @copy="emit('copy', $event)" />
                   <messageMarkdown v-else-if="part.type === 'text' && part.content" :content="part.content" :streaming="!!item.streaming" :directory="directory" />
                 </template>
                 <attachmentList v-if="item.attachments?.length" :attachments="item.attachments" :directory="directory" />
@@ -102,12 +117,12 @@
             </template>
             <template v-else>
               <el-button v-if="item.content" class="messageAction" text circle aria-label="复制消息" title="复制消息" @click="emit('copy', mentionPlainText(item.content, item.mentions))"><icon-copy :size="14" /></el-button>
-              <template v-if="item.role === 'user'">
+              <template v-if="!codexChat && item.role === 'user'">
                 <span v-if="item.revisionRequestId" class="editingHint">如需再次修改，请在画布中重新选择目标</span>
                 <el-button v-else class="messageAction" text circle :disabled="locked || remoteRunning" aria-label="编辑消息" title="编辑消息" @click="emit('edit', item)"><icon-pencil :size="14" /></el-button>
               </template>
-              <el-button v-if="!item.report && !item.agentMessage" class="messageAction" text circle :loading="branchingId === item.id" :disabled="locked || remoteRunning || !(item.entryId || item.replyTo)" aria-label="从此消息创建分支" title="从此消息创建分支" @click="emit('branch', item)"><icon-arrow-fork v-if="branchingId !== item.id" :size="14" style="transform: rotate(90deg)" aria-hidden="true" /></el-button>
-              <el-button v-if="!item.report && !item.agentMessage" class="messageAction" text circle :loading="deletingId === item.id" :disabled="locked || remoteRunning" aria-label="删除消息" title="删除消息" @click="emit('delete', item)"><icon-trash v-if="deletingId !== item.id" :size="14" /></el-button>
+              <el-button v-if="!codexChat && !item.report && !item.agentMessage" class="messageAction" text circle :loading="branchingId === item.id" :disabled="locked || remoteRunning || !(item.entryId || item.replyTo)" aria-label="从此消息创建分支" title="从此消息创建分支" @click="emit('branch', item)"><icon-arrow-fork v-if="branchingId !== item.id" :size="14" style="transform: rotate(90deg)" aria-hidden="true" /></el-button>
+              <el-button v-if="!codexChat && !item.report && !item.agentMessage" class="messageAction" text circle :loading="deletingId === item.id" :disabled="locked || remoteRunning" aria-label="删除消息" title="删除消息" @click="emit('delete', item)"><icon-trash v-if="deletingId !== item.id" :size="14" /></el-button>
             </template>
           </div>
           <browserPanel v-if="browserMessages.tools.has(item.id)" class="browserPreview" :tools="browserMessages.tools.get(item.id)!" :directory="directory" :active="active" :live="item.id === browserMessages.liveMessageId" />
@@ -119,28 +134,27 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onUpdated, ref, watch, type ComponentPublicInstance } from "vue";
+import { computed, defineAsyncComponent, nextTick, onUpdated, ref, watch, type ComponentPublicInstance } from "vue";
 import { defaultRangeExtractor, observeElementRect, useVirtualizer } from "@tanstack/vue-virtual";
 import { IconArrowDown, IconArrowFork, IconAtom, IconBooks, IconChevronDown, IconChevronRight, IconCopy, IconCornerDownRight, IconFileImport, IconLayoutCollage, IconMovie, IconPencil, IconPhoto, IconScript, IconTrash, IconUsersGroup, IconVector, IconWand, IconX } from "@tabler/icons-vue";
 import browserPanel from "@lum/tool-browser/panel";
 import { isBrowserTool } from "@lum/tool-browser/client";
 import type { AgentToolCall } from "@lum/server/agent/types";
 import { projectProgressToolName } from "@lum/server/agent/projectProgress";
-import chatItem from "@tdesign-vue-next/chat/es/chat-item";
 import chatReasoning from "@tdesign-vue-next/chat/es/chat-reasoning";
 import messageMarkdown from "@/components/messageMarkdown.vue";
 import attachmentList from "../attachmentList.vue";
 import mentionContent from "../mentionContent.vue";
 import { mentionPlainText } from "../mentionText";
 import toolMessage from "../toolMessage.vue";
-import type { AgentMessage } from "../types";
+import type { AgentMessage, AgentMessagePart } from "../types";
 import "tdesign-vue-next/es/style/index.css";
 import "@tdesign-vue-next/chat/es/style/index.css";
 
-const props = defineProps<{ messages: AgentMessage[]; directory?: string; active: boolean; disabled: boolean; locked: boolean; busy: boolean; remoteRunning: boolean; compacting: boolean; editingId?: string; deletingId?: string; branchingId?: string; voiceActive: boolean; directorAvailable: boolean; directorLabel?: string; directorChoosing?: boolean }>();
+const chatItem = defineAsyncComponent(() => import("@tdesign-vue-next/chat/es/chat-item"));
+const props = defineProps<{ messages: AgentMessage[]; codexChat?: boolean; directory?: string; active: boolean; disabled: boolean; locked: boolean; busy: boolean; remoteRunning: boolean; compacting: boolean; editingId?: string; deletingId?: string; branchingId?: string; voiceActive: boolean; directorAvailable: boolean; directorLabel?: string; directorChoosing?: boolean }>();
 const emit = defineEmits<{
   fillPrompt: [prompt: string];
-  openSkills: [];
   startScript: [];
   importStory: [];
   batchStoryboard: [];
@@ -152,6 +166,23 @@ const emit = defineEmits<{
   delete: [message: AgentMessage];
   cancelEdit: [];
 }>();
+const skillReads = computed(() => {
+  type ToolPart = Extract<AgentMessagePart, { type: "tool" }>;
+  const groups = new Map<string, { names: Set<string>; parts: ToolPart[] }>();
+  if (props.codexChat) return groups;
+  for (const message of props.messages) {
+    for (const part of message.parts ?? []) {
+      if (part.type !== "tool" || part.tool.name !== "skillOperator" || part.tool.status !== "success") continue;
+      const args = part.tool.args;
+      if (args?.action !== "read" || typeof args.name !== "string" || (args.path && args.path !== "SKILL.md")) continue;
+      const group = groups.get(message.id) ?? { names: new Set<string>(), parts: [] as ToolPart[] };
+      group.names.add(args.name);
+      group.parts.push(part);
+      groups.set(message.id, group);
+    }
+  }
+  return groups;
+});
 const browserMessages = computed(() => {
   const groups = new Map<string, { id: string; tools: AgentToolCall[] }>();
   const taskIds = new Map<string, string>();
@@ -257,7 +288,6 @@ watch([() => props.active, messageList], async ([active, element]) => {
   messageListInitialized = true;
 }, { immediate: true, flush: "post" });
 const canvasActions = [
-  { label: "打开技能库", icon: IconBooks, action: () => emit("openSkills") },
   { label: "用预设写剧本", icon: IconScript, action: () => emit("startScript") },
   { label: "导入故事改编", icon: IconFileImport, action: () => emit("importStory") },
   { label: "批量创建分镜", icon: IconLayoutCollage, action: () => emit("batchStoryboard") },
@@ -281,7 +311,9 @@ const welcomeSuggestions = [
 
     .messageList {
       overflow-anchor: none;
-      scrollbar-gutter: stable;
+      scrollbar-gutter: stable both-edges;
+      scrollbar-width: thin;
+      overscroll-behavior: contain;
 
       .welcomeMessage {
         display: flex;
@@ -337,7 +369,7 @@ const welcomeSuggestions = [
               background: var(--el-fill-color-light);
             }
 
-            &:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: -2px; }
+            &:focus-visible { outline: 2px solid var(--lum-link); outline-offset: -2px; }
             &:disabled { opacity: 0.55; cursor: not-allowed; }
 
             .suggestionIcon {
@@ -372,33 +404,37 @@ const welcomeSuggestions = [
           max-width: 100%;
           padding: 20px 16px;
 
-          &:not(.directorWelcome) { padding-bottom: clamp(36px, 8dvh, 88px); }
+          &:not(.directorWelcome) { padding-bottom: clamp(20px, 5dvh, 52px); }
 
           .welcomeHeader {
             margin: 0;
 
             .welcomeLogo {
-              max-width: 100%;
+              width: min(50%, 112px);
               height: auto;
-              margin-bottom: 4px;
+              margin-bottom: 10px;
             }
           }
 
           .welcomeSuggestions {
             align-self: center;
-            width: min(100%, 236px);
-            gap: 0;
-
-            > li + li { border-top: 1px solid var(--el-border-color-lighter); }
+            width: min(100%, 276px);
+            gap: 6px;
 
             .welcomeSuggestion {
               min-height: 40px;
-              padding: 4px 8px;
-              border: 0;
+              padding: 8px 12px;
+              border: 1px solid var(--lum-line);
+              background: color-mix(in srgb, var(--lum-surface) 75%, transparent);
               font-size: 13px;
               font-weight: 500;
 
-              svg { flex-shrink: 0; color: var(--el-text-color-secondary); }
+              svg { flex-shrink: 0; color: var(--lum-link); }
+              .suggestionArrow { color: var(--el-text-color-secondary); }
+              &:enabled:hover {
+                border-color: color-mix(in srgb, var(--lum-link) 35%, var(--lum-line));
+                background: var(--lum-accent-soft);
+              }
               span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
             }
           }
@@ -426,7 +462,7 @@ const welcomeSuggestions = [
             cursor: pointer;
 
             &:enabled:hover { background: var(--el-fill-color-light); }
-            &:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: -2px; }
+            &:focus-visible { outline: 2px solid var(--lum-link); outline-offset: -2px; }
             &:disabled { opacity: 0.55; cursor: not-allowed; }
           }
         }
@@ -514,10 +550,11 @@ const welcomeSuggestions = [
 
       &.user .t-chat__content .t-chat__detail {
         width: auto;
-        max-width: 80%;
-        padding: 6px 10px;
-        border-radius: calc(var(--ui-radius) * 1.25);
-        background: color-mix(in srgb, var(--el-text-color-secondary) 12%, var(--el-bg-color));
+        box-sizing: border-box;
+        max-width: 86%;
+        padding: 8px 12px;
+        border-radius: var(--lum-radius) var(--lum-radius) 4px var(--lum-radius);
+        background: var(--lum-accent-soft);
       }
     }
 
@@ -588,8 +625,16 @@ const welcomeSuggestions = [
       }
 
       .messageError {
-        color: var(--el-color-danger);
+        margin-top: 4px;
+        padding: 8px 10px;
+        border-inline-start: 2px solid var(--el-color-danger);
+        border-radius: 4px;
+        background: color-mix(in srgb, var(--el-color-danger) 7%, var(--lum-panel));
+        color: var(--lum-text);
         font-size: 12px;
+        line-height: 1.65;
+        white-space: pre-wrap;
+        user-select: text;
       }
 
       .reportHeader {
@@ -605,9 +650,21 @@ const welcomeSuggestions = [
         min-width: 0;
         max-width: 100%;
         font-size: 13px;
-        line-height: 1.6;
+        line-height: 1.7;
+        pre, table { overflow-x: auto; max-width: 100%; scrollbar-width: thin; }
+        table { display: block; }
+        img { max-width: 100%; height: auto; }
       }
     }
   }
+}
+.frameSummary {
+  margin-block:6px; font-size:12px; color:var(--el-text-color-secondary);
+  summary {
+    cursor: pointer;
+    svg { vertical-align: -2px; margin-right: 5px; }
+    &:hover { color: var(--lum-text); }
+  }
+  > div { margin:5px 0; padding:8px; border-radius:8px; background:var(--lum-glass-input); white-space:pre-line; overflow-wrap:anywhere; }
 }
 </style>

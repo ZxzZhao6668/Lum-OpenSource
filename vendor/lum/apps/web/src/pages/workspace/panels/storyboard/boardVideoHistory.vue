@@ -7,7 +7,12 @@
         <button type="button" :aria-pressed="favoritesOnly" @click="favoritesOnly = true">收藏</button>
       </div>
     </header>
-    <p v-if="!records.length" class="empty">{{ favoritesOnly ? '当前镜头暂无收藏' : '当前镜头暂无生成记录' }}</p>
+    <div v-if="!records.length" class="empty">
+      <icon-star v-if="favoritesOnly" :size="24" stroke="1.5" />
+      <icon-video v-else :size="24" stroke="1.5" />
+      <strong>{{ favoritesOnly ? '本镜还没有收藏' : '本镜还没有视频' }}</strong>
+      <span>{{ favoritesOnly ? '点击视频上的星标收藏版本。' : '生成后可在这里预览、比较和采用。' }}</span>
+    </div>
     <div v-else class="records">
       <article v-for="{ version, label } in records" :key="version.id" ref="recordElements" :data-version-id="version.id" tabindex="-1" :aria-label="label">
         <div class="recordFace" :class="{ adopted: version.id === video.adoptedId }">
@@ -34,7 +39,7 @@
     <el-dialog :modelValue="!!selected" title="视频播放" width="min(880px, 92vw)" alignCenter appendToBody destroyOnClose @update:modelValue="!$event && (selected = undefined)">
       <template v-if="selected">
         <p v-if="playbackError" class="error" role="alert">{{ playbackError }}</p>
-        <div v-else-if="previewUrl" class="playerBox"><videoPlayer :src="previewUrl" :label="selectedLabel" autoplay @error="playbackError = errorText($event)" /></div>
+        <div v-else-if="previewUrl" class="playerBox"><videoPlayer ref="player" :src="previewUrl" :label="selectedLabel" autoplay @error="playbackError = errorText($event)" /></div>
         <p v-else role="status">正在读取视频…</p>
         <footer class="reviewFooter">
           <strong>{{ selectedLabel }}</strong>
@@ -43,6 +48,11 @@
           <el-button type="primary" :loading="adopting" @click="emit('adopt', selected)">{{ video.adoptedId === selected.id ? '已采用 · 重新回填' : '采用此版本' }}</el-button>
         </footer>
         <p v-if="saveError || downloadError || actionError" class="error" role="alert">{{ saveError || downloadError || actionError }}</p>
+        <performancePreview v-if="selected.request" :original="selected.original ?? selected.prompt"
+          :direction="selected.performance" :extra="selected.directionText" :input="selected.request" history />
+        <boardVideoReview v-if="previewUrl && !playbackError" :key="selected.id" :directory="directory" :version="selected" :previewUrl="previewUrl"
+          :shot="shot" :previousShot="previousShot" :assets="assets" :referenceIds="referenceIds"
+          @seek="player?.seek($event)" @pause="player?.pause()" @close="selected = undefined" />
       </template>
     </el-dialog>
   </section>
@@ -51,16 +61,22 @@
 <script setup lang="ts">
 import { computed, nextTick, onScopeDispose, ref, shallowRef, watch } from "vue";
 import { ElMessageBox } from "element-plus";
-import { IconCheck, IconPlayerPlayFilled, IconStar, IconStarFilled } from "@tabler/icons-vue";
+import { IconCheck, IconPlayerPlayFilled, IconStar, IconStarFilled, IconVideo } from "@tabler/icons-vue";
 import { mediaMimeTypes } from "@lum/node-shared/mediaTypes";
+import performancePreview from "@lum/node-shared/performancePreview";
 import mentionThumbnail from "@/components/agent/mentionThumbnail.vue";
 import videoPlayer from "@/components/videoPlayer.vue";
 import saveFile from "@/lib/saveFile";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
-import { isBoardAssetPath } from "./boardProject";
+import { isBoardAssetPath, type BoardShot, type BoardAsset } from "./boardProject";
+import boardVideoReview from "./boardVideoReview.vue";
 import type { BoardVideoState, BoardVideoVersion } from "./boardVideoModel";
 
-const props = defineProps<{ video: BoardVideoState; directory: string; busy: boolean; adopting: boolean; actionError: string; persist: () => Promise<void> }>();
+const props = defineProps<{
+  video: BoardVideoState; directory: string; busy: boolean; adopting: boolean; actionError: string; persist: () => Promise<void>;
+  shot: BoardShot; previousShot?: BoardShot; assets: BoardAsset[]; referenceIds: string[];
+}>();
+const player = ref<InstanceType<typeof videoPlayer>>();
 const emit = defineEmits<{ adopt: [version: BoardVideoVersion]; recover: [version: BoardVideoVersion] }>();
 const favoritesOnly = ref(false), favoriting = ref(false), removing = ref(false), saveError = ref("");
 const downloading = ref(""), downloadError = ref("");
@@ -153,37 +169,47 @@ async function download(version: BoardVideoVersion, label: string) {
 
 <style scoped lang="scss">
 .videoHistory {
-  min-width: 0; padding: 13px 12px;
-  header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 14px; }
-  h3 { margin: 0; font-size: 14px; }
+  min-width:0; padding:0 12px 64px;
+  header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap:8px;min-height:58px;box-sizing:border-box;margin:0 -12px 16px;padding:12px;border-bottom:1px solid var(--studio-line); }
+  h3 {margin:0;font-size:15px;}
   button { font: inherit; color: inherit; cursor: pointer; }
   button:disabled { cursor: default; opacity: .55; }
-  .filters { display: flex; padding: 2px; border-radius: 7px; background: var(--lum-glass-panel); }
-  .filters button { padding: 3px 7px; border: 0; border-radius: 5px; background: transparent; font-size: 11px; }
-  .filters [aria-pressed="true"] { background: var(--lum-glass-input); color: var(--lum-link); }
-  .records { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(98px, 100%), 1fr)); align-items: start; gap: 12px 8px; }
-  article { display: grid; min-width: 0; gap: 3px; }
-  article:focus { outline: 2px solid var(--lum-link); outline-offset: 2px; border-radius: 7px; }
-  article strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
-  small, .empty { color: var(--lum-muted); font-size: 11px; }
-  .empty { margin: 20px 0; text-align: center; }
-  .recordFace { position: relative; display: grid; place-items: center; aspect-ratio: 16/10; overflow: hidden; border-radius: 8px; border: 1px solid var(--lum-line); background: var(--lum-glass-panel); }
-  .recordFace.adopted { border: 2px solid var(--lum-link); }
+  button:focus-visible {outline:2px solid var(--studio-accent);outline-offset:2px;}
+  .filters {display:flex;padding:2px;border-radius:8px;background:var(--studio-soft);border:1px solid var(--studio-line);}
+  .filters button { padding:4px 8px;border:0;border-radius:6px;background:transparent;font-size:12px; }
+  .filters button:hover {background:var(--studio-hover);}
+  .filters button[aria-pressed="true"] {background:var(--studio-tint);color:var(--studio-accent);font-weight:650;}
+  .records { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(98px, 100%), 1fr)); align-items: start; gap:16px 10px; }
+  article { display: grid; min-width: 0; gap:5px;}
+  article:focus { outline: 2px solid var(--studio-accent); outline-offset: 2px; border-radius: 7px; }
+  article strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size:12px; }
+  small, .empty { color: var(--studio-muted); font-size:12px; }
+  .empty {
+    display: grid; justify-items: center; gap:8px;padding:24px 12px;text-align:center;
+    border:1px dashed color-mix(in srgb,var(--studio-muted) 42%,transparent);background:var(--studio-soft);border-radius:12px;
+    font-size:12px;line-height:1.6;
+    svg {color:var(--studio-accent);}
+    strong { font-size: 13px; color: var(--studio-ink); }
+  }
+  .recordFace { position: relative; display: grid; place-items: center; aspect-ratio: 16/10; overflow: hidden; border-radius: 8px; border: 1px solid var(--studio-line); background: var(--studio-soft); }
+  .recordFace.adopted {border:2px solid var(--studio-accent);}
+  .recordFace:focus-within {outline:2px solid var(--studio-accent);outline-offset:2px;}
   .playTile, .thumbnail { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; padding: 0; border-radius: 0; }
   .playTile { display: grid; place-items: center; background: transparent; }
   .play, .star, .adoptedMark { display: grid; place-items: center; color: white; border: 0; }
   .play, .star { border-radius: 100%; background: rgb(0 0 0 / 60%); }
   .play { position: relative; width: 30px; height: 30px; }
-  .star { position: absolute; top: 4px; right: 4px; width: 23px; height: 23px; }
+  .star { position: absolute; top: 4px; right: 4px; width: 24px; height: 24px; }
   .star[aria-pressed="true"] { color: var(--el-color-warning-light-5); }
-  .adoptedMark { position: absolute; bottom: 0; left: 0; padding: 3px; border-top-right-radius: 5px; color: var(--lum-on-accent); background: var(--lum-accent); }
-  .status, .recordMessage { font-size: 11px; }
-  .recordMessage { overflow-wrap: anywhere; margin: 0; color: var(--lum-muted); }
+  .adoptedMark { position: absolute; bottom: 0; left: 0; padding: 3px; border-top-right-radius: 5px; color: var(--studio-solid); background: var(--studio-accent); }
+  .status, .recordMessage { font-size:12px; }
+  .recordMessage { overflow-wrap: anywhere; margin: 0; color: var(--studio-muted); }
   .failed, .error { color: var(--el-color-danger); }
-  .recordAction { justify-self: start; border: 0; padding: 2px 0; background: transparent; color: var(--lum-link); font-size: 11px; }
+  .recordAction { justify-self: start; border: 0; padding: 2px 0; background: transparent; color: var(--studio-accent); font-size:12px; }
   .removeRecord { color: var(--el-color-danger); }
 }
 .playerBox { height: min(56vh, 480px); background: #101114; }
+.playerBox:has(~ [data-expanded="true"]) { height: clamp(165px, calc(62vh - 200px), 420px); }
 .reviewFooter { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
 .reviewFooter strong { margin-right: auto; }
 .error { color: var(--el-color-danger); overflow-wrap: anywhere; }

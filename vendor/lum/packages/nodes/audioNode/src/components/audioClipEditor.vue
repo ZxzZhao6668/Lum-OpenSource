@@ -19,6 +19,7 @@
       </template>
       <template #time><span>{{ formatTime(playhead) }}</span><span>/</span><span>{{ formatTime(totalDuration) }}</span></template>
     </audioPlayer>
+    <div class="durationSummary">原长 {{ duration.toFixed(2) }} 秒 · 剪辑后约 {{ totalDuration.toFixed(2) }} 秒</div>
     <div class="editActions">
       <el-button :icon="IconArrowBackUp" :disabled="disabled || !undoStack.length" title="撤销（Ctrl+Z）" @click="undo">撤销</el-button>
       <el-button :icon="IconArrowForwardUp" :disabled="disabled || !redoStack.length" title="恢复（Ctrl+Y）" @click="redo">恢复</el-button>

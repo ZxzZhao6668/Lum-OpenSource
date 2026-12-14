@@ -7,10 +7,16 @@
       </details>
       <label :for="inputId">LibTV 画布分享链接</label>
       <el-input :id="inputId" v-model="link" type="url" placeholder="粘贴 LibTV 画布链接" :maxlength="2048" :disabled="adding" />
+      <details v-if="pending.length">
+        <summary>已导入 · 待补素材 {{ pending.length }} 个</summary>
+        <ul><li v-for="item in pending" :key="item.id">{{ item.title }}</li></ul>
+        <small>重新读取同一份分享链接可补齐空节点。手动换过的素材会保留。</small>
+      </details>
       <template v-if="graph && stats">
-        <p class="summary">可导入 {{ stats.addedNodes }} 个节点、{{ stats.addedEdges }} 条连线</p>
+        <p v-if="plan?.repeat" class="summary">已导入这份工作流 · {{ plan.ids.size ? "待补 "+plan.ids.size+" 份素材" : "无需重复追加" }}</p>
+        <p v-else class="summary">可导入 {{ stats.addedNodes }} 个节点、{{ stats.addedEdges }} 条连线</p>
         <p v-if="stats.skippedNodes || stats.skippedEdges">将跳过 {{ stats.skippedNodes }} 个节点、{{ stats.skippedEdges }} 条连线<span v-if="stats.unsupportedKinds.length">（{{ stats.unsupportedKinds.join('、') }}）</span>。</p>
-        <el-checkbox v-if="availableMedia" v-model="includeMedia" :disabled="adding || completed || !!pendingImport">同时复制 {{ availableMedia }} 个节点的素材</el-checkbox>
+        <el-checkbox v-if="availableMedia" v-model="includeMedia" :disabled="adding || completed || !!pendingImport || plan?.repeat">同时复制 {{ availableMedia }} 个节点的素材</el-checkbox>
         <p v-if="unavailableMedia">{{ unavailableMedia }} 个节点的素材需要在 Lum 中补充。</p>
         <p v-if="stats.convertedTextNodes">{{ stats.convertedTextNodes }} 个剧本或分镜将作为可编辑文本导入。</p>
         <p v-for="warning in warnings" :key="warning">{{ warning }}</p>
@@ -27,9 +33,9 @@
       <p v-if="status" role="status">{{ status }}</p>
       <div class="actions">
         <el-button nativeType="submit" :loading="reading" :disabled="adding || !link.trim()">{{ graph ? '重新读取' : '读取预览' }}</el-button>
-        <el-button v-if="graph" type="primary" :loading="adding" :disabled="!stats?.addedNodes || completed || reading" @click="append(false)">{{ appendLabel }}</el-button>
+        <el-button v-if="graph" type="primary" :loading="adding" :disabled="!stats?.addedNodes || completed || reading || (!pendingImport && plan?.repeat && !availableMedia)" @click="append(false)">{{ appendLabel }}</el-button>
       </div>
-      <el-button v-if="failures.length && includeMedia && !completed && !pendingImport" :disabled="adding || reading" @click="append(true)">确认保留节点并跳过 {{ failures.length }} 份失败素材</el-button>
+      <el-button v-if="failures.length && includeMedia && !completed && !pendingImport" :disabled="adding || reading" @click="append(true)">{{ plan?.repeat ? "仅补入成功项并跳过" : "确认保留节点并跳过" }} {{ failures.length }} 份失败素材</el-button>
       <el-button v-if="copying" @click="controller?.abort()">取消复制</el-button>
     </form>
   </nodeSkeleton>
@@ -46,14 +52,16 @@ import cliSetup from "./cliSetup.vue";
 
 defineOptions({ inheritAttrs: false, icon: IconFileImport, handles: [] });
 const { nodeProps, files } = useNode({ label: "导入 LibTV 工作流" });
-const { importGraph, previewGraph } = useImportGraph();
+const { importGraph, previewGraph, mediaPlan, pending } = useImportGraph();
 const inputId = useId();
 const link = ref("");
 const graph = shallowRef<SourceGraph>();
 const stats = computed(() => graph.value && previewGraph(graph.value));
 const includeMedia = ref(true);
-const availableMedia = computed(() => graph.value?.nodes.filter(n => n.mediaTicket).length ?? 0);
-const unavailableMedia = computed(() => graph.value?.nodes.filter(n => n.hasAsset && !n.mediaTicket).length ?? 0);
+const plan = shallowRef<Awaited<ReturnType<typeof mediaPlan>>>();
+const targets = computed(()=>graph.value?.nodes.filter(n=>plan.value?.ids.has(n.id)) ?? []);
+const availableMedia = computed(() => targets.value.filter(n=>n.mediaTicket).length);
+const unavailableMedia = computed(() => targets.value.filter(n => (n.hasAsset || plan.value?.repeat) && !n.mediaTicket).length);
 const warnings = ref<string[]>([]);
 const reading = ref(false);
 const adding = ref(false);
@@ -64,7 +72,8 @@ const appendLabel = computed(() => {
   if (completed.value) return "已导入";
   if (adding.value) return "正在导入";
   if (pendingImport.value) return "重试保存";
-  return failures.value.length && includeMedia.value ? "重试失败素材" : "追加到画布";
+  if (failures.value.length && includeMedia.value) return "重试失败素材";
+  return plan.value?.repeat ? (availableMedia.value ? "仅补齐缺失素材" : "无可补素材") : "追加到画布";
 });
 const copying = ref(false);
 const errorText = ref("");
@@ -107,7 +116,13 @@ async function readLink() {
     if (!response.ok || result.code !== 200) throw new Error(result.message || "读取 LibTV 画布失败。");
     if (!Array.isArray(result.data?.nodes) || !Array.isArray(result.data?.edges)) throw new Error("LibTV 返回的画布结构无法识别。");
     if (request.signal.aborted) return;
-    graph.value = { nodes: result.data.nodes, edges: result.data.edges };
+    const source:SourceGraph = { nodes: result.data.nodes, edges: result.data.edges };
+    const current=await mediaPlan(source);
+    if (request.signal.aborted) return;
+    plan.value=current;
+    if (current.repeat) includeMedia.value=true;
+    completed.value=current.repeat && !current.ids.size;
+    graph.value=source;
     warnings.value = (result.data.warnings ?? []).filter((value: unknown) => typeof value === "string");
   } catch (error) {
     if (!request.signal.aborted) errorText.value = error instanceof Error ? error.message : "读取失败，请重试。";
@@ -124,10 +139,14 @@ async function append(acceptMissing: boolean) {
   controller = transfer;
   try {
     const source = graph.value;
+    const current = await mediaPlan(source);
+    transfer.signal.throwIfAborted();
+    if (!pendingImport.value && plan.value?.repeat!==current.repeat) throw Error("导入记录有变，请重新读取");
+    plan.value=current;
     if (!pendingImport.value && !acceptMissing && includeMedia.value && availableMedia.value) {
       copying.value = true;
       failures.value = [];
-      failures.value = await copyMedia(source, files.getWorkspaceFiles(), transfer.signal, (done, total) => {
+      failures.value = await copyMedia({...source,nodes:targets.value}, files.getWorkspaceFiles(), transfer.signal, (done, total) => {
         status.value = `正在复制素材 ${done}/${total}`;
       });
       copying.value = false;

@@ -9,17 +9,18 @@
     :topVisible="node.selected && (!isEnhancement || enhancementReady)"
     topWidth="max-content"
     :downloadUrl="exporting ? '' : previewUrl"
-    :downloadName="outputFile?.url.split(/[\\/]/).at(-1)"
+    :downloadName="videoDownloadName(displayLabel, outputFile)"
     :fullscreenVisible="!isEnhancement || enhancementReady"
     :style="{ width: isEnhancement ? '350px' : previewUrl && videoWidth ? `${videoWidth + 2}px` : undefined }"
     @fullscreen="player?.enterFullscreen()">
     <template #topActions>
+      <mediaUpgrade v-if="!isEnhancement" kind="视频" :disabled="!!(exporting || uploading || actions?.processing || continuation?.processing || retake?.loading)" />
       <videoEnhancementEntry v-if="!isEnhancement || enhancementReady" :node="node" :file="outputFile" :disabled="uploading || exporting || actions?.processing" />
       <el-button :icon="IconMusic" text :disabled="!outputFile || uploading || exporting || actions?.processing" @click.stop="actions?.open('extractAudio')">提取音轨</el-button>
       <el-button :icon="IconLayersSubtract" text :disabled="!outputFile || uploading || exporting || actions?.processing" @click.stop="actions?.open('separate')">分离音视频</el-button>
       <el-button :icon="IconScissors" text :disabled="!outputFile || uploading || exporting || actions?.processing" @click.stop="actions?.open('trim')">截取片段</el-button>
       <el-button :icon="IconMovie" text :loading="retake?.loading" :disabled="!outputFile || uploading || exporting || actions?.processing" @click.stop="retake?.open()">片段重拍</el-button>
-      <el-button :icon="IconPlayerTrackNext" text :loading="continuation?.processing" :disabled="!outputFile || uploading || exporting || actions?.processing" @click.stop="continuation?.open()">视频续写</el-button>
+      <el-button :icon="IconPlayerTrackNext" text :loading="continuation?.processing" :disabled="!outputFile || uploading || exporting || actions?.processing" @click.stop="continuation?.open()">续写下一镜</el-button>
       <el-button :icon="IconMovie" text :loading="actions?.creatingAnalysis" :disabled="!outputFile || uploading || exporting || actions?.processing || actions?.creatingAnalysis" @click.stop="actions?.createFrameAnalysis()">逐帧拉片</el-button>
       <el-button
         v-if="!isEnhancement"
@@ -98,16 +99,6 @@
         <span v-else class="emptyVideoHint">配置参数生成高清视频</span>
       </div>
       <input v-if="!isEnhancement" ref="fileInput" class="fileInput" type="file" accept="video/*" aria-label="选择视频" :disabled="uploading || exporting" @change="uploadVideo" />
-      <el-button
-        v-if="!isEnhancement && !exporting && !outputs.video"
-        class="nodrag nopan"
-        :icon="IconUpload"
-        text
-        :loading="uploading"
-        title="上传视频"
-        aria-label="上传视频"
-        @dblclick.stop
-        @click.stop="fileInput?.click()">上传</el-button>
     </div>
   </nodeSkeleton>
   <videoActions ref="actions" :file="outputFile" :src="previewUrl" :disabled="uploading || exporting" />
@@ -118,14 +109,15 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, ref, toRaw, watch } from "vue";
 import { useVueFlow, type Edge } from "@vue-flow/core";
-import { IconVideo, IconUpload, IconTransfer, IconMusic, IconLayersSubtract, IconScissors, IconMovie, IconPhotoScan, IconPlayerSkipBack, IconPlayerSkipForward, IconPlayerTrackNext } from "@tabler/icons-vue";
+import { IconVideo, IconTransfer, IconMusic, IconLayersSubtract, IconScissors, IconMovie, IconPhotoScan, IconPlayerSkipBack, IconPlayerSkipForward, IconPlayerTrackNext } from "@tabler/icons-vue";
 import { ElButton, ElMessage, ElMessageBox, ElProgress, ElDropdown, ElDropdownMenu, ElDropdownItem } from "element-plus";
 import { nodeSkeleton, nodeTools, useNode, z, type NodeHandle } from "@lum/nodes-scaffold/runtime";
+import mediaUpgrade from "@lum/node-shared/mediaUpgrade";
 import videoPlayer from "./components/videoPlayer.vue";
 import videoActions from "./components/videoActions.vue";
 import videoRetakeEntry from "./components/videoRetakeEntry.vue";
 import videoContinuation from "./components/videoContinuation.vue";
-import { getMediaMimeType } from "@lum/node-shared/mediaTypes";
+import { getMediaMimeType, videoDownloadName } from "@lum/node-shared/mediaTypes";
 import videoEnhancementEntry from "@lum/node-shared/videoEnhancementEntry";
 import { useVideoEnhancementChild } from "@lum/node-shared/useVideoEnhancement";
 import { useEnhancementPreview } from "@lum/node-shared/useEnhancementPreview";

@@ -30,6 +30,8 @@ import { createSceneCameras, type EditedCameraPath } from "./sceneCameras";
 import { applyHandheld, curveSteps, getCameraTrackingAt, filmAspect, filmFormats, getFilmSize, setFilmFormat, getCameraFov, getCameraShotAt, getCamerasDuration, getPathCurve, getProgramCamera, minFilmSeconds, sampleSceneCamera, smoothStroke, toPathAnchors, trackingDefaults } from "./cameraDocument";
 import type { CameraFraming, CameraPose, CameraTracking, PathPoint, SceneCamera } from "./cameraDocument";
 import { encodeCanvas } from "./exportBundle";
+import { createShotCastSampler } from "./shotCast";
+import { animateBlenderFrame, createBlenderFrame } from "./blenderFrame";
 import { createPerformanceOverlay, matchWalkSegments, type PerformanceLabel, type RouteWalk } from "./performanceOverlay";
 import { getClipRoute } from "./performanceClips";
 import { getPerformanceObjectIds, getPerformanceSubjectIds, getPerformanceTracks, type PerformanceTrack } from "./performanceDocument";
@@ -45,7 +47,7 @@ import { resolveAssetModel } from "./assetModelResolver";
 import { createRiggedPerson } from "./riggedPerson";
 import { createSceneBrushStroke } from "./sceneBrushStroke";
 import type { SceneBrushSettings, SceneBrushStatus } from "./sceneBrushAssets";
-import { defaultAtmosphere, getObjectGravityEnabled, sharesSceneContent } from "./sceneDocument";
+import { defaultAtmosphere, getObjectGravityEnabled, isPerson, sharesSceneContent } from "./sceneDocument";
 import type {
   EditorTool, EditorView, SceneAnchor, SceneAsset, SceneDocument, SceneObject, SceneTerrain, SceneWeather, SceneTime, Vector3Value,
 } from "./sceneDocument";
@@ -1289,11 +1291,12 @@ export function createSceneViewport(canvas: HTMLCanvasElement, options: Viewport
     publishObjectAnchor({ x: Math.round(x * 2) / 2, y: Math.round(y * 2) / 2, handleX: Math.round(handleX * 2) / 2, handleY: Math.round(handleY * 2) / 2, metersPerPixel: Math.round(metersPerPixel * 100000) / 100000 });
   }
 
-  function renderScene(view: PerspectiveCamera, pose?: CameraFraming) {
+  function renderScene(view: PerspectiveCamera, pose?: CameraFraming, sampleCast?: (view: PerspectiveCamera) => void) {
     const draw = () => {
       if (pose?.aperture && pose.focusDistance) {
         (shootingLens ??= createShootingLens(renderer)).render(scene, view, pose);
       } else renderer.render(scene, view);
+      sampleCast?.(view);
     };
     const actors = worldLife.getActiveObjectIds();
     staticBatches.render(!pendingLoads.size, id => actors.has(id) || selectedIds.includes(id)
@@ -1873,6 +1876,119 @@ export function createSceneViewport(canvas: HTMLCanvasElement, options: Viewport
     const value = document.cameras?.find(item => item.id === id);
     const pose = value ? getEffectivePose(value, getFilmClock()) : cameraOverrides.get(id);
     return pose && { ...pose, position: { ...pose.position }, target: { ...pose.target } };
+  }
+  // 用临时播放头读取演绎轨道，保留原播放位置、暂停状态与演员姿态。
+  async function sampleShots<T>(read: (sample: (id: string, time: number) => CameraFraming) => Promise<T>) {
+    const range = getFilmRange(), source = document;
+    if (captureBatch || performanceSeek || !range || lifeNeedsSync || pendingLoads.size || shooting.active) throw new Error("请等待场景就绪，结束录制或时间轴拖动后重试");
+    const previousGimbals = new Map(gimbals);
+    const previousRunning = gimbalRunning;
+    beginCaptureBatch();
+    gimbals.clear();
+    gimbalRunning = true;
+    try {
+      return await read((id, time) => {
+        if (disposed || !sharesSceneContent(source, document)) throw new Error("场景已变化，请重试");
+        const cam = document.cameras?.find(item => item.id === id);
+        if (!cam) throw new Error("找不到所选机位");
+        seekPerformance(range.start + time, performanceSeek ? "move" : "start");
+        if (!performanceSeek) throw new Error("无法定位演绎时间，请检查人物轨道");
+        return getFilmPose(cam, { time, duration: range.end - range.start });
+      });
+    } finally {
+      if (!disposed) {
+        gimbals.clear();
+        previousGimbals.forEach((state, id) => gimbals.set(id, state));
+        gimbalRunning = previousRunning;
+        try { seekPerformance(0, "cancel"); }
+        finally { endCaptureBatch(); }
+      }
+    }
+  }
+  function captureBlenderTake(cameraId: string, start: number, end: number) {
+    const duration = Math.round((end - start) * 10000) / 10000;
+    if (!(duration >= .2 && duration <= 300)) throw new Error("Blender 整镜时长需在 0.2 至 300 秒之间");
+    return sampleShots(async sample => {
+      const initial = sample(cameraId, start);
+      const frame = captureBlenderFrame(cameraId, initial);
+      return animateBlenderFrame(frame, document.objects, id => subjectGroup(id)?.group, duration, seconds => {
+        const pose = seconds ? sample(cameraId, Math.min(start + seconds, end - .001)) : initial;
+        return { position: pose.position, target: pose.target, fov: getCameraFov(pose.focalLength) };
+      });
+    });
+  }
+  function scanContinuity(cuts: { start: number; end: number; cameraId: string; number: number; crossesAxis: boolean }[]) {
+    return sampleShots(async sample => {
+      const actors = document.objects.filter(item => item.visible && isPerson(item.asset));
+      const probe = actors.length ? createStageProbe() : undefined;
+      const warnings: { time: number; number: number; cameraId: string; message: string }[] = [];
+      const lens = new PerspectiveCamera();
+      const ndc = new Vector3();
+      const insideView = (point: Vector3) => {
+        ndc.copy(point).project(lens);
+        return Math.abs(ndc.x) < 1 && Math.abs(ndc.y) < 1 && Math.abs(ndc.z) < 1;
+      };
+      const step = Math.max(.25, cuts.reduce((sum, cut) => sum + cut.end - cut.start, 0) / 360);
+      let count = 0;
+      for (const cut of cuts) {
+        const found = new Set<string>();
+        function warn(time: number, key: string, message: string) {
+          if (found.has(key)) return;
+          found.add(key);
+          warnings.push({ time, number: cut.number, cameraId: cut.cameraId, message });
+        }
+        if (cut.crossesAxis) warn(cut.start, "axis", "切镜越轴");
+        if (!actors.length) continue;
+        const steps = Math.ceil((cut.end - cut.start) / step);
+        for (let i = 0; i <= steps; i++) {
+          if (++count % 6 === 0) await new Promise<void>(resolve => setTimeout(resolve, 0));
+          const time = cut.start + Math.max(0, Math.min(i * step, cut.end - cut.start - .001));
+          const pose = sample(cut.cameraId, time);
+          aimCamera(lens, pose);
+          const movingGroups = new Map<string, Object3D>();
+          for (const actor of worldLife.getActorObjects()) if (actor.objectId) movingGroups.set(actor.objectId, actor.group);
+          const people = actors.flatMap(actor => {
+            const parts = resolveSubjectParts({ objectId: actor.id, mode: "aim" });
+            if (!parts) return [];
+            const model = movingGroups.get(actor.id) ?? records.get(actor.id)?.group;
+            const head = model?.getObjectByName("head") ?? model?.getObjectByName("capsuleHead");
+            const spine = model?.getObjectByName("chest") ?? model?.getObjectByName("capsuleTorso");
+            const eye = head?.getWorldPosition(new Vector3()) ?? parts.center.clone().add(parts.offset);
+            const chest = spine?.getWorldPosition(new Vector3()) ?? parts.center.clone().lerp(eye, .72);
+            return [{ actor, eye, chest, radius: Math.min(.5, Math.max(.075, parts.offset.length() * .11)) }];
+          });
+          // 只检查画内演员。头胸两点都被挡才预警，正常前后站位和画外出入不算穿模。
+          for (const [index, { actor, eye, chest, radius }] of people.entries()) {
+            if (!insideView(eye) && !insideView(chest)) continue;
+            const overlap = "solid:" + actor.id;
+            if (!found.has(overlap) && probe?.inside(chest.x, chest.y, chest.z)) warn(time, overlap, actor.name + " · 身体疑似穿入布景");
+            for (let j = 0; j < index; j++) {
+              const other = people[j]!;
+              if (Math.abs(chest.y - other.chest.y) > (radius + other.radius) * 1.5) continue;
+              if (Math.hypot(chest.x - other.chest.x, chest.z - other.chest.z) < (radius + other.radius) * .8) {
+                warn(time, JSON.stringify([actor.id, other.actor.id]), actor.name + " 与 " + other.actor.name + " · 疑似穿模");
+              }
+            }
+            const key = "blocked:" + actor.id;
+            if (!found.has(key) && insideView(eye) && insideView(chest) &&
+              sightBlocked(eye, pose.position, [actor.id], movingGroups) !== undefined && sightBlocked(chest, pose.position, [actor.id], movingGroups) !== undefined) {
+              warn(time, key, actor.name + " · 头胸被遮挡");
+            }
+          }
+        }
+      }
+      return { warnings, step };
+    });
+  }
+  function captureBlenderFrame(cameraId?: string, filmPose?: CameraFraming) {
+    if (pendingLoads.size || lifeNeedsSync) throw new Error("场景和演绎还在载入，请稍后再复制");
+    const pose = filmPose ?? (cameraId ? getCameraPose(cameraId) : undefined);
+    if (cameraId && !pose) throw new Error("当前机位已变化，请重新选择");
+    const view = pose ? { position: pose.position, target: pose.target, fov: getCameraFov(pose.focalLength) } : readView();
+    const name = document.cameras?.find(item => item.id === cameraId)?.name ?? "编辑视角";
+    const frame = createBlenderFrame(document.objects, id => subjectGroup(id)?.group, view, name);
+    const aspect = pose ? viewportFilmAspect() : camera.aspect;
+    return { ...frame, ...getFilmSize(1280, Math.min(20, Math.max(.05, aspect))) };
   }
   function getProgramCameraId() {
     return document.cameras?.length ? getProgramCamera(document.cameras, getFilmClock().time)?.id ?? null : null;
@@ -3878,14 +3994,17 @@ export function createSceneViewport(canvas: HTMLCanvasElement, options: Viewport
       ready: () => !pendingLoads.size,
     };
   }
-  function sightBlocked(from: Vector3Value, to: Vector3Value, ignore: readonly string[] = []) {
+  function sightBlocked(from: Vector3Value, to: Vector3Value, ignore: readonly string[] = [], movingGroups?: ReadonlyMap<string, Object3D>) {
     const origin = toVector(from), direction = toVector(to).sub(origin);
     const far = direction.length();
     if (far < 0.01) return undefined;
     sightRay.set(origin, direction.normalize());
     sightRay.near = 0.05; sightRay.far = far;
     const skip = new Set(ignore);
-    const groups = document.objects.flatMap(object => { const record = records.get(object.id); return object.visible && !skip.has(object.id) && record?.group.visible ? [record.group] : []; });
+    const groups = document.objects.flatMap(object => {
+      const group = movingGroups?.get(object.id) ?? records.get(object.id)?.group;
+      return object.visible && !skip.has(object.id) && group?.visible ? [group] : [];
+    });
     const solid = sightRay.intersectObjects(groups, true).find(hit => isVisibleHit(hit) && !hit.object.userData.backdrop)?.distance;
     // 活动墙是单面的：机位（to）看过去打到它正面才挡；机位在墙背面时看不见它。所以反过来从to往from打一次，只认活动墙。
     if (!document.objects.some(object => object.asset.shape === "backdrop")) return solid;
@@ -4831,7 +4950,7 @@ export function createSceneViewport(canvas: HTMLCanvasElement, options: Viewport
   }
   const captureSize = new Vector2();
   // ACT: 预演小样逐帧用：画到给定画布上（不新建），animationSeconds 给定时动画时钟按它走（离线渲染每帧推进1/帧率秒，步态不随渲染快慢变）。
-  async function captureCanvas(framing?: CameraFraming, width = 960, target?: HTMLCanvasElement, animationSeconds?: number, captureAspect = viewportFilmAspect()): Promise<HTMLCanvasElement> {
+  async function captureCanvas(framing?: CameraFraming, width = 960, target?: HTMLCanvasElement, animationSeconds?: number, captureAspect = viewportFilmAspect(), sampleCast?: (view: PerspectiveCamera) => void): Promise<HTMLCanvasElement> {
     do { await whenReady(); await waitForTerrainMaterial(); } while (pendingLoads.size);
     if (disposed || renderer.getContext().isContextLost()) throw new Error("场景渲染器已关闭或上下文已丢失，观察已取消");
     const batch = captureBatch;
@@ -4860,7 +4979,7 @@ export function createSceneViewport(canvas: HTMLCanvasElement, options: Viewport
       renderer.setViewport(0, 0, output.width, output.height);
       animateWorld(animationSeconds ?? animationTime, toValue(captureCamera.position));
       renderer.shadowMap.needsUpdate = true;
-      renderScene(captureCamera, framing);
+      renderScene(captureCamera, framing, sampleCast);
       context.clearRect(0, 0, output.width, output.height);
       context.drawImage(canvas, 0, 0);
     } finally {
@@ -5107,9 +5226,10 @@ export function createSceneViewport(canvas: HTMLCanvasElement, options: Viewport
     getShootingPose: () => shooting.pose, getShootingFocusDistance: () => shooting.pose?.focusDistance ?? 5,
     setShootingFocus: shooting.focus, clearShootingFocus: shooting.clearFocus, getShootingFocusLocked: () => shooting.locked,
     getShootingSubjectId: () => shooting.subjectId,
-    getView: readView,
+    getView: readView, captureBlenderFrame, captureBlenderTake, scanContinuity,
     getEditorView: readView,
     setCamerasVisible, setCameraEditing, setCameraPose, getCameraPose, getProgramCameraId, setViewfinder, setMonitor, setFilmPreview, getFilmRange, getWorldSeconds, setCameraShotSelection, setCameraPathDrawing, pickTrackPoint, setCameraAnchorSelection, groundHeightAt, pickSceneObject, sightBlocked, surfaceColorAt, getSubjectPosition: resolveSubject,
+    createCastSampler: () => createShotCastSampler(renderer, scene, records.values(), viewportFilmAspect()),
     getWorldHour,
     getWorldTime,
     seekPerformance, settleClock, restartPerformance, createStageProbe,

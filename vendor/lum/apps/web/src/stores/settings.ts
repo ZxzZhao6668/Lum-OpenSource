@@ -67,6 +67,7 @@ export const generalSettings = computed(() => {
   }));
   return {
     nodeMenu: normalizeNodeMenu(general.nodeMenu),
+    agentAutoSkillsEnabled: general.agentAutoSkillsEnabled !== false,
     agentNotificationsEnabled: general.agentNotificationsEnabled !== false,
     canvasCompositingEnabled: general.canvasCompositingEnabled === true,
     canvasEdgeAnimationEnabled: general.canvasEdgeAnimationEnabled !== false,
@@ -101,13 +102,16 @@ export const customProviders = computed<CustomProvider[]>(() => {
 
 type ResolvedAiModel = {
   providerId: string; providerLabel: string; modelId: string; label: string; protocol: string;
-  contextWindow?: number; reasoningLevels: ThinkingLevel[]; isDefault?: boolean; supportsTools?: boolean;
+  contextWindow?: number; reasoningLevels: ThinkingLevel[]; isDefault?: boolean; supportsTools?: boolean; codexEfforts?: string[];
 };
 const resolvedModels = ref<ResolvedAiModel[]>([]);
 let catalogRequest = 0;
-export const modelChoices = computed(() => resolvedModels.value.map(model => ({
+const textChoices = computed(() => resolvedModels.value.map(model => ({
   ...model, value: JSON.stringify([model.providerId, model.modelId]),
 })));
+// 项目对话和子 Agent 没有独立的画布上下文，只有画布对话可以附加 Codex 选项。
+export const modelChoices = computed(() => textChoices.value.filter(model => model.protocol !== "lum-codex"));
+export const codexTextModels = computed(() => textChoices.value.filter(model => model.protocol === "lum-codex"));
 
 async function loadModelCatalog() {
   const request = ++catalogRequest;

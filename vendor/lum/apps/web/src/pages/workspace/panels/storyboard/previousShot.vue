@@ -48,7 +48,7 @@ import { ensureFolder } from "@/lib/storyboardBridge";
 import { isBoardAssetPath, type BoardShot, type BoardAsset } from "./boardProject";
 import { availableBoardModes, boardVideoMedia } from "./boardVideoModel";
 
-const props = defineProps<{ previousShot?: BoardShot; shot: BoardShot; directory: string; assets: BoardAsset[]; addAsset: (asset: BoardAsset) => void; persist: () => Promise<void> }>();
+const props = defineProps<{ previousShot?: BoardShot; shot: BoardShot; referenceIds: string[]; directory: string; assets: BoardAsset[]; addAsset: (asset: BoardAsset) => void; persist: () => Promise<void> }>();
 type Method = "first" | "clip" | "image";
 const labels: Record<Method, string> = { first: "PNG · 作为本镜首帧", clip: "MP4 · 作为视频参考", image: "PNG · 作为普通图片参考" };
 const source = computed(() => props.previousShot?.video?.versions.find(v => v.id === props.previousShot?.video?.adoptedId && v.state === "ready" && isBoardAssetPath(v.path)));
@@ -76,7 +76,8 @@ const choices = computed<Method[]>(() => {
   if (!model.value || !source.value?.path) return [];
   const result: Method[] = [];
   try {
-    const media = boardVideoMedia(baseShot.value, props.assets);
+    const kept = new Set(baseShot.value.refs);
+    const media = boardVideoMedia({ ...baseShot.value, refs: props.referenceIds.filter(id => kept.has(id) || !props.shot.refs.includes(id)) }, props.assets);
     const frame = { path: source.value.path, mimeType: "image/png" };
     if (availableBoardModes(model.value, { ...media, firstFrame: frame }).length) result.push("first");
     if (baseShot.value.refs.length < 64) {

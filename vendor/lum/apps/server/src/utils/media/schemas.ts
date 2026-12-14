@@ -30,7 +30,8 @@ const referenceMode = z.templateLiteral([z.enum(["image", "video", "audio"]), "R
 
 export const imageGenerationSchema = z.strictObject({
   ...sharedFields,
-  providerId: z.union([sharedFields.providerId, z.literal("lum-mcp-models")]),
+  n: z.number().int().min(1).max(4).optional(),
+  providerId: z.union([sharedFields.providerId, z.literal("lum-mcp-models"), z.literal("lum-codex")]),
   size: z.string().trim().min(1).max(64).optional(),
   ratio: z.string().trim().min(1).max(64).optional(),
 }).refine(request => request.providerId === "lum-mcp-models" || sharedFields.ratio.safeParse(request.ratio).success, { path: ["ratio"], message: "图片比例格式无效" });

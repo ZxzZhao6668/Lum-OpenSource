@@ -1,3 +1,4 @@
+import type { StageCharacter } from "@lum/node-shared/stageCharacters";
 import type { ModelDefinition } from "./modelGeometry";
 import type { SceneLife, SceneNavigation } from "./lifeDocument";
 import type { SceneShooting } from "./shootingTakes";
@@ -53,6 +54,7 @@ export type SceneObject = {
   rotation: Vector3Value;
   scale: Vector3Value;
   color: string;
+  actorBinding?: StageCharacter;
   visible: boolean;
   height?: number;
   gravityEnabled?: boolean;
@@ -169,5 +171,26 @@ export function createSceneObject(asset: SceneAsset, position: Vector3Value): Sc
 
 export function getObjectGravityEnabled(object: Pick<SceneObject, "gravityEnabled">) {
   return object.gravityEnabled ?? true;
+}
+
+export function isPerson(asset: SceneAsset) {
+  return asset.shape === "person" || asset.shape === "seatedPerson" || asset.shape === "kneelingPerson" || asset.shape === "riggedPerson";
+}
+
+const castColors = ["#b8433b", "#3f6fb5", "#d29a2e", "#4f8a4a", "#7d54a6", "#2f9aa0", "#e462a2", "#f37a29", "#86c832", "#57baf0"];
+export function nextActorColor(objects: SceneObject[], exceptId?: string) {
+  const used = new Set(objects.filter(item => item.id !== exceptId && isPerson(item.asset)).map(item => item.color.toLowerCase()));
+  const available = castColors.find(color => !used.has(color));
+  if (available) return available;
+  // 常用配色用完后，以奇数为步长遍历 RGB，跳过过暗或接近灰色的衣色。
+  for (let index = 1; index <= 0xffffff; index++) {
+    const rgb = (index * 0x9e3779) & 0xffffff;
+    const channels = [rgb >> 16, (rgb >> 8) & 255, rgb & 255];
+    const brightest = Math.max(...channels);
+    if (brightest < 150 || brightest - Math.min(...channels) < 75) continue;
+    const color = "#" + rgb.toString(16).padStart(6, "0");
+    if (!used.has(color)) return color;
+  }
+  return castColors[0]!;
 }
 

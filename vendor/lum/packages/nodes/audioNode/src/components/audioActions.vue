@@ -9,9 +9,11 @@
         <el-input-number :key="String(processing)" v-model="speed" class="speedInput" :min="0.1" :max="4" :step="0.1" :precision="2" :disabled="processing" controlsPosition="right" aria-label="音频变速倍数" />
         <el-button class="generateButton" :icon="IconArrowUp" type="primary" :loading="processing" :disabled="disabled || !validSpeed" title="生成变速音频" aria-label="生成变速音频" @click="run" />
       </div>
+      <div v-if="duration && validSpeed" class="processingStatus">原长 {{ duration.toFixed(2) }} 秒 · 变速后约 {{ (duration / speed).toFixed(2) }} 秒</div>
       <div v-if="processing" class="processingStatus" role="status">{{ cancelling ? '正在取消并清理…' : '正在生成变速音频…' }}</div>
     </el-card>
   </teleport>
+  <dialogueTimeline v-if="mode === 'timeline' && file" :file="file" :src="src" :script="script" v-model:pcmOptions="pcmOptions" @close="close" />
   <el-dialog class="clipDialog" :modelValue="mode === 'clip'" width="900px" alignCenter appendToBody destroyOnClose :showClose="false" :closeOnClickModal="!processing" :closeOnPressEscape="!processing" :style="{ maxWidth: 'calc(100vw - 24px)', maxHeight: '84vh', display: 'flex', flexDirection: 'column' }" @update:modelValue="value => !value && close()">
     <template #header>
       <div class="clipHeader">
@@ -38,10 +40,11 @@ import { IconArrowUp, IconX } from "@tabler/icons-vue";
 import { useNodeFfmpeg, useNodeFiles, type NodeMediaValue, type WorkspaceFiles } from "@lum/nodes-scaffold/runtime";
 import { showNodeError } from "@lum/node-shared/showNodeError";
 import { processAudio, type AudioSegment, type AudioProcessingOptions } from "../audioProcessing";
+import dialogueTimeline from "./dialogueTimeline.vue";
 import audioClipEditor from "./audioClipEditor.vue";
 import { getPcmOptions, isPcmMimeType, type PcmOptions } from "@lum/node-shared/pcmPreview";
 
-const props = defineProps<{ file?: NodeMediaValue; src: string; disabled?: boolean; target?: HTMLElement }>();
+const props = defineProps<{ file?: NodeMediaValue; src: string; disabled?: boolean; target?: HTMLElement; duration?: number; script?: string }>();
 const pcmOptions = defineModel<Partial<PcmOptions>>("pcmOptions", { default: () => ({}) });
 const emit = defineEmits<{ pause: [] }>();
 const { node } = useNode();
@@ -50,7 +53,7 @@ const files = useNodeFiles();
 const loadFfmpeg = useNodeFfmpeg();
 const getCanvas = inject<(() => { id: string } | undefined) | undefined>("canvas", undefined);
 const batchHistory = inject<(action: () => Promise<void>) => Promise<void>>("batchCanvasHistory", action => action());
-const mode = ref<"speed" | "clip">();
+const mode = ref<"speed" | "clip" | "timeline">();
 const speed = ref(1);
 const segments = ref<AudioSegment[]>([]);
 const processing = ref(false);
@@ -83,7 +86,7 @@ watch(() => props.disabled, disabled => { if (disabled) reset(); }, { flush: "sy
 watch(() => getCanvas?.()?.id, reset, { flush: "sync" });
 onBeforeUnmount(cancel);
 
-function open(value: "speed" | "clip") {
+function open(value: "speed" | "clip" | "timeline") {
   if (processing.value || props.disabled || !props.file || !props.src) return;
   emit("pause");
   segments.value = [];

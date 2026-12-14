@@ -1,0 +1,91 @@
+// 对话框可能挂载到 body，材质变量由根节点提供，只在创作面板消费。
+:root {
+  --studio-landscape: url("./studioMist.webp");
+  --studio-veil: linear-gradient(120deg, #e9f5f260, #fff9eb35 64%, #c0dfdd48);
+  --studio-pane: rgb(248 252 250 / 69%);
+  --studio-solid: #f7faf8;
+  --studio-paper: rgb(255 255 253 / 88%);
+  --studio-soft: rgb(255 255 255 / 46%);
+  --studio-hover: rgb(255 255 255 / 80%);
+  --studio-line: rgb(32 64 63 / 15%);
+  --studio-edge: rgb(255 255 255 / 72%);
+  --studio-shadow: inset 0 1px 0 #ffffff59, 0 6px 26px #18363614, 0 1px 3px #1937360c;
+  --studio-blur: blur(26px) saturate(124%);
+  --studio-accent: #075f57;
+  --studio-tint: #b4e4db99;
+  --studio-ink: #182e30;
+  --studio-muted: #465e60;
+  &[data-lum-theme="black"] {
+    --studio-veil: linear-gradient(120deg, #081b228a, #151a2166 63%, #061f2970);
+    --studio-pane: rgb(15 28 33 / 68%);
+    --studio-solid: #162327;
+    --studio-paper: rgb(18 30 34 / 88%);
+    --studio-soft: rgb(222 247 246 / 6%);
+    --studio-hover: rgb(222 247 246 / 11%);
+    --studio-line: rgb(205 239 237 / 14%);
+    --studio-edge: rgb(206 242 240 / 21%);
+    --studio-shadow: inset 0 1px 0 #ffffff0c, 0 8px 28px #020e1433, 0 1px 3px #04101310;
+    --studio-accent: #96e2ce;
+    --studio-tint: #70dfbd29;
+    --studio-ink: #f0f7f6;
+    --studio-muted: #b7c9ca;
+  }
+}
+
+@mixin solidStudio {
+  --studio-landscape: none;
+  --studio-veil: none;
+  --studio-blur: none;
+  --studio-pane: var(--studio-solid);
+  --studio-paper: var(--studio-solid);
+  --studio-soft: color-mix(in srgb, var(--studio-solid) 95%, var(--studio-ink));
+  --studio-hover: color-mix(in srgb, var(--studio-solid) 90%, var(--studio-ink));
+  --studio-edge: var(--studio-line);
+}
+:root[data-lum-glass="off"] { @include solidStudio; }
+@media (prefers-reduced-transparency: reduce) {
+  :root[data-lum-theme] { @include solidStudio; }
+}
+@supports not (backdrop-filter: blur(1px)) {
+  :root[data-lum-theme] { @include solidStudio; }
+}
+
+html[data-lum-theme][data-lum-glass] .floatingAgent.studioAgent {
+  background:var(--studio-pane);
+  border:1px solid var(--studio-edge);
+  border-radius:16px;
+  backdrop-filter:var(--studio-blur);
+  box-shadow:var(--studio-shadow);
+  --lum-text:var(--studio-ink);
+  --lum-input:var(--studio-paper);
+  --lum-muted:var(--studio-muted);
+  --lum-link:var(--studio-accent);
+  --lum-line:var(--studio-line);
+  .agentConversation .senderActions .sendButton {
+    background:var(--studio-accent);
+    color:var(--studio-solid);
+    border-color:transparent;
+  }
+}
+html[data-lum-theme] .workspacePage.studioWorkspace {
+  background: var(--studio-veil), var(--studio-landscape) center / cover no-repeat var(--lum-canvas);
+  > .workspaceMenu > .el-card, .workspaceTools > .panelSwitcher, .workspaceTools .toolMenu {
+    background: var(--studio-pane);
+    border: 1px solid var(--studio-edge);
+    backdrop-filter: var(--studio-blur);
+    box-shadow: var(--studio-shadow);
+    color: var(--studio-ink);
+    border-radius: 13px;
+  }
+  .workspaceTools > .panelSwitcher {
+    --el-segmented-color: var(--studio-muted);
+    --el-segmented-item-selected-bg-color: var(--studio-accent);
+    --el-segmented-item-selected-color: var(--studio-solid);
+    --el-segmented-item-hover-bg-color: var(--studio-hover);
+    --el-segmented-item-hover-color: var(--studio-ink);
+    .el-segmented__item, .el-segmented__item-selected { border-radius: 10px; }
+    .el-segmented__item.is-selected .panelOption, .el-segmented__item.is-selected .panelOption svg {
+      color: var(--studio-solid);
+    }
+  }
+}

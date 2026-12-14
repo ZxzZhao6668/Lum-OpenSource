@@ -1,5 +1,7 @@
 import { isStageBake, stageBakeSignature, stageBakeMotionSignature, withStageBake, canBakeObject, type StageBake } from "@lum/node-shared/stageBake";
 import { mkdir, readFile, readdir, stat, writeAtomic } from "@lum/file";
+import { readStageRig } from "@lum/node-shared/stageRig";
+import { createHash } from "node:crypto";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { spawn, type ChildProcess } from "node:child_process";
 import type { Request } from "express";
@@ -143,7 +145,20 @@ export async function submit(req: Request, body: unknown) {
     input.scene = withStageBake(input.scene);
   }
   const directory = await resolveWorkspace(req, input.directory);
-  if ((input.width ?? 960) * (input.height ?? 540) > 2073600) throw Object.assign(new Error("预演输出最多支持 2073600 像素，请降低分辨率"), { status: 400 });
+  const direction = input.direction;
+  const advanced = direction && direction.profile !== "basic";
+  const width = input.width ?? 960, height = input.height ?? 540;
+  if (width * height > 8294400 || (!advanced && (width > 1920 || height > 1920 || width * height > 2073600))) {
+    throw Object.assign(new Error(advanced ? "预演最多输出 3840×2160 或等量像素" : "普通白模最多输出 1920×1080 或等量像素"), { status: 400 });
+  }
+  if (direction && (input.bake || direction.engine === "cycles" && direction.profile !== "cinema")) {
+    throw Object.assign(new Error("电影渲染参数与当前任务不匹配"), { status: 400 });
+  }
+  const actors = direction?.actors ?? [];
+  for (const actor of actors) {
+    const object = input.scene.objectList.find(item => item.threeJsonId === actor.id && item.objType === "mannequin");
+    if (!object || actor.rig && (!advanced || object.hiddenParts?.length)) throw Object.assign(new Error("绑定模型需选择完整人偶并使用精细白模或电影彩模"), { status: 400 });
+  }
   const jobId = input.requestId ?? crypto.randomUUID();
   const key = jobKey(directory, input.nodeId, jobId);
   if (input.frameTime !== undefined && input.frameTime > input.plan.duration) throw Object.assign(new Error("校验时间超过场景时长"), { status: 400 });
@@ -154,7 +169,7 @@ export async function submit(req: Request, body: unknown) {
     try {
       const previous = await lookup(req, { directory, nodeId: input.nodeId, jobId });
       const saved = JSON.parse(await readFile(join(previous.folder, "snapshot.json"), "utf8"));
-      if (JSON.stringify(saved.bake) !== JSON.stringify(input.bake) || saved.revision !== input.revision || JSON.stringify(saved.scene) !== JSON.stringify(input.scene) || JSON.stringify(saved.plan) !== JSON.stringify(input.plan) || saved.frameTime !== input.frameTime || saved.width !== (input.width ?? 960) || saved.height !== (input.height ?? 540) || saved.fps !== (input.fps ?? 24)) throw Object.assign(new Error("提交标识已用于不同的场景版本"), { status: 409 });
+      if (JSON.stringify(saved.direction) !== JSON.stringify(input.direction) || JSON.stringify(saved.bake) !== JSON.stringify(input.bake) || saved.revision !== input.revision || JSON.stringify(saved.scene) !== JSON.stringify(input.scene) || JSON.stringify(saved.plan) !== JSON.stringify(input.plan) || saved.frameTime !== input.frameTime || saved.width !== (input.width ?? 960) || saved.height !== (input.height ?? 540) || saved.fps !== (input.fps ?? 24)) throw Object.assign(new Error("提交标识已用于不同的场景版本"), { status: 409 });
       return { ...previous.job };
     } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
   const installed = await settings();
@@ -164,6 +179,32 @@ export async function submit(req: Request, body: unknown) {
     const object = input.scene.objectList.find(object => object.threeJsonId === track.objectId);
     if (!object || track.joint && object.objType !== "mannequin") throw Object.assign(new Error("动画引用了不存在的物体或非人偶关节"), { status: 400 });
     if (object.attachment) throw Object.assign(new Error("挂接道具不能同时包含独立动画轨道"), { status: 400 });
+  }
+  const rigFiles = new Map<string, Uint8Array>();
+  const rigBones: Record<string, Record<string, string>> = {};
+  let bytesTotal = 0;
+  for (const { rig } of actors) {
+    if (!rig) continue;
+    try {
+      // 每个演员都会在 Blender 中实例化骨架和网格，重复模型也计入场景预算。
+      const cached = rigFiles.get(rig);
+      if (cached) {
+        bytesTotal += cached.byteLength;
+        if (bytesTotal > 144 * 1024 * 1024) throw new Error("场景内的角色模型合计最多 144 MB，重复使用的模型按人数计算");
+        continue;
+      }
+      const { path } = await resolveWorkspacePath(directory, `assets/${input.nodeId}/stageRigs/${rig}.glb`);
+      const info = await stat(path);
+      bytesTotal += info.size;
+      if (!info.isFile() || info.size > 48 * 1024 * 1024 || bytesTotal > 144 * 1024 * 1024) throw new Error("单个角色模型最多 48 MB，每次合计最多 144 MB");
+      const bytes = await readFile(path);
+      if (createHash("sha256").update(bytes).digest("hex") !== rig) throw new Error("模型文件已变化，请重新绑定");
+      rigBones[rig] = readStageRig(bytes);
+      rigFiles.set(rig, bytes);
+    } catch (error) {
+      const reason = (error as NodeJS.ErrnoException).code === "ENOENT" ? "模型文件缺失，请重新绑定" : (error as Error).message;
+      throw Object.assign(new Error("角色模型无法使用，" + reason), { status: 400 });
+    }
   }
   const { path: folder } = await resolveWorkspacePath(directory, relativeFolder(input.nodeId, jobId), true);
   await mkdir(dirname(folder), { recursive: true });
@@ -176,7 +217,8 @@ export async function submit(req: Request, body: unknown) {
     return interrupted;
   }
   const active: Active = { directory, nodeId: input.nodeId, folder, job: { kind: input.bake ? "bake" : undefined, jobId, revision: input.revision, frameTime: input.frameTime, status: "queued", progress: 0 }, controller: new AbortController(), blender: installed.detectedPath, ffmpeg: tools.ffmpeg, fps: input.fps ?? 24 };
-  await writeAtomic(join(folder, "snapshot.json"), JSON.stringify({ ...input, directory, width: input.width ?? 960, height: input.height ?? 540, fps: input.fps ?? 24 }), { exclusive: true });
+  for (const [digest, bytes] of rigFiles) await writeAtomic(join(folder, digest + ".glb"), bytes, { exclusive: true });
+  await writeAtomic(join(folder, "snapshot.json"), JSON.stringify({ ...input, ...(rigFiles.size && { rigBones }), directory, width, height, fps: input.fps ?? 24 }), { exclusive: true });
   await save(active); jobs.set(jobKey(directory, input.nodeId, jobId), active); queue.push(active);
   void drain().catch(error => console.error("预演队列异常", error));
   return { ...active.job };

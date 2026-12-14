@@ -6,7 +6,7 @@
       v-show="visible"
       id="agentPanel"
       class="floatingAgent"
-      :class="{ docked, shortPanel: height < 240, dragging: interaction?.mode === 'move' }"
+      :class="{ docked, studioAgent: studio, shortPanel: height < 240, dragging: interaction?.mode === 'move' }"
       :style="panelStyle"
       aria-label="AI 对话"
       @pointerdown="startMenuMove"
@@ -28,7 +28,17 @@
         tabindex="0"
         @pointerdown.stop="startInteraction($event, handle.edge)"
         @keydown="resizeWithKeyboard($event, handle.edge)" />
-      <agent ref="agentView" v-model="visible">
+      <agent
+        v-for="scope in agentScopes"
+        :key="scope.key"
+        :ref="view => bindAgent(scope.key, view)"
+        :modelValue="visible && scope.key === activeKey"
+        :suspended="scope.key !== activeKey"
+        :canvasId="canvasId"
+        :codexCanvasId="scope.codexCanvasId"
+        :preferredModel="preferredModel"
+        @update:modelValue="visible = $event"
+        @selectModel="chooseModel">
         <template #menuActions>
           <el-button
             text
@@ -47,14 +57,46 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, reactive, ref, shallowRef, watch } from "vue";
+import { computed, inject, onBeforeUnmount, provide, reactive, ref, shallowReactive, shallowRef, watch, type ComponentPublicInstance } from "vue";
 import { IconLayoutSidebarRight, IconAppWindowBottomRight } from "@tabler/icons-vue";
 import agent from "@/components/agent/index.vue";
+import { codexTextModels } from "@/stores/settings";
+import { isCanvasCodex } from "@/components/agent/canvasCodex";
+import { useWorkspaceStore } from "@/stores/workspace";
+import type { CanvasContext } from "@lum/tool-canvas/runtime";
 
 const visible = defineModel<boolean>({ default: false });
-const props = defineProps<{ balanceVisible?: boolean; hasHostProjectTools?: boolean }>();
-const emit = defineEmits<{ resize: [width: number] }>();
-const agentView = ref<InstanceType<typeof agent>>();
+const props = defineProps<{ balanceVisible?: boolean; hasHostProjectTools?: boolean; studio?: boolean }>();
+const emit = defineEmits<{ resize: [size: { width: number; docked: boolean; gutter: number }] }>();
+const workspace = useWorkspaceStore();
+// 只保留本次工作区的未发送内容，不让旧画布的工具继续运行。
+provide("codexDrafts", new Map());
+const canvas = inject<() => CanvasContext | undefined>("canvas");
+const canvasId = computed(() => canvas?.()?.id || undefined);
+const preferenceKey = computed(() => workspace.project?.directory && canvasId.value
+  ? "lum.canvasAgent.model." + JSON.stringify([workspace.project.directory, canvasId.value]) : undefined);
+const savedModel = ref("");
+const preferredModel = computed(() => savedModel.value || (preferenceKey.value && codexTextModels.value.find(model => model.isDefault)?.value) || "");
+watch(preferenceKey, key => {
+  try { savedModel.value = key ? localStorage.getItem(key) ?? "" : ""; }
+  catch { savedModel.value = ""; }
+}, { immediate: true, flush: "sync" });
+function chooseModel(value: string) {
+  if (!preferenceKey.value) return;
+  savedModel.value = value;
+  try { localStorage.setItem(preferenceKey.value, value); } catch { /* Keep this tab's choice when storage is unavailable. */ }
+}
+const activeKey = computed(() => isCanvasCodex(preferredModel.value) && preferenceKey.value ? preferenceKey.value : "project");
+const agentScopes = computed(() => [
+  { key: "project", codexCanvasId: undefined },
+  ...(activeKey.value === "project" ? [] : [{ key: activeKey.value, codexCanvasId: canvasId.value }]),
+]);
+const agentViews = shallowReactive(new Map<string, InstanceType<typeof agent>>());
+function bindAgent(key: string, view: Element | ComponentPublicInstance | null) {
+  if (view) agentViews.set(key, view as InstanceType<typeof agent>);
+  else agentViews.delete(key);
+}
+const agentView = computed(() => agentViews.get(activeKey.value));
 defineExpose({ getSelectedModel: () => agentView.value?.getSelectedModel(),
   openFeedbackAgent: async () => {
     if (!agentView.value) throw new Error("总 Agent 面板尚未就绪");
@@ -74,13 +116,14 @@ const maxWidth = computed(() => {
   if (docked.value && !compact.value) return viewport.width * 0.45;
   return Math.max(0, viewport.width - leftLimit.value - (docked.value ? 0 : gap.value));
 });
-const preferredWidth = ref(420);
+const initialWidth = 420;
+const preferredWidth = ref(initialWidth);
 const width = computed(() => Math.min(preferredWidth.value, maxWidth.value));
 const preferredHeight = ref<number>();
 const height = computed(() => {
   if (docked.value && !compact.value) return viewport.height - topLimit.value;
   const available = Math.max(0, bottomLimit.value - topLimit.value);
-  return docked.value ? available : Math.min(preferredHeight.value ?? viewport.height * 0.88, available);
+  return docked.value ? available : Math.min(preferredHeight.value ?? (props.studio ? available : viewport.height * 0.88), available);
 });
 const resizeHandles = computed(
   () =>
@@ -100,6 +143,7 @@ const left = computed(() => Math.max(leftLimit.value, Math.min(viewport.width - 
 const panelLeft = computed(() => docked.value ? viewport.width - width.value : left.value);
 const topLimit = computed(() => {
   if (compact.value) return compactBounds.top;
+  if (props.studio && !props.balanceVisible) return viewport.width <= 880 ? 102 : 60;
   if (props.hasHostProjectTools) return props.balanceVisible ? 104 : 54;
   // The right-aligned balance cards can include a horizontal scrollbar.
   if (props.balanceVisible) return 64;
@@ -283,8 +327,16 @@ watch([visible, compact], ([open, narrow], _, onCleanup) => {
 }, { flush: "post" });
 
 watch(
-  () => !visible.value || compact.value ? 0 : docked.value ? width.value : viewport.width - left.value,
-  (value) => emit("resize", value),
+  () => {
+    const expanded = visible.value && !compact.value;
+    return {
+      width: expanded ? (docked.value ? width.value : viewport.width - left.value) : 0,
+      docked: docked.value,
+      // 悬浮时只为快捷入口预留初始位置，拖动和缩放不改变工作流视口。
+      gutter: expanded && !docked.value ? Math.min(initialWidth, maxWidth.value) + gap.value : 0,
+    };
+  },
+  size => emit("resize", size),
   { immediate: true }
 );
 window.addEventListener("resize", resizeViewport);
@@ -372,9 +424,25 @@ onBeforeUnmount(() => {
       cursor: ns-resize;
     }
 
-    &:hover,
     &:focus-visible {
-      background: var(--el-color-primary-light-5);
+      outline: none;
+
+      &::after {
+        content: "";
+        position: absolute;
+        inset: 0;
+        margin: auto;
+        width: 3px;
+        height: min(40px, 80%);
+        border-radius: 3px;
+        background: var(--el-color-primary);
+        pointer-events: none;
+      }
+
+      &.bottom::after {
+        width: min(40px, 80%);
+        height: 3px;
+      }
     }
   }
 }

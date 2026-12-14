@@ -90,6 +90,17 @@ function splitReferenceSuffix(prompt: string, names: string[]) {
 
 function spansOverlap(a: TextSpan, b: TextSpan) { return a.from < b.to && b.from < a.to; }
 
+// 已保存的自动清单也可能在视频提示词覆盖稿的中间，后面还有各格的时间轴。
+export function filterBoardReferenceLists(text: string, names: string[], keep: Set<string>) {
+  return text.split("\n").flatMap(line => {
+    if (!line.startsWith(referencePrefix)) return [line];
+    const tags = splitReferenceSuffix(line.trimEnd(), names).suffix[0];
+    if (!tags) return [line];
+    const used = tags.filter(name => keep.has(name));
+    return used.length ? [referencePrefix + used.map(name => "@" + name).join("、")] : [];
+  }).join("\n");
+}
+
 function placePromptReferences(project: BoardProject, shot: BoardShot, targets: BoardAsset[], additions: Set<string>, source = shot.prompt, anchors?: Map<string, string>) {
   if (!targets.length) return source;
   const known = availableAssets(project, shot), bound = known.filter(asset => shot.refs.includes(asset.id));
@@ -156,17 +167,21 @@ function placePromptReferences(project: BoardProject, shot: BoardShot, targets: 
 }
 
 export function insertManualPromptReference(project: BoardProject, shot: BoardShot, asset: BoardAsset) {
-  return placePromptReferences(project, shot, [asset], new Set([asset.id]));
+  const text = placePromptReferences(project, shot, [asset], new Set([asset.id]));
+  const names = availableAssets(project, shot).map(item => item.name).sort((a, b) => b.length - a.length);
+  const { body, suffix } = splitReferenceSuffix(text, names);
+  if (!suffix.some(line => line.includes(asset.name))) return text;
+  const other = suffix.map(line => line.filter(name => name !== asset.name)).filter(line => line.length);
+  return [body, "手动引用：@" + asset.name, ...other.map(line => referencePrefix + line.map(name => "@" + name).join("、"))].filter(Boolean).join("\n");
 }
 
 export function removeInlinePromptReference(prompt: string, name: string, names: string[]) {
-  const { body, suffix } = splitReferenceSuffix(prompt, names);
-  const text = body.split("@").map((part, index) => !index || names.find(known => part.startsWith(known)) === name ? part : "@" + part).join("");
-  const remaining = suffix.map(line => line.filter(value => value !== name)).filter(line => line.length);
-  return [text, ...remaining.map(line => referencePrefix + line.map(value => "@" + value).join("、"))].join("\n");
+  const kept = new Set(names.filter(value => value !== name));
+  const body = filterBoardReferenceLists(prompt, names, kept).split("\n").filter(line => line !== "手动引用：@" + name).join("\n");
+  return body.split("@").map((part, index) => !index || names.find(known => part.startsWith(known)) === name ? part : "@" + part).join("");
 }
 
-export function prepareAutoReferences(project: BoardProject, shot: BoardShot, candidates: ReferenceCandidate[], reply: ReferenceReply) {
+export function prepareAutoReferences(project: BoardProject, shot: BoardShot, candidates: ReferenceCandidate[], reply: ReferenceReply, existing: string[]) {
   const candidateById = new Map(candidates.map(item => [item.asset.id, item]));
   const sourceText = [shot.prompt, shot.imagePrompt, ...shot.segments.map(frame => frame.scene)].join("\n");
   const explicit = mentionedBoardAssetIds(sourceText, availableAssets(project, shot));
@@ -182,7 +197,8 @@ export function prepareAutoReferences(project: BoardProject, shot: BoardShot, ca
   }
   const next = { ...shot, frames: { ...shot.frames } };
   if (accepted.length) bindShotAssets(project, next, accepted.map(asset => asset.id));
-  const referenced = project.assets.filter(asset => next.refs.includes(asset.id));
+  const targets = new Set([...existing, ...accepted.map(asset => asset.id)]);
+  const referenced = project.assets.filter(asset => targets.has(asset.id) && next.refs.includes(asset.id));
   const promptField: "prompt" | "imagePrompt" = shot.prompt.trim() || shot.imagePrompt === undefined ? "prompt" : "imagePrompt";
   const source = shot[promptField] ?? "";
   const prompt = placePromptReferences(project, next, referenced, new Set(accepted.map(asset => asset.id)), source, reply.anchors);

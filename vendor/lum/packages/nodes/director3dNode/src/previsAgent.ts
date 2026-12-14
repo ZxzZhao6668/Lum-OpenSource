@@ -1,5 +1,10 @@
 import { z } from "@lum/nodes-scaffold/runtime";
 import { normalizePrevisSnapshot, compilePrevisPlan, type PrevisSnapshot, type PrevisAiRequest } from "./previs";
+
+export const previsMotionRules = "编排人物动作时先确定接触时刻与支撑脚，再安排起势、发力和收势。普通伸手可预留约0.2～0.4秒转移重心、0.3～0.6秒伸手、0.2～0.4秒缓停，按剧情和动捕原时长调整，不把长动作压进几帧。"
+  + "动作与路线按同一时间轴对齐，步行距离匹配步幅，落脚后再停，避免支撑脚滑动。接触物体前后核对手腕、物体位置与根节点高度，必要时用关节关键帧保持接触。没有自动抓握或物理碰撞求解。"
+  + "同一人物的连续动作首尾相接且不重叠，新增动作 transition 用 smooth，硬切才用 cut。保留旧动作未指定的 transition。不要在接触瞬间混合不相容的姿态，可用 sourceRange 截取动作的有效区间。";
+
 const segment = z.union([z.string().max(100).refine(value => !["__proto__", "prototype", "constructor"].includes(value)), z.number().int().min(0).max(2000)]);
 const operationSchema = z.object({ section: z.enum(["scene", "plan", "state"]), path: z.array(segment).min(1).max(20), op: z.enum(["add", "replace", "remove"]), value: z.json().optional() });
 export const editSchema = z.object({ requestId: z.string().optional(), expectedRevision: z.number().int().nonnegative(), operations: z.array(operationSchema).min(1).max(100) });
@@ -33,6 +38,10 @@ export function applyPrevisEdits(base: PrevisSnapshot, operations: z.infer<typeo
   // Local geometry is validated by sceneSchema's triangle/vertex budget; it is not AI text.
   if (JSON.stringify(draft, (key, value) => ["meshParts","bake"].includes(key) ? undefined : value).length > 1000000 || JSON.stringify(draft).length > 60000000) throw new Error("预演草稿过大，请简化模型或动画后重试");
   const result = normalizePrevisSnapshot(draft);
+  const oldIds = new Set([...base.state.actions, ...(base.state.shotOverrides ?? []).flatMap(entry => entry.actions ?? [])].map(action => action.id));
+  for (const action of [...result.state.actions, ...(result.state.shotOverrides ?? []).flatMap(entry => entry.actions ?? [])]) {
+    if (!oldIds.has(action.id)) action.transition ??= "smooth";
+  }
   // 镜头覆盖的 tracks 是动作/路线的派生数据，提交语义轨道后必须同步重编译。
   for (const entry of result.state.shotOverrides ?? []) {
     const previous=base.state.shotOverrides?.find(item=>item.shotId===entry.shotId&&item.object.threeJsonId===entry.object.threeJsonId);

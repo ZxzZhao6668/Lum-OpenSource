@@ -94,7 +94,7 @@ async function openModelDownload(url: string, signal: AbortSignal) {
       throw new Error("模型下载跳转到未知的地址。");
     }
     const response = await fetch(target, { redirect: "manual", signal });
-    if (response.status === 200 && response.body) return Readable.fromWeb(response.body);
+    if (response.status === 200 && response.body) return Readable.from(response.body, { objectMode: false });
     await response.body?.cancel();
     const location = response.headers.get("location");
     if (![301, 302, 303, 307, 308].includes(response.status) || !location) {

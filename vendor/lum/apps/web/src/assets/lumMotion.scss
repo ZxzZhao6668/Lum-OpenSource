@@ -41,14 +41,15 @@ html[data-lum-theme] {
   .vue-flow__viewport, .vue-flow__transformationpane, .vue-flow__node { transition: none !important; }
   .imageContent[data-lum-activity], .videoContent[data-lum-activity], .audioContent[data-lum-activity] {
     > .el-loading-mask { background: #14161873; backdrop-filter: blur(7px); border-radius: inherit; }
-    .el-loading-spinner { display: grid; justify-items: center; gap: 18px; top: 50%; transform: translateY(-50%); margin-top: 0; }
-    .el-loading-spinner .circular { display: none; }
-    .el-loading-spinner::before { content: '正在生成'; color: #fff; font-size: 13px; font-family: var(--lum-font-ui); }
+    .el-loading-spinner { display: grid; justify-items: center; gap: 8px; top: 50%; transform: translateY(-50%); margin-top: 0; }
+    .el-loading-spinner .circular { display: block; width: 28px; height: 28px; }
+    .el-loading-spinner .path { stroke: #fff; }
+    .el-loading-mask:not(.generationWait) .el-loading-spinner::before { content: '正在生成'; color: #fff; font-size: 13px; font-family: var(--lum-font-ui); }
     .el-loading-spinner::after { content: ''; width: min(60%,190px); height: 3px; border-radius: 3px; background: linear-gradient(90deg,transparent 35%,#f4f4f2 35% 55%,transparent 55%) #ffffff30; background-size: 240% 100%; animation: lumGenerationProgress 1.6s ease-in-out infinite; }
-    &[data-lum-activity="uploading"] .el-loading-spinner::before { content: '正在上传'; }
+    &[data-lum-activity="uploading"] .el-loading-mask:not(.generationWait) .el-loading-spinner::before { content: '正在上传'; }
   }
-  .videoContent[data-lum-activity="generating"] .el-loading-spinner::before { content: '正在生成视频'; }
-  .imageContent[data-lum-activity="generating"] .el-loading-spinner::before { content: '正在生成图片'; }
+  .videoContent[data-lum-activity="generating"] .el-loading-mask:not(.generationWait) .el-loading-spinner::before { content: '正在生成视频'; }
+  .imageContent[data-lum-activity="generating"] .el-loading-mask:not(.generationWait) .el-loading-spinner::before { content: '正在生成图片'; }
   &[data-lum-motion="off"] *, &[data-lum-motion="off"] *::before, &[data-lum-motion="off"] *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: 0ms !important; scroll-behavior: auto !important; }
 }
 @keyframes lumSurfaceEnter { from { opacity: 0; } to { opacity: 1; } }

@@ -9,7 +9,7 @@
       <icon-x :size="13" />
     </button>
   </div>
-  <el-dropdown ref="menu" trigger="contextmenu" virtualTriggering :virtualRef="menuAnchor" placement="bottom-start" :showArrow="false" @command="params.params.action">
+  <el-dropdown ref="menu" popperClass="documentActions" trigger="contextmenu" virtualTriggering :virtualRef="menuAnchor" placement="bottom-start" :showArrow="false" @command="params.params.action">
     <template #dropdown>
       <el-dropdown-menu>
         <el-dropdown-item v-if="params.params.view.preview" command="keepOpen">保留打开</el-dropdown-item>
@@ -54,30 +54,31 @@ async function openMenu(event: MouseEvent) {
   min-width: 120px;
   max-width: 240px;
   height: 100%;
-  gap: 7px;
-  padding: 0 10px;
-  font-size: 12px;
+  gap: 8px;
+  padding: 0 6px 0 12px;
+  font-size: 13px;
   > svg { flex-shrink: 0; }
-  .fileIcon { width: 14px; height: 14px; flex-shrink: 0; object-fit: contain; }
+  .fileIcon { width: 16px; height: 16px; flex-shrink: 0; object-fit: contain; }
   .tabLabel { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   &.previewTab .tabLabel { font-style: italic; }
-  .tabDescription { max-width: 90px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--el-text-color-secondary); font-size: 10px; }
-  .dirtyMark { flex-shrink: 0; font-size: 9px; }
+  .tabDescription { max-width: 90px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--studio-muted); font-size: 11px; }
+  .dirtyMark { color: var(--studio-accent); flex-shrink: 0; font-size: 9px; }
   .closeTab {
     flex-shrink: 0;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 20px;
-    height: 20px;
+    width: 24px;
+    height: 24px;
     border: 0;
-    border-radius: 3px;
+    border-radius: 6px;
     padding: 0;
-    color: inherit;
+    color: var(--studio-muted);
     background: transparent;
     cursor: pointer;
-    &:hover { background: var(--el-fill-color-dark); }
-    &:focus-visible { outline: 1px solid var(--el-color-primary); }
+    &:enabled:hover { background: var(--studio-tint); color: var(--studio-accent); }
+    &:focus-visible { outline: 2px solid var(--studio-accent); }
+    &:disabled { opacity: .5; cursor: wait; }
   }
 }
 </style>

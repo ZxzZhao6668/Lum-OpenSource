@@ -18,6 +18,7 @@ export type ImageWorkbenchPlanningAttachment = { id?: string; sourceId?: string;
 export interface ImageWorkbenchPlanningInput {
   ai: { generate: (request: NodeAiRequest) => Promise<NodeAiResult> };
   model: Pick<NodeAiModel, "providerId" | "modelId">;
+  thinkingLevel?: string;
   state: Pick<ImageWorkbenchState, "templateId" | "source" | "requirements" | "mode" | "skill" | "cells">;
   context?: string;
   references?: readonly ImageWorkbenchPlanningReference[];
@@ -255,6 +256,7 @@ export async function planImageWorkbench(input: ImageWorkbenchPlanningInput): Pr
   const prompt = JSON.stringify({ ...planInput, ...skillInput });
   if (prompt.length > 110000) throw new Error("图片策划资料和 Skill 合计过长，请精简后重试");
   const request: NodeAiRequest = {
+    thinkingLevel: input.thinkingLevel,
     providerId, modelId, systemPrompt: planningRules + (story ? "\n" + storyGridRules : ""), prompt, signal,
     onEvent(event) {
       if (event.type === "toolStart") throw new Error("图片策划模型返回了工具调用，请切换文本模型后重试");

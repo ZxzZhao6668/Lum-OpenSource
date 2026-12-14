@@ -6,6 +6,8 @@ import { createHash } from "node:crypto";
 import type { ProviderTaskData } from "@lum/providers";
 import type { GeneratedMedia, MediaGenerationRequest, MediaModel, MediaReference } from "@lum/tools-scaffold/runtime";
 import { isSeedance25Model } from "@lum/node-shared/mediaTypes";
+import { codexImageSizes, resizeCodexImage, runCodexImage } from "@/utils/agent/codexImage";
+import { prepareImage } from "@/utils/ai/imageInput";
 import conf from "@/utils/conf";
 import { withDefaultModels } from "@/lib/defaultModels";
 import { accountVideoUpscaleModels, getMediaProvider, listMediaProviders, loadMediaProviderSource } from "@/utils/media/provider";
@@ -54,7 +56,13 @@ function imageOptions(value: unknown, pattern: RegExp) {
   return Array.isArray(value) ? [...new Set(value.filter((item): item is string => typeof item === "string" && item.length <= 64 && item === item.trim() && pattern.test(item)))] : undefined;
 }
 
-export async function listMediaModels(operation?: MediaOperation, warnings: string[] = []): Promise<MediaModel[]> {
+export const codexImageModel = {
+  providerId: "lum-codex", providerLabel: "Codex", modelId: "codex-image", label: "Codex 生图（可本地缩放）",
+  type: "image", operation: "generate", supportsPrice: false, mode: ["text", "multiReference"], imageBatchMax: 1,
+  imageSizes: codexImageSizes, imageRatios: ["1:1", "16:9", "9:16", "3:2", "2:3", "4:3", "3:4"],
+} satisfies MediaModel;
+
+export async function listMediaModels(operation?: MediaOperation, warnings: string[] = [], allowCodexImage = false): Promise<MediaModel[]> {
   const installedProviders = await listMediaProviders();
   const configs = conf.get("settings", {}).mediaProviderConfigs as Record<string, Record<string, unknown>> | undefined;
   const catalogs = await Promise.all(installedProviders.map(async provider => {
@@ -91,12 +99,15 @@ export async function listMediaModels(operation?: MediaOperation, warnings: stri
       mode: model.mode, durationResolutionMap: model.durationResolutionMap, audio: model.audio,
       ...(model.type === "audio" ? { voices: model.voices } : {}),
       ...(model.type === "image" ? {
+        imageBatchMax: model.imageBatchMax ?? 1,
         imageSizes: imageOptions(model.imageSizes, /^[^\u0000-\u001f\u007f]+$/),
+      } : {}),
+      ...(model.type === "image" || model.type === "video" ? {
         imageRatios: imageOptions(model.imageRatios, /^[1-9]\d{0,3}:[1-9]\d{0,3}$/),
       } : {}),
     } as MediaModel];
   }));
-  const models = withDefaultModels([...installedModels, ...listMcpImageModels()]);
+  const models = withDefaultModels([...installedModels, ...listMcpImageModels(), ...(allowCodexImage ? [codexImageModel] : [])]);
   return operation ? models.filter(model => (model.operation ?? "generate") === operation) : models;
 }
 
@@ -175,14 +186,14 @@ async function downloadAsset(url: string, signal?: AbortSignal) {
   return { bytes: Buffer.concat(chunks, size), mimeType: response.headers.get("content-type") ?? "" };
 }
 
-async function assetBytes(asset: MediaAsset, mediaType: "image" | "video" | "audio", signal?: AbortSignal, mcpImage = false) {
+async function assetBytes(asset: MediaAsset, mediaType: "image" | "video" | "audio", signal?: AbortSignal, imageSource?: "MCP" | "Codex") {
   if (!asset || asset.mediaType !== mediaType) invalid("供应商返回的媒体类型不正确");
   let bytes: Uint8Array;
   let mimeType = asset.mimeType ?? "";
-  if (asset.type === "url" && mcpImage) {
+  if (asset.type === "url" && imageSource) {
     const deadline = AbortSignal.timeout(120_000);
     bytes = await downloadPublicFile(asset.url, { signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
-      maxBytes: maxMediaSize, label: "MCP 生成图片", httpsOnly: true, accept: "image/*" });
+      maxBytes: maxMediaSize, label: `${imageSource} 生成图片`, httpsOnly: true, accept: "image/*" });
   } else if (asset.type === "url") {
     const result = await downloadAsset(asset.url, signal);
     bytes = result.bytes;
@@ -198,16 +209,16 @@ async function assetBytes(asset: MediaAsset, mediaType: "image" | "video" | "aud
     bytes = asset.data;
   } else { return invalid("供应商返回了无效的媒体结果"); }
   if (!bytes.byteLength || bytes.byteLength > maxMediaSize) invalid("生成文件为空或超过 100 MB");
-  mimeType = mcpImage ? await verifyMcpImage(bytes) : detectMimeType(bytes, mimeType);
+  mimeType = imageSource ? await verifyImage(bytes, imageSource) : detectMimeType(bytes, mimeType);
   if (!mimeType.startsWith(`${mediaType}/`) || !mediaExtensions[mimeType]) invalid("生成结果不是支持的图片、视频或音频格式");
   return { bytes, mimeType };
 }
 
-async function verifyMcpImage(bytes: Uint8Array) {
+async function verifyImage(bytes: Uint8Array, source: "MCP" | "Codex") {
   const mimeType = detectMimeType(bytes, "");
-  if (!mimeType.startsWith("image/") || !mediaExtensions[mimeType]) invalid("MCP 图片内容不是可识别的图片格式");
+  if (!mimeType.startsWith("image/") || !mediaExtensions[mimeType]) invalid(`${source} 图片内容不是可识别的图片格式`);
   const metadata = await new Bun.Image(bytes).metadata();
-  if (!metadata.width || !metadata.height) invalid("无法读取 MCP 图片的尺寸");
+  if (!metadata.width || !metadata.height) invalid(`无法读取 ${source} 图片的尺寸`);
   return mimeType;
 }
 
@@ -250,7 +261,10 @@ async function prepareRequest<T>(directory: string | undefined, mediaType: "imag
     type: "audio" as const, model: request.modelId, text: request.prompt, images, audios: await references(request.audios, "audio"), other: request.other,
     voice: request.voice, speed: request.speed, volume: request.volume, pitch: request.pitch, language: request.language, format: request.format, sampleRate: request.sampleRate,
   };
-  if (mediaType === "image") return { type: "image" as const, model: request.modelId, prompt: request.prompt, images, ratio: request.ratio, size: request.size, other: request.other };
+  if (mediaType === "image") return {
+    type: "image" as const, model: request.modelId, prompt: request.prompt, images, ratio: request.ratio, size: request.size, other: request.other,
+    ...(request.n !== undefined ? { n: request.n } : {}),
+  };
   return {
     ...(request.operation === "edit" ? { operation: "edit" as const, sourceClip: (await references([request.sourceClip!], "video"))![0], sourceRange: request.sourceRange } : {}),
     type: "video" as const, model: request.modelId, prompt: request.prompt, images, other: request.other,
@@ -268,6 +282,9 @@ async function configuredProvider(request: MediaGenerationRequest, mediaType: "i
   if (!resume) {
     const model = info.models.find(model => model.id === request.modelId && model.type === mediaType);
     if (!model) invalid("所选媒体模型不存在或类型不匹配，请重新选择");
+    if (mediaType === "image" && request.n !== undefined && (!Number.isInteger(request.n) || request.n < 1 || request.n > (model.imageBatchMax ?? 1))) {
+      invalid(`此图片模型每次请求最多支持 ${model.imageBatchMax ?? 1} 张`);
+    }
     const operation = request.operation ?? "generate";
     if ((operation === "edit" && mediaType !== "video") || (operation === "upscale" && mediaType === "audio") || (model.operation ?? "generate") !== operation) invalid("所选媒体模型不支持此操作，请重新选择");
     if (operation === "upscale") invalid("增强任务须通过显式准备和提交入口执行");
@@ -306,6 +323,7 @@ async function preparePriceRequest(directory: string | undefined, mediaType: "im
 
 export async function getMediaPrice(directory: string | undefined, mediaType: "image" | "video" | "audio", request: MediaGenerationRequest, signal?: AbortSignal) {
   signal?.throwIfAborted();
+  if (request.providerId === codexImageModel.providerId) return null;
   if (request.providerId === mcpImageProviderId) {
     resolveMcpImageModel(request, mediaType);
     return null;
@@ -327,8 +345,11 @@ export async function generateMedia(
   request: MediaGenerationRequest,
   signal?: AbortSignal,
   task?: MediaGenerationTask,
+  allowCodexImage = false,
 ): Promise<GeneratedMedia[]> {
   signal?.throwIfAborted();
+  const codexImage = request.providerId === codexImageModel.providerId;
+  if (codexImage && !task?.resume && !allowCodexImage) invalid("请在本机 Lum 中使用 Codex 生图");
   if (!request.prompt.trim()) invalid("请输入生成提示词");
   const directory = await realpath(cwd);
   const outputDirectory = request.outputDirectory ?? "assets/generated";
@@ -353,6 +374,7 @@ export async function generateMedia(
   let finish = () => {};
   const mcpImage = request.providerId === mcpImageProviderId;
   const resumeAssets = async () => {
+    if (codexImage) invalid("本次 Codex 生图没有可恢复的结果，请确认后再重新生成");
     if (mcpImage) invalid("此 MCP 图片任务没有可继续下载的结果，请先核对服务端任务状态");
     const provider = await configuredProvider(request, mediaType, signal, directory, task, true);
     if (!checkpoint?.providerData || !provider.resumeTask) invalid("该任务没有可恢复的供应商凭据，不能重新提交生成");
@@ -369,12 +391,31 @@ export async function generateMedia(
     let assets: MediaAsset[] | undefined;
     if (task?.resume) {
       assets = checkpoint?.assets ?? await resumeAssets();
+    } else if (codexImage) {
+      if (mediaType !== "image" || request.modelId !== codexImageModel.modelId || (request.operation ?? "generate") !== "generate") invalid("所选 Codex 图片模型不支持此操作");
+      if ((request.n ?? 1) !== 1) invalid("Codex 每次请求仅支持一张图片，请在节点中分次生成");
+      if (request.ratio && !codexImageModel.imageRatios.includes(request.ratio)) invalid("请选择 Codex 支持的图片比例");
+      if (request.size && !codexImageModel.imageSizes.includes(request.size)) invalid("请选择 Codex 支持的图片分辨率");
+      const images: { data: string; mimeType: string }[] = [];
+      for (const reference of request.images ?? []) {
+        const { bytes, mimeType } = await readReferenceBytes(directory, reference, "image", signal);
+        const copy = await prepareImage(bytes, mimeType, signal);
+        if (!copy) invalid(`第 ${images.length + 1} 张参考图片无法读取，请检查图片格式`);
+        images.push({ data: copy.data, mimeType: copy.mimeType });
+      }
+      signal?.throwIfAborted();
+      await task?.reportProgress?.({ stage: "submitting" });
+      // Codex 同步返回图片，没有可轮询的任务 ID。失败时释放节点，允许手动重试。
+      const image = await runCodexImage({ prompt: request.prompt, images, ratio: request.ratio, size: request.size, signal: signal ?? new AbortController().signal });
+      providerInvoked = true;
+      const data = await resizeCodexImage(image, request.size, request.ratio, signal);
+      assets = [{ type: "binary", mediaType: "image", data, mimeType: detectMimeType(data, "") }];
     } else if (mcpImage) {
       const binding = resolveMcpImageModel(request, mediaType);
       const images: string[] = [];
       for (const reference of request.images ?? []) {
         const { bytes } = await readReferenceBytes(directory, reference, "image", signal);
-        const mimeType = await verifyMcpImage(bytes);
+        const mimeType = await verifyImage(bytes, "MCP");
         images.push(`data:${mimeType};base64,${bytes.toString("base64")}`);
       }
       signal?.throwIfAborted();
@@ -417,7 +458,7 @@ export async function generateMedia(
       const existing = saved.get(index);
       if (existing) { result.push(existing); continue; }
       let content: Awaited<ReturnType<typeof assetBytes>>;
-      try { content = await assetBytes(assets[index]!, mediaType, signal, mcpImage); }
+      try { content = await assetBytes(assets[index]!, mediaType, signal, mcpImage ? "MCP" : codexImage ? "Codex" : undefined); }
       catch (cause) {
         if (refreshed || !checkpoint?.providerData || (cause as { code?: string } | null)?.code !== "MEDIA_ASSET_URL_EXPIRED") throw cause;
         // 下载地址过期时只重新查询原任务一次，不重提生成，也不无限重试同一失效地址。

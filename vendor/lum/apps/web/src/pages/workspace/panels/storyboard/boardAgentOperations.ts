@@ -3,7 +3,7 @@ import { agentShotBoundaries, describeStoryboardAgentAssets, storyboardAgentAsse
 import { createBoardShot, type BoardAsset, type BoardEpisode, type BoardProject, type BoardScene, type BoardShot } from "./boardProject";
 import { createMergedBoardShot } from "./boardShotMerge";
 import { mentionedBoardAssetIds } from "./boardScriptSources";
-import { parseBoardReply, readBoardSegments, readFrameFields, type BoardFrame } from "./boardTimelineModel";
+import { hasFrameDirection, suspendDirecting, suspendForPromptChange, refillFrame, updateFrameScript, parseBoardReply, readBoardSegments, readFrameFields, type BoardFrame } from "./boardTimelineModel";
 
 export const storyboardOperationInstruction = [
   "你是 Lum 的故事板 Agent，直接根据用户的要求操作当前集。结合当前选中镜头与已有场次、镜头和资产。只使用输入给出的真实 ID。没有明确说目标时用当前选中镜头，指代不明确时先提问。",
@@ -30,8 +30,8 @@ export function storyboardOperationContext(project: BoardProject, episode: Board
           id: shot.id, name: shot.name, duration: shot.duration, prompt: shot.prompt.slice(0, selected ? 12000 : 1200),
           assetIds: shot.refs, frameAssetIds: showDetails ? shot.frames : undefined,
           boundaries: showDetails ? agentShotBoundaries(shot) : undefined,
-          segments: shot.segments.map(({ from, to, scene, shotSize, camera, dialogue, cut, note }) =>
-            showDetails ? { from, to, scene, shotSize, camera, dialogue, cut, note } : { from, to }),
+          segments: shot.segments.map(({ from, to, scene, shotSize, camera, dialogue, cut, note, directing }) =>
+            showDetails ? { from, to, scene, shotSize, camera, dialogue, cut, note, directing } : { from, to }),
         };
       }),
     })),
@@ -61,10 +61,12 @@ function assetIds(value: unknown, available: Map<string, BoardAsset>) {
 function resizeFrames(frames: BoardFrame[], duration: number) {
   const end = frames.at(-1)?.to;
   if (!end) return frames;
-  return frames.map((frame, index) => ({
-    ...frame, from: frame.from * duration / end,
-    to: index === frames.length - 1 ? duration : frame.to * duration / end,
-  }));
+  return frames.map((frame, index) => {
+    const resized = { ...frame, from: frame.from * duration / end,
+      to: index === frames.length - 1 ? duration : frame.to * duration / end };
+    if (duration !== end) suspendDirecting(resized);
+    return resized;
+  });
 }
 
 function patchShot(project: BoardProject, shot: BoardShot, patch: Record<string, unknown>, assets: Map<string, BoardAsset>) {
@@ -83,12 +85,16 @@ function patchShot(project: BoardProject, shot: BoardShot, patch: Record<string,
   if (hasPreviews && next.duration !== shot.duration) throw new Error("「" + shot.name + "」已有分镜预览，需要保留其时间边界");
   if (patch.segments !== undefined) {
     const rows = readBoardSegments(JSON.stringify({ segments: patch.segments }), next.duration);
+    if (next.duration !== shot.duration && shot.segments.some(frame =>
+      hasFrameDirection(frame) && !rows.some(row => row.from === frame.from && row.to === frame.to))) {
+      throw new Error("「" + shot.name + "」已有导演设计、构图或参考图用途，请保留对应分格，或只调整镜头时长。");
+    }
     const locked = next.duration === shot.duration ? agentShotBoundaries(shot) : undefined;
     if (locked && (rows.length !== locked.length || locked.some((frame, i) => frame.from !== rows[i]?.from || frame.to !== rows[i]?.to)))
       throw new Error("「" + shot.name + "」需要保留原有的时间边界");
     next.segments = rows.map(row => {
       const existing = shot.segments.find(item => item.from === row.from && item.to === row.to);
-      return existing ? { ...existing, ...row, id: existing.id } : row;
+      return existing ? refillFrame(existing, row) : row;
     });
     next.pace = locked ? shot.pace : "ai";
   } else if (next.duration !== shot.duration && shot.segments.length) {
@@ -114,7 +120,11 @@ function patchShot(project: BoardProject, shot: BoardShot, patch: Record<string,
       return name && clear.has(name) ? part.slice(name.length) : "@" + part;
     }).join("");
     next.prompt = strip(next.prompt);
-    next.segments = next.segments.map(frame => ({ ...frame, scene: strip(frame.scene) }));
+    next.segments = next.segments.map(frame => {
+      const result = { ...frame };
+      updateFrameScript(result, { scene: strip(frame.scene) });
+      return result;
+    });
   }
   if (requested.length) {
     const references = project.assets.filter(asset => next.refs.includes(asset.id));
@@ -122,6 +132,7 @@ function patchShot(project: BoardProject, shot: BoardShot, patch: Record<string,
     const tags = [...new Set(references.filter(asset => !already.has(asset.id)).map(asset => "@" + asset.name))];
     if (tags.length) next.prompt = [next.prompt, "参考资产：" + tags.join("、")].filter(Boolean).join("\n");
   }
+  suspendForPromptChange(shot, next);
   return next;
 }
 
@@ -211,7 +222,9 @@ export function prepareStoryboardOperations(project: BoardProject, episode: Boar
             const { scene, shotSize, camera, dialogue, cut, note } = frame;
             const fields = readFrameFields({ scene, shotSize, camera, dialogue, cut, note, ...patch });
             if (Object.values(fields).some(value => value && value.length > 3000)) throw new Error("分镜说明过长");
-            updated = { ...shot, segments: shot.segments.map(item => item.id === frame.id ? { ...frame, ...fields } : item) };
+            const result = { ...frame };
+            updateFrameScript(result, fields);
+            updated = { ...shot, segments: shot.segments.map(item => item.id === frame.id ? result : item) };
           } else updated = patchShot(project, shot, patch, assets);
           if (JSON.stringify(updated) === JSON.stringify(shot)) break;
           scene.shots[index] = updated;

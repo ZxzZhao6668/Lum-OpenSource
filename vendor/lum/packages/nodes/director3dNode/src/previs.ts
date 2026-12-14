@@ -7,13 +7,15 @@ import { terrainSetSchema, type TerrainRequest } from "./previsTerrain";
 import { cameraFollowSchema, cameraKeyframeSchema, sampleCameraView } from "./previsCamera";
 import { isMocapKind, mocapKinds, sampleMocap } from "./previsMocap";
 import { mannequinJoints } from "./mannequin";
-import { actionProgress } from "./previsClips";
+import { actionProgress, prepareActionClips, sampleWalk } from "./previsClips";
 
 const vector = sceneSchema.shape.objectList.element.shape.position;
 const timing = { start: z.number().min(0).max(300), duration: z.number().min(0.2).max(300) };
 export const actionKinds = ["stand", "walk", "turn", "lookBack", "gesture", ...mocapKinds] as const;
 const pathSchema = z.strictObject({ id: z.string().min(1), objectId: z.string().optional(), cameraId: z.string().optional(), points: z.array(vector).min(2).max(60), locked: z.boolean().optional(), smoothing: z.number().min(0).max(1).optional(), orientation: z.enum(["along", "fixed"]).optional(), lookAt: vector.optional(), ...timing });
-const actionSchema = z.strictObject({ id: z.string().min(1), objectId: z.string().min(1), kind: z.enum(actionKinds), sourceRange: z.tuple([z.number().min(0).max(1),z.number().min(0).max(1)]).refine(range=>range[1]>range[0],"动作源范围必须递增").optional(), ...timing });
+const actionSchema = z.strictObject({ id: z.string().min(1), objectId: z.string().min(1), kind: z.enum(actionKinds),
+  transition: z.enum(["smooth", "cut"]).optional(),
+  sourceRange: z.tuple([z.number().min(0).max(1),z.number().min(0).max(1)]).refine(range=>range[1]>range[0],"动作源范围必须递增").optional(), ...timing });
 export const previsStateSchema = z.strictObject({
   version: z.literal(1),
   cameras: z.array(z.strictObject({ id: z.string().min(1), name: z.string().min(1).max(100), view: cameraViewSchema, locked: z.boolean().optional(), targetId: z.string().optional(), follow: cameraFollowSchema.optional(), keyframes:z.array(cameraKeyframeSchema).min(1).max(60).optional() })).min(1).max(30),
@@ -70,9 +72,14 @@ export function normalizePrevisSnapshot(value: { scene: SceneDocument; plan: Dir
 }
 
 // ACT: 首版使用按弧长匀速的折线路径，不自动平滑穿墙；前端与 Blender 共用烘焙轨道。
-export function samplePrevisPath(path: PrevisState["paths"][number], time: number) {
+function pathPoints(path: PrevisState["paths"][number]) {
   let points = path.points.map(point => new Vector3(point.x, point.y, point.z));
   if (path.smoothing) points = new CatmullRomCurve3(points, false, "catmullrom", path.smoothing).getPoints(120);
+  return points;
+}
+
+export function samplePrevisPath(path: PrevisState["paths"][number], time: number) {
+  const points = pathPoints(path);
   const lengths = points.slice(1).map((point, index) => point.distanceTo(points[index]!));
   let distance = lengths.reduce((sum, length) => sum + length, 0) * Math.min(1, Math.max(0, (time - path.start) / path.duration));
   for (let index = 0; index < lengths.length; index++) {
@@ -86,6 +93,14 @@ export function samplePrevisPath(path: PrevisState["paths"][number], time: numbe
   }
   return { position: path.points[0]!, yaw: 0 };
 }
+
+function mixRotation(first: Vector, last: Vector, amount: number) {
+  const asQuaternion = (v: Vector) => new Quaternion().setFromEuler(new Euler(v.x, v.y, v.z));
+  const { x, y, z } = new Euler().setFromQuaternion(asQuaternion(first).slerp(asQuaternion(last), amount));
+  return { x, y, z };
+}
+
+type Vector = z.infer<typeof vector>;
 
 function budgetTimes(candidates:number[],required:number[]) {
   const chosen=new Set(required);if(chosen.size>120)throw new Error("片段边界和原有关键帧超过单轨120帧，请减少片段或拆成多个胶卷");
@@ -125,50 +140,99 @@ export function compilePrevisPlan(input: PrevisSnapshot): DirectorPlan {
       const a = track.frames.findLast(frame => frame.time <= time) ?? track.frames[0]!;
       const b = track.frames.find(frame => frame.time > time) ?? a;
       const alpha = a === b ? 0 : (time - a.time) / (b.time - a.time);
-      const q = (v: typeof a.rotation) => new Quaternion().setFromEuler(new Euler(v.x, v.y, v.z));
-      const e = new Euler().setFromQuaternion(q(a.rotation).slerp(q(b.rotation), alpha));
       const blend = (key: "position" | "scale") => { const first = a[key] ?? fallback[key as keyof typeof fallback]; const last = b[key] ?? fallback[key as keyof typeof fallback]; return first && typeof first === "object" && last && typeof last === "object" ? { x: first.x + (last.x-first.x)*alpha, y: first.y + (last.y-first.y)*alpha, z: first.z + (last.z-first.z)*alpha } : undefined; };
-      return { time, rotation: { x: e.x, y: e.y, z: e.z }, ...(joint ? {} : { position: blend("position"), scale: blend("scale") }) };
+      return { time, rotation: mixRotation(a.rotation, b.rotation, alpha), ...(joint ? {} : { position: blend("position"), scale: blend("scale") }) };
     };
-    const objectTimes = budgetTimes(sampleTimes,[...boundaries,...baseTracks.flatMap(track=>track.frames.map(frame=>frame.time))]);
+    const clips = prepareActionClips(actions, state.shots);
+    const objectTimes = budgetTimes([...sampleTimes, ...clips.extraTimes], [...boundaries,...baseTracks.flatMap(track=>track.frames.map(frame=>frame.time))]);
     const hasMocap=actions.some(action=>isMocapKind(action.kind));
-    const joints: readonly typeof mannequinJoints[number][] = hasMocap ? mannequinJoints : ["leftHip", "rightHip", "leftKnee", "rightKnee", "leftShoulder", "rightShoulder", "head"];
-    result.tracks = result.tracks.filter(track => track.objectId !== id || (track.joint ? !actions.length || !joints.includes(track.joint as typeof joints[number]) : !paths.length && !hasMocap && !actions.some(action => action.kind === "turn")));
-    const rotation = { x: object.rotation?.rotationX ?? 0, y: object.rotation?.rotationY ?? 0, z: object.rotation?.rotationZ ?? 0 };
-    if (paths.length || hasMocap || actions.some(action => action.kind === "turn")) result.tracks.push({ objectId: id, frames: objectTimes.map(time => {
+    const hasWalk = actions.some(action => action.kind === "walk" && action.transition);
+    const animateRoot = paths.length > 0 || hasMocap || hasWalk || actions.some(action => action.kind === "turn");
+    const joints: typeof mannequinJoints[number][] = hasMocap ? [...mannequinJoints] : ["leftHip", "rightHip", "leftKnee", "rightKnee", "leftShoulder", "rightShoulder", "head"];
+    if (hasWalk && !hasMocap) joints.push("leftAnkle", "rightAnkle");
+    result.tracks = result.tracks.filter(track => track.objectId !== id || (track.joint ? !actions.length || !joints.includes(track.joint) : !animateRoot));
+
+    const routes = hasWalk ? paths.map(path => {
+      const points = pathPoints(path);
+      const length = points.slice(1).reduce((sum, point, index) => sum + point.distanceTo(points[index]!), 0);
+      return { start: path.start, end: path.start + path.duration, speed: length / path.duration };
+    }) : [];
+    function preparePose(sample: NonNullable<ReturnType<typeof clips.sample>>["first"]) {
+      const { action, time, elapsed, progress, envelope } = sample;
+      let walk, swing = 0, rootY = 0;
+      if (action.transition && isMocapKind(action.kind)) rootY = sampleMocap(action.kind, progress).rootY * envelope;
+      if (action.kind === "walk") {
+        if (action.transition) {
+          // 累加各段已走过的弧长。路径变速时保持步相连续，原地表演仍按播放时间迈步。
+          let distance = 0, moving = 0;
+          for (const route of routes) {
+            if (!route.speed) continue;
+            distance += route.speed * Math.max(0, Math.min(time, route.end) - Math.max(time - elapsed, route.start));
+            // 路线间有停顿时收脚，相连的两段则保留完整步幅。
+            moving += Math.max(0, Math.min(time + .1, route.end) - Math.max(time - .1, route.start)) / .2;
+          }
+          const stride = 1.34 * Math.max(.1, Math.abs(object.scale?.scaleY ?? 1));
+          walk = routes.length ? sampleWalk(distance / stride, Math.min(envelope, moving)) : sampleWalk(elapsed, envelope);
+          rootY = walk.rootY;
+          swing = walk.swing;
+        } else {
+          const path = paths.find(path => time >= path.start && time < path.start + path.duration);
+          const speed = path ? new Vector3().copy(samplePrevisPath(path, Math.min(path.start + path.duration, time + .01)).position).distanceTo(new Vector3().copy(samplePrevisPath(path, Math.max(path.start, time - .01)).position)) / (Math.min(path.start + path.duration, time + .01) - Math.max(path.start, time - .01)) : paths.length ? 0 : 1;
+          swing = Math.sin(elapsed * speed * Math.PI * 2) * envelope;
+        }
+      }
+      return { action, progress, envelope, walk, swing, rootY };
+    }
+    const samples = objectTimes.map(time => {
+      const sample = clips.sample(time);
+      if (sample) return { first: preparePose(sample.first), second: sample.second && preparePose(sample.second), blend: sample.blend };
+    });
+    if (animateRoot) result.tracks.push({ objectId: id, frames: objectTimes.map((time, index) => {
       const base = sampleBase(time);
       const path = paths.findLast(path => time >= path.start);
       const pose = path ? samplePrevisPath(path, time) : { position: base.position ?? object.position, yaw: base.rotation.y };
       let yaw = path?.orientation === "fixed" ? base.rotation.y : pose.yaw;
       for (const action of actions) if (action.kind === "turn" && time >= action.start) yaw += Math.PI * actionProgress(action,time).turn;
-      const mocap=actions.find(action=>isMocapKind(action.kind)&&time>=action.start&&time<=action.start+action.duration);
-      const position={...pose.position};if(mocap&&isMocapKind(mocap.kind)){const {progress,envelope}=actionProgress(mocap,time);position.y+=sampleMocap(mocap.kind,progress).rootY*envelope;}
+      const position = { ...pose.position };
+      const sample = samples[index];
+      if (sample?.first.action.transition) {
+        const { first, second, blend } = sample;
+        const rootY = second ? first.rootY + (second.rootY - first.rootY) * blend : first.rootY;
+        position.y += rootY * (base.scale?.y ?? 1);
+      } else if (hasMocap) {
+        // 旧稿在相邻片段共用的边界帧独立选择动捕根轨。
+        const mocap = actions.find(action => !action.transition && isMocapKind(action.kind) && time >= action.start && time <= action.start + action.duration);
+        if (mocap && isMocapKind(mocap.kind)) {
+          const { progress, envelope } = actionProgress(mocap, time);
+          position.y += sampleMocap(mocap.kind, progress).rootY * envelope;
+        }
+      }
       return { ...base, time, position, rotation: { ...base.rotation, y: yaw } };
     }) });
     if (!actions.length) continue;
+    function jointPose(sample: ReturnType<typeof preparePose>, joint: typeof mannequinJoints[number], base: Vector) {
+      const { action, progress, envelope, walk, swing } = sample;
+      if (isMocapKind(action.kind)) return mixRotation(base, sampleMocap(action.kind, progress, joint).rotation, envelope);
+      const rotation = { ...base };
+      if (action.kind === "walk") {
+        const left = joint.startsWith("left"), leg = left ? walk?.left : walk?.right;
+        if (joint.includes("Hip")) rotation.x += leg?.hip ?? swing * (left ? .55 : -.55);
+        if (joint.includes("Knee")) rotation.x += leg?.knee ?? Math.max(0, swing * (left ? -1 : 1)) * .65;
+        if (joint.includes("Ankle")) rotation.x += leg?.ankle ?? 0;
+        if (joint.includes("Shoulder")) rotation.x += swing * (left ? -.3 : .3);
+      }
+      const gesture = Math.sin(progress * Math.PI) * (action.transition ? envelope : 1);
+      if (action.kind === "lookBack" && joint === "head") rotation.y += gesture * 1.4;
+      if (action.kind === "gesture" && joint === "rightShoulder") rotation.z -= gesture * 1.8;
+      return rotation;
+    }
     for (const joint of joints) {
-      result.tracks.push({ objectId: id, joint, frames: objectTimes.map(time => {
-        const rotation = { ...sampleBase(time, joint).rotation };
-        const action = actions.find(action => time >= action.start && time <= action.start + action.duration);
-        if (action) {
-          const {progress,envelope,elapsed}=actionProgress(action,time);
-          if(isMocapKind(action.kind)){
-            const pose=sampleMocap(action.kind,progress,joint).rotation;
-            const blended=new Euler().setFromQuaternion(new Quaternion().setFromEuler(new Euler(rotation.x,rotation.y,rotation.z)).slerp(new Quaternion().setFromEuler(new Euler(pose.x,pose.y,pose.z)),envelope));
-            rotation.x=blended.x;rotation.y=blended.y;rotation.z=blended.z;
-          }
-          if (action.kind === "walk") {
-            const path = paths.find(path => time >= path.start && time < path.start + path.duration);
-            const speed = path ? new Vector3().copy(samplePrevisPath(path, Math.min(path.start + path.duration, time + .01)).position).distanceTo(new Vector3().copy(samplePrevisPath(path, Math.max(path.start, time - .01)).position)) / (Math.min(path.start + path.duration, time + .01) - Math.max(path.start, time - .01)) : paths.length ? 0 : 1;
-            const swing = Math.sin(elapsed * speed * Math.PI * 2) * envelope;
-            if (joint.includes("Hip")) rotation.x += swing * (joint.startsWith("left") ? 0.55 : -0.55);
-            if (joint.includes("Knee")) rotation.x += Math.max(0, swing * (joint.startsWith("left") ? -1 : 1)) * 0.65;
-            if (joint.includes("Shoulder")) rotation.x += swing * (joint.startsWith("left") ? -0.3 : 0.3);
-          }
-          if (action.kind === "lookBack" && joint === "head") rotation.y += Math.sin(progress * Math.PI) * 1.4;
-          if (action.kind === "gesture" && joint === "rightShoulder") rotation.z -= Math.sin(progress * Math.PI) * 1.8;
-        }
-        return { time, rotation };
+      result.tracks.push({ objectId: id, joint, frames: objectTimes.map((time, index) => {
+        const base = sampleBase(time, joint).rotation;
+        const sample = samples[index];
+        if (!sample) return { time, rotation: { ...base } };
+        const first = jointPose(sample.first, joint, base);
+        return { time, rotation: sample.second ? mixRotation(first, jointPose(sample.second, joint, base), sample.blend) : first };
       }) });
     }
   }

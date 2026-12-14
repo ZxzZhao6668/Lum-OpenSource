@@ -1,5 +1,10 @@
 <template>
-  <main class="workspacePage" :class="{ hasHostProjectTools: showProjectTools }" :inert="workspaceStore.projectLoadingVisible || switchingProject" :aria-busy="switchingProject" :style="{ '--agentWidth': `${agentVisible ? agentWidth : 0}px` }">
+  <main class="workspacePage" :class="{ hasHostProjectTools: showProjectTools, studioWorkspace: activePanel !== 'canvas' }" :inert="workspaceStore.projectLoadingVisible || switchingProject" :aria-busy="switchingProject" :style="agentInsets">
+    <filmDirector v-if="workspaceStore.project" ref="visualDirector" :key="'direction:'+workspaceStore.project.directory"
+      :directory="workspaceStore.project.directory" :readNodes="readDocumentNodes" :assets="boardPanelRef?.selectableMedia ?? []" />
+    <filmHandbook v-if="workspaceStore.project" ref="handbook" :key="'book:'+workspaceStore.project.directory"
+      :directory="workspaceStore.project.directory" :readNodes="readDocumentNodes" :currentWork="boardPanelRef?.handbookWork ?? undefined"
+      :assets="boardPanelRef?.selectableMedia ?? []" />
     <canvasPanel
       :key="workspaceStore.project?.directory"
       v-model:selectedTool="selectedTool"
@@ -15,8 +20,11 @@
         <workspaceMenu v-if="activePanel === 'canvas'" :switchWorkspace="switchWorkspace" @openSettings="settingsVisible = true" />
       </template>
     </canvasPanel>
+    <writingPanel v-if="writingOpened && workspaceStore.project" :key="'writing:'+workspaceStore.project.directory"
+      ref="writingPanelRef" :active="activePanel === 'writing'" :directory="workspaceStore.project.directory" :sendChapter="sendChapter" />
     <storyboardPanel v-if="boardOpened && workspaceStore.project" v-show="activePanel === 'storyboard'"
       :key="workspaceStore.project.directory" ref="boardPanelRef"
+      :scriptRequest="boardScriptRequest" @finishScriptRequest="boardScriptRequest = undefined"
       :directory="workspaceStore.project.directory" :projectName="workspaceStore.project.name" :readNodes="readDocumentNodes"
       :readNode="readDocumentNode" :flushNodes="flushDocumentNodes" :adoptVersion="adoptBoardVersion" :getAgentTextModel="getAgentTextModel" />
     <keep-alive :key="workspaceStore.project?.directory" :max="1">
@@ -54,12 +62,22 @@
           </el-button>
         </el-card>
       </div>
-      <div class="bottomTools" :class="{ storyboardTools: activePanel === 'storyboard' }">
+      <div class="bottomTools" :class="{ storyboardTools: activePanel === 'storyboard', writingTools: activePanel === 'writing' }">
         <el-card v-if="activePanel === 'canvas'" class="toolMenu" shadow="never" :bodyStyle="{ padding: '2px 4px' }">
           <div class="toolMenuContent" role="toolbar" aria-label="画布工具">
             <el-tooltip content="添加节点" placement="top" :showArrow="false" :hideAfter="0" :enterable="false" :triggerKeys="[]">
               <el-button class="toolButton addNodeButton" :disabled="!canvasPanelRef?.canvasReady || settingsVisible" aria-label="添加节点" aria-haspopup="menu" @click="canvasPanelRef?.addNodeAtPointer()">
                 <icon-plus :size="18" aria-hidden="true" />
+              </el-button>
+            </el-tooltip>
+            <el-tooltip content="导入 LibTV 工作流" placement="top" :showArrow="false" :hideAfter="0" :enterable="false" :triggerKeys="[]">
+              <el-button class="toolButton" text :disabled="!canvasPanelRef?.canvasReady || settingsVisible" aria-label="导入 LibTV 工作流" @click="canvasPanelRef?.addLibtvImport()">
+                <icon-file-import :size="18" aria-hidden="true" />
+              </el-button>
+            </el-tooltip>
+            <el-tooltip content="导演手册 · 项目记忆" placement="top" :showArrow="false">
+              <el-button class="toolButton" text :disabled="!handbook || settingsVisible" aria-label="导演手册" @click="handbook?.open()">
+                <icon-notebook :size="18" />
               </el-button>
             </el-tooltip>
             <el-tooltip content="剧本设定器" placement="top" :showArrow="false" :hideAfter="0" :enterable="false" :triggerKeys="[]">
@@ -129,7 +147,7 @@
             ref="agentLauncher"
             class="agentButton"
             :class="{ standalone: activePanel !== 'canvas', dragging: agentDragging }"
-            :style="{ translate: `${agentOffset.x}px ${agentOffset.y}px` }"
+            :style="{ translate: activePanel === 'writing' ? 'none' : `${agentOffset.x}px ${agentOffset.y}px` }"
             :aria-expanded="agentVisible"
             aria-label="Lum Agent"
             aria-controls="agentPanel"
@@ -143,8 +161,8 @@
         </el-tooltip>
       </div>
     </div>
-    <floatingAgent ref="mainAgent" v-model="agentVisible" :balanceVisible="showProviderBalances" :hasHostProjectTools="showProjectTools"
-      :inert="workspaceStore.projectLoadingVisible || switchingProject" @resize="agentWidth = $event" />
+    <floatingAgent ref="mainAgent" v-model="agentVisible" :studio="activePanel !== 'canvas'" :balanceVisible="showProviderBalances" :hasHostProjectTools="showProjectTools"
+      :inert="workspaceStore.projectLoadingVisible || switchingProject" @resize="agentSize = $event" />
     <settings ref="settingsDialog" v-model="settingsVisible" />
     <canvasGallery v-if="galleryVisible && canvasPanelRef" :key="workspaceStore.project?.directory" v-model="galleryVisible"
       :canvasReady="canvasPanelRef.canvasReady" :canvasId="canvasPanelRef.canvasId" :canImport="!!workspaceStore.project?.directory"
@@ -169,7 +187,7 @@ import { isLocalWorkspacePage } from "@/lib/platform";
 import { embeddedHostOrigin, embeddedProjectId, prepareEmbeddedWorkspace } from "@/lib/embeddedProject";
 import { parseWritingScene, writingSceneGroupId, type WritingScene } from "./panels/canvas/writingScene";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
-import { IconScript, IconVector, IconFileText, IconMovie, IconPointer, IconHandStop, IconPlus, IconSearch, IconHelp, IconShare, IconBook, IconBug, IconBrandWechat, IconBriefcase } from "@tabler/icons-vue";
+import { IconPencil, IconScript, IconVector, IconFileText, IconMovie, IconPointer, IconHandStop, IconPlus, IconSearch, IconHelp, IconShare, IconBook, IconBug, IconBrandWechat, IconBriefcase } from "@tabler/icons-vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { wechatContactUrl } from "@/assets/contactQr";
 import settings from "@/components/settings/index.vue";
@@ -179,6 +197,7 @@ import { locale } from "@lum/i18n/vue";
 import { providerBalances, refreshProviderBalance, useProviderBalances } from "@/lib/providerBilling";
 import canvasPanel from "./panels/canvas/canvasHost.vue";
 import type { DocumentNodeOptions } from "./panels/canvas/canvasFiles";
+import { addBoardImageKey, addBoardRetakeKey } from "./panels/canvas/canvasFiles";
 import workspaceMenu from "./components/workspaceMenu.vue";
 import floatingAgent from "./components/floatingAgent.vue";
 import canvasProjectTools from "./components/canvasProjectTools.vue";
@@ -187,6 +206,9 @@ const canvasGallery = defineAsyncComponent(() => import("./panels/canvas/canvasG
 const galleryVisible = ref(false);
 const documentPanel = defineAsyncComponent(() => import("./panels/document/index.vue"));
 
+import type { Chapter } from "./panels/writing/useWritingProject";
+const writingPanel = defineAsyncComponent(() => import("./panels/writing/writingPanel.vue"));
+const writingPanelRef = ref<InstanceType<typeof writingPanel>>();
 const storyboardPanel = defineAsyncComponent(() => import("./panels/storyboard/storyboardPanel.vue"));
 const boardPanelRef = ref<InstanceType<typeof storyboardPanel>>();
 const route = useRoute();
@@ -196,7 +218,9 @@ const getHostCanvasActive = inject("hostCanvasActive", () => true);
 const startInBoard = route.query.panel === "storyboard" && !!useWorkspaceStore().project?.directory;
 const boardOpened = ref(startInBoard);
 
-const activePanel = ref<"canvas" | "document" | "storyboard">(startInBoard ? "storyboard" : "canvas");
+const startInWriting = route.query.panel === "writing" && !!useWorkspaceStore().project?.directory;
+const writingOpened = ref(startInWriting);
+const activePanel = ref<"canvas" | "document" | "storyboard" | "writing">(startInBoard ? "storyboard" : startInWriting ? "writing" : "canvas");
 const selectedTool = ref<"move" | "hand">("move");
 const sideButtonEvents = ["mousedown", "mouseup", "auxclick"] as const;
 // 鼠标侧键会直接触发原生历史导航，需在 DOM 事件阶段拦截，避免生成中的工作区被误关闭。
@@ -209,26 +233,70 @@ onMounted(() => {
 onScopeDispose(() => {
   for (const eventName of sideButtonEvents) window.removeEventListener(eventName, preventSideButtonNavigation, true);
 });
+import { IconNotebook } from "@tabler/icons-vue";
+import { emptyFilmMemory } from "@lum/node-shared/filmMemory";
+import { filmMemoryKey, type FilmMemoryAccess } from "@lum/node-shared/useFilmMemory";
+import filmHandbook from "./components/filmHandbook.vue";
+import filmDirector from "./components/filmDirector.vue";
+const visualDirector = ref<InstanceType<typeof filmDirector>>();
 const workspaceStore = useWorkspaceStore();
+const handbook = ref<InstanceType<typeof filmHandbook>>();
+provide<FilmMemoryAccess>(filmMemoryKey, {
+  read: () => handbook.value?.read() ?? emptyFilmMemory(),
+  open: () => handbook.value?.open(),
+  direct: (target, label, image) => visualDirector.value?.open(target, label, image),
+  visual: (target, limit, skipArt) => visualDirector.value?.prompt(target, limit, skipArt) ?? "",
+  art: target => visualDirector.value?.art(target),
+});
 const switchingProject = ref(false);
+const boardScriptRequest = shallowRef<{canvasPath: string; nodeId: string}>();
+provide("requestBoardScriptImport", async (directory: string, canvasPath: string, nodeId: string) => {
+  const canvas = canvasPanelRef.value;
+  const fromCanvas = activePanel.value === "canvas";
+  if (switchingProject.value || directory !== workspaceStore.project?.directory || !canvas || activePanel.value === "storyboard" || (fromCanvas && canvas.canvasId !== canvasPath)) {
+    throw new Error("画布或工作区已切换，请在来源脚本节点重新打开。");
+  }
+  if (!await switchPanel("storyboard")) throw new Error("故事板暂时无法打开。");
+  if (switchingProject.value || workspaceStore.project?.directory !== directory || canvas !== canvasPanelRef.value || (fromCanvas && canvas.canvasId !== canvasPath)) {
+    throw new Error("工作区已切换，请回到来源脚本节点。");
+  }
+  boardScriptRequest.value = { canvasPath, nodeId };
+});
 const showProjectTools = computed(() => !!projectToolsOrigin && activePanel.value === "canvas"
   && getHostCanvasActive() && !settingsVisible.value && !switchingProject.value);
-watch(() => workspaceStore.project?.directory, () => { boardOpened.value = false; });
+watch(() => workspaceStore.project?.directory, () => { writingOpened.value = false; boardOpened.value = false; boardScriptRequest.value = undefined; }, { flush: "sync" });
 useProviderBalances();
 const showProviderBalances = computed(() => activePanel.value === "canvas" && providerBalances.value.length > 0);
 const balanceFormat = computed(() => new Intl.NumberFormat(locale.value, { maximumFractionDigits: 6 }));
 const panelOptions = [
   { label: "工作流", value: "canvas", icon: IconVector },
   { label: "故事板", value: "storyboard", icon: IconMovie },
+  { label: "写作", value: "writing", icon: IconPencil },
   { label: "文档", value: "document", icon: IconFileText },
 ];
-const canvasAgentVisible = ref(true);
-const storyboardAgentVisible = ref(false);
-const agentVisible = computed({
-  get: () => activePanel.value === "storyboard" ? storyboardAgentVisible.value : canvasAgentVisible.value,
-  set: value => { (activePanel.value === "storyboard" ? storyboardAgentVisible : canvasAgentVisible).value = value; },
+// 窄窗默认把空间留给画布，手动打开或收起后尊重本次选择。
+const wideWorkspace = ref(window.innerWidth >= 800);
+const canvasAgentChoice = ref<boolean>();
+const canvasAgentVisible = computed({
+  get: () => canvasAgentChoice.value ?? wideWorkspace.value,
+  set: (value: boolean) => { canvasAgentChoice.value = value; },
 });
-const agentWidth = ref(0);
+const storyboardAgentVisible = ref(false);
+const writingAgentVisible = ref(false);
+const panelAgent = () => activePanel.value === "storyboard" ? storyboardAgentVisible
+  : activePanel.value === "writing" ? writingAgentVisible : canvasAgentVisible;
+const agentVisible = computed({
+  get: () => panelAgent().value,
+  set: value => { panelAgent().value = value; },
+});
+const agentSize = ref({ width: 0, docked: false, gutter: 0 });
+const agentInsets = computed(() => {
+  const { width, docked, gutter } = agentSize.value;
+  return {
+    "--agentWidth": `${agentVisible.value && (activePanel.value !== "canvas" || docked) ? width : 0}px`,
+    "--canvasFloatGutter": `${agentVisible.value && activePanel.value === "canvas" ? gutter : 0}px`,
+  };
+});
 const agentLauncher = shallowRef<ComponentPublicInstance>();
 const mainAgent = ref<InstanceType<typeof floatingAgent>>();
 function getAgentTextModel() { return mainAgent.value?.getSelectedModel(); }
@@ -250,6 +318,7 @@ function saveAgentOffset() {
   try { localStorage.setItem(agentPositionKey, JSON.stringify(agentOffset.value)); } catch { /* 位置记忆不可用不影响拖动与打开对话。 */ }
 }
 function clampAgentOffset() {
+  if (activePanel.value === "writing") return;
   const element = agentLauncher.value?.$el as HTMLElement | undefined;
   const rect = element?.getBoundingClientRect();
   if (!rect?.width || !rect.height || !window.innerWidth || !window.innerHeight) return;
@@ -259,6 +328,7 @@ function clampAgentOffset() {
   };
 }
 function startAgentDrag(event: PointerEvent) {
+  if (activePanel.value === "writing") return;
   if (event.button !== 0 || !event.isPrimary || agentDrag) return;
   const element = event.currentTarget as HTMLElement;
   const rect = element.getBoundingClientRect();
@@ -307,7 +377,11 @@ async function mentionNodeInAgent(canvasId: string, nodeId: string) {
   if (!await mainAgent.value?.addNodeMention(mention)) throw new Error("暂时无法添加节点提及，请稍后重试");
 }
 function blurAgentLauncher() { cancelAgentDrag(); }
-function resizeAgentLauncher() { cancelAgentDrag(); void nextTick(clampAgentOffset); }
+function resizeAgentLauncher() {
+  wideWorkspace.value = window.innerWidth >= 800;
+  cancelAgentDrag();
+  void nextTick(clampAgentOffset);
+}
 watch([agentVisible, activePanel], async ([,panel]) => {
   if (panel !== "storyboard") boardPanelRef.value?.closeAgent();
   cancelAgentDrag();
@@ -539,7 +613,7 @@ registerWorkspaceControl({
     };
     checkDirectory();
     if (request.name === "switchPanel") {
-      if (request.args.panel !== "canvas" && request.args.panel !== "document" && request.args.panel !== "storyboard") throw new Error("未知面板");
+      if (request.args.panel !== "canvas" && request.args.panel !== "document" && request.args.panel !== "storyboard" && request.args.panel !== "writing") throw new Error("未知面板");
       if (!(await switchPanel(request.args.panel))) throw new Error("面板切换失败，请检查文档是否保存成功");
       if (request.args.panel === "document") await waitForControlValue(() => documentPanelRef.value?.ready ? documentPanelRef.value : undefined, callSignal);
       checkDirectory();
@@ -565,6 +639,7 @@ registerWorkspaceControl({
 });
 
 async function flushSave() {
+  await writingPanelRef.value?.flushSave();
   await boardPanelRef.value?.flushSave();
   await documentPanelRef.value?.flushSave();
   await canvasPanelRef.value?.flushSave();
@@ -644,20 +719,27 @@ function switchPanel(value: string | number | boolean) {
   return panelTransition;
 }
 async function performSwitchPanel(value: string | number | boolean) {
-  if (value !== "canvas" && value !== "document" && value !== "storyboard") return false;
+  if (value !== "canvas" && value !== "document" && value !== "storyboard" && value !== "writing") return false;
+  if (value === "writing" && !workspaceStore.project?.directory) {
+    ElMessage.warning("请先打开项目，再进入写作。");
+    return false;
+  }
   if (value === "storyboard" && !workspaceStore.project?.directory) {
     ElMessage.warning("请先打开项目，再进入故事板。");
     return false;
   }
   if (value === activePanel.value) return true;
   try {
+    if (activePanel.value === "writing") await writingPanelRef.value?.flushSave();
     if (activePanel.value === "document") await documentPanelRef.value?.flushSave();
     if (activePanel.value === "storyboard") await boardPanelRef.value?.flushSave();
+    if (value === "writing") writingOpened.value = true;
     if (value === "storyboard") boardOpened.value = true;
+    else boardScriptRequest.value = undefined;
     activePanel.value = value;
     if (route.query.linkedProject === "1") {
       const query = { ...route.query };
-      if (value === "storyboard") query.panel = "storyboard";
+      if (value === "storyboard" || value === "writing") query.panel = value;
       else delete query.panel;
       await router.replace({query});
     }
@@ -667,6 +749,21 @@ async function performSwitchPanel(value: string | number | boolean) {
     ElMessage.error(error instanceof Error ? error.message : "文本保存失败");
     return false;
   }
+}
+
+async function sendChapter(directory: string, chapter: Chapter) {
+  const canvas = canvasPanelRef.value, path = canvas?.canvasId;
+  if (activePanel.value !== "writing" || switchingProject.value || directory !== workspaceStore.project?.directory) return;
+  if (!canvas?.canvasReady || !path) throw Error("请先打开目标画布，等待节点加载完成。");
+  if (chapter.text.length > 100000) throw Error("每次最多送入 10 万个字符，请分章后重试。");
+  if (!await switchPanel("canvas")) return;
+  if (switchingProject.value || directory !== workspaceStore.project?.directory || canvas !== canvasPanelRef.value || canvas.canvasId !== path) {
+    throw Error("画布已切换，请在目标画布重新送入。");
+  }
+  const report = await canvas.sendWritingChapter(chapter);
+  if (report.conflicts.length) ElMessage.warning("画布文本节点已有手动修改，已保留该节点内容，本章未同步。");
+  else if (report.warnings.length) ElMessage.warning(report.warnings.join(" "));
+  else ElMessage.success(report.created ? "已连接正文与脚本，选中脚本节点即可开始分镜。" : report.updated ? "已同步正文，原有分镜保留。" : "本章已连接脚本，正文没有变化。");
 }
 
 // 节点把要求交给 Agent：剧本节点、脚本节点、剧本设定器都走这里。
@@ -686,6 +783,27 @@ function receiveWorkspacePanel(event: MessageEvent) {
 }
 onMounted(() => window.addEventListener("message",receiveWorkspacePanel));
 onScopeDispose(() => window.removeEventListener("message",receiveWorkspacePanel));
+
+provide(addBoardImageKey, async (directory, image, label) => {
+  const canvas = canvasPanelRef.value;
+  if (!canvas || switchingProject.value || workspaceStore.project?.directory !== directory) throw new Error("请先打开资产所属项目的画布");
+  return canvas.addBoardImage(directory, image, label);
+});
+
+const openBoardRetake = shallowRef<{ directory: string; canvasPath: string; nodeId: string }>();
+provide("openBoardRetake", openBoardRetake);
+provide(addBoardRetakeKey, async (directory, draft, mimeType, label) => {
+  const canvas = canvasPanelRef.value;
+  if (!canvas || switchingProject.value || workspaceStore.project?.directory !== directory) throw new Error("请先打开视频所属项目的画布");
+  const { canvasId, nodeId } = await canvas.addBoardRetake(directory, draft, mimeType, label);
+  try {
+    await focusDocumentNode(directory, canvasId, nodeId);
+    if (canvas !== canvasPanelRef.value || workspaceStore.project?.directory !== directory) throw new Error("工作区已切换");
+    openBoardRetake.value = { directory, canvasPath: canvasId, nodeId };
+  } catch {
+    ElMessage.warning("草稿已放入画布，请在新视频节点中打开「片段重拍」");
+  }
+});
 
 async function adoptBoardVersion(
   shot: import("./panels/storyboard/boardProject").BoardShot,
@@ -746,6 +864,7 @@ function saveDocumentNode(directory: string, canvasPath: string, nodeId: string,
 }
 </script>
 
+<style lang="scss" src="./workspaceGlass.scss"></style>
 <style scoped lang="scss">
 .workspacePage {
   position: relative;
@@ -772,6 +891,12 @@ function saveDocumentNode(directory: string, canvasPath: string, nodeId: string,
     inset: 0;
     width: calc(100% - var(--agentWidth, 0px));
     container: canvasWorkspace / inline-size;
+
+    @media (1040px < width < 1200px) {
+      :deep(.canvasControlsPanel.vue-flow__panel) { bottom: 46px; }
+      :deep(.canvasMiniMap.vue-flow__minimap) { bottom: 92px; }
+      :deep(.canvasViewportHint) { bottom: 104px; }
+    }
 
     &.backgroundPanel {
       opacity: 0;
@@ -812,20 +937,33 @@ function saveDocumentNode(directory: string, canvasPath: string, nodeId: string,
       top: 15px;
       left: 50%;
       z-index: 5;
-      min-height: 28px;
-      padding: 2px;
-      border: 1px solid var(--el-border-color-light);
-      font-size: 12px;
+      min-height: 35px;
+      padding: 3px;
+      border: 1px solid var(--lum-glass-line);
+      border-radius: var(--lum-radius);
+      font-size: 13px;
+      :deep(.el-segmented__item) { border-radius: max(4px, calc(var(--lum-radius) - 4px)); padding-inline: 11px; }
+      :deep(.el-segmented__item-selected) { border-radius: max(4px, calc(var(--lum-radius) - 4px)); }
+      :deep(.el-segmented__item.is-selected) .panelOption { font-weight: 620; }
+      :deep(.el-segmented__item.is-selected) .panelOption svg { color: var(--lum-link); }
       transform: translateX(-50%);
       pointer-events: auto;
 
+      @media (max-width: 1050px) {
+        :deep(.el-segmented__item) { padding-inline: 6px; }
+      }
+      @media (max-width: 520px) {
+        font-size: 12px;
+        .panelOption svg { display: none; }
+      }
       .panelOption {
+        white-space: nowrap;
         display: flex;
         align-items: center;
         justify-content: center;
-        gap: 4px;
+        gap: 5px;
         padding: 0 2px;
-        line-height: 22px;
+        line-height: 26px;
         font-weight: 500;
       }
     }
@@ -866,6 +1004,9 @@ function saveDocumentNode(directory: string, canvasPath: string, nodeId: string,
       position: absolute;
       bottom: 15px;
       left: calc((100% - var(--agentWidth, 0px)) / 2);
+      @media (max-width: 1199px) {
+        left: calc((100% - var(--agentWidth, 0px) - var(--canvasFloatGutter, 0px)) / 2);
+      }
       z-index: 5;
       display: flex;
       align-items: center;
@@ -873,6 +1014,12 @@ function saveDocumentNode(directory: string, canvasPath: string, nodeId: string,
       transform: translateX(-50%);
       pointer-events: auto;
       &.storyboardTools { left: auto; right: calc(15px + var(--agentWidth, 0px)); transform: none; }
+      &.writingTools {
+        inset: 12px 15px auto auto;
+        transform: none;
+        .agentButton { cursor: pointer; }
+        @media (max-width: 560px) { top: 56px; }
+      }
 
       .toolMenu {
         flex-shrink: 0;

@@ -16,7 +16,7 @@ excludedDirs = {'node_modules', '.git', '.cache', '__pycache__', '.superpowers',
 excludedPaths = {
     'vendor/toonflow', 'runtime', 'backups', 'dist', 'build', 'release', 'out', 'payload', 'data',
     'ui',  # Local screenshots, browser captures, exported test documents and generated visual comparisons.
-    'app/dist', 'desktop/out', 'desktop/payload', 'desktop/release',
+    'app/dist', 'app/build', 'desktop/out', 'desktop/payload', 'desktop/release',
     'desktop/electron-runtime-cache',
     'vendor/lum/build', 'vendor/lum/dist', 'vendor/lum/out',
     'vendor/lum/release', 'vendor/lum/data', 'vendor/lum/work', 'vendor/lum/backup',
@@ -24,7 +24,7 @@ excludedPaths = {
     'vendor/lum/apps/updateServer/public', 'vendor/lum/apps/updateServer/releases',
 }
 excludedSuffixes = {'.log', '.tsbuildinfo', '.db', '.sqlite', '.sqlite3', '.pem', '.key', '.pfx', '.p12', '.keystore', '.jks', '.ppk', '.kdbx', '.p8', '.keychain', '.keychain-db', '.dmp', '.pyc'}
-privateFiles = {'vendor/lum/apps/web/src/assets/wechatContact.png'}
+privateFiles = {'vendor/lum/apps/web/src/assets/wechatContact.png', 'app/public/brand/lumHomeBackground.mp4', 'app/public/brand/lumHomePoster.jpg'}
 files = []
 for base, dirs, names in os.walk(root):
     dirs[:] = sorted(d for d in dirs if d not in excludedDirs
@@ -60,7 +60,7 @@ with zipfile.ZipFile(temporary) as archive:
     corrupt = archive.testzip()
     if corrupt:
         raise RuntimeError('ZIP integrity failed: ' + corrupt)
-    for required in ['app/src/App.tsx', 'app/public/brand/lumLogo.png', 'app/public/brand/lumHomeBackground.mp4', 'vendor/lum/package.json', 'vendor/lum/apps/server/src/agent/runtime/index.ts', 'vendor/lum/apps/server/src/agent/runtime/model.ts', 'vendor/lum/apps/server/src/agent/runtime/types.ts', 'tools/startWorkspace.ps1']:
+    for required in ['app/src/App.tsx', 'app/public/brand/lumLogo.png', 'app/src/assets/projectHorizon.webp', 'vendor/lum/package.json', 'vendor/lum/apps/server/src/agent/runtime/index.ts', 'vendor/lum/apps/server/src/agent/runtime/model.ts', 'vendor/lum/apps/server/src/agent/runtime/types.ts', 'tools/startWorkspace.ps1']:
         if '影纪Lum/' + required not in archive.namelist():
             raise RuntimeError('Missing source: ' + required)
 if destination.exists():

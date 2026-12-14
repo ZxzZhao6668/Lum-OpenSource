@@ -1,13 +1,38 @@
 <template>
   <section class="storyboardPanel" aria-label="故事板工作台">
     <div class="boardShell">
-      <div v-if="loading && !project" role="status">正在读取项目故事板…</div>
+      <div v-if="scriptRequest && !loading" class="notice" role="status">
+        {{ project ? "请选择要接收脚本的作品和集。" : "创建作品后即可预览当前脚本。" }}
+        <button type="button" @click="emit('finishScriptRequest')">取消导入</button>
+      </div>
+      <div v-if="loading && !project" class="notice" role="status">正在读取项目故事板…</div>
       <boardSetup v-else-if="!project" :initialTitle="projectName" :busy="workBusy || loading || saving" :error="error || notice"
         @create="createWork" @open="reload" />
       <template v-else>
         <header class="workHeader">
-          <div class="workTitle"><span v-if="project.styleId !== boardCustomStyleId" class="cover" :style="coverStyle"></span><div><small>{{ project.kind === "film" ? "单片" : "剧集" }} · {{ project.ratio }} · {{ project.styleId === boardCustomStyleId ? '自定义风格' : boardStyles.find(item => item.id === project?.styleId)?.name ?? project.styleId }}</small><h1>{{ project.title }}</h1></div></div>
-          <div class="headerButtons"><button v-if="shot && !overview" @click="openAssets()">资产中心</button><button @click="tasksOpen=true">任务中心</button><el-popover trigger="click" :width="320" placement="bottom-end"><template #reference><button aria-label="Lum 外观设置"><icon-adjustments :size="16" /> 外观</button></template><lumAppearance /></el-popover><span role="status" class="saveStatus">{{ saving || pending ? "保存中…" : error ? "保存异常" : "已保存" }}</span><button :disabled="workBusy || loading" @click="overview = !overview">{{ overview ? "回到分镜" : "作品总览" }}</button></div>
+          <div class="workTitle">
+            <span class="cover" :style="coverStyle" aria-hidden="true"><icon-movie v-if="!coverStyle" :size="20" /></span>
+            <div>
+              <small>{{ project.kind === "film" ? "单片" : "剧集" }} · {{ project.ratio }} · {{ art.name }}</small>
+              <h1 :title="project.title">{{ project.title }}</h1>
+            </div>
+            <span role="status" class="saveStatus">
+              <icon-check v-if="!saving && !pending && !error" :size="14" aria-hidden="true" />
+              {{ saving || pending ? "保存中…" : error ? "保存异常" : "已保存" }}
+            </span>
+          </div>
+          <div class="headerButtons">
+            <button @click="handbook.open"><icon-book-2 :size="16" aria-hidden="true" />导演手册</button>
+            <button v-if="shot && !overview" @click="openAssets()"><icon-library :size="16" aria-hidden="true" />资产中心</button>
+            <button @click="tasksOpen=true"><icon-list-check :size="16" aria-hidden="true" />任务中心</button>
+            <el-popover trigger="click" :width="320" placement="bottom-end">
+              <template #reference><button aria-label="Lum 外观设置"><icon-adjustments :size="16" aria-hidden="true" />外观</button></template>
+              <lumAppearance />
+            </el-popover>
+            <button v-if="!scriptRequest" :disabled="workBusy || loading" @click="overview = !overview">
+              <icon-layout-grid :size="16" aria-hidden="true" />{{ overview ? "回到分镜" : "作品总览" }}
+            </button>
+          </div>
         </header>
         <div v-if="error || notice" class="notice" role="alert">{{ error || notice }} <button v-if="error" @click="persist().catch(() => {})">重试保存</button><button v-if="notice" @click="notice = ''">关闭提示</button></div>
         <div v-if="overview" class="overview">
@@ -29,38 +54,50 @@
           <p v-if="project.synopsis">{{ project.synopsis }}</p>
           <div class="episodeList"><button v-for="(item, i) in project.episodes" :key="item.id" :disabled="workBusy" @click="openEpisode(item)">
             <small>{{ project.kind === "series" ? "EP. " + String(i + 1).padStart(2, "0") : "正片" }}</small><strong>{{ item.name }}</strong><span>{{ item.scenes.length }} 场 · {{ item.scenes.reduce((sum, scene) => sum + scene.shots.length, 0) }} 条分镜</span>
-          </button><button v-if="project.kind === 'series'" :disabled="workBusy" @click="addEpisode">＋ 添加剧集</button></div>
+          </button><button v-if="project.kind === 'series'" :disabled="workBusy" class="episodePlus" @click="addEpisode"><icon-plus :size="19" aria-hidden="true" /> 添加剧集</button></div>
         </div>
         <div v-else-if="episode" class="boardDesk">
           <boardSceneTree :key="episode.id" :directory="directory" :episodes="project.episodes" :episode="episode" :series="project.kind === 'series'"
             :sceneId="scene?.id" :shotId="shot?.id" :assets="referenceMedia" :removeSceneReason="removeSceneReason" :openingBlockingDisabled="workBusy || loading"
-            @episode="chooseEpisode" @import="importOpen = true" @select="selectShot" @selectScene="item => { sceneId = item.id; shotId = ''; }"
+            @episode="chooseEpisode" @import="openScriptImport()" @select="selectShot" @selectScene="item => { sceneId = item.id; shotId = ''; }"
             @rename="rename" @addShot="addShot" @addScene="addScene" @removeScene="removeScene" @editOpeningBlocking="editOpeningBlocking" />
           <template v-if="shot">
             <main class="editColumn">
               <header class="shotHeader">
-                <div><small>{{ episode.name }} / {{ scene?.name }}</small><h2>{{ shot.name }} <button class="editName" @click="rename(shot,'分镜')" aria-label="重命名分镜"><icon-pencil :size="14" /></button></h2></div>
+                <div class="shotTitle">
+                  <small :title="episode.name + ' / ' + scene?.name">{{ episode.name }} / {{ scene?.name }}</small>
+                  <h2><span :title="shot.name">{{ shot.name }}</span><button class="editName" @click="rename(shot,'分镜')" aria-label="重命名分镜"><icon-pencil :size="14" /></button></h2>
+                </div>
                 <div class="headerButtons">
-                <button v-if="scene && scene.shots.length >= 2" @click="mergeOpen=true">合并分镜</button>
-                <button v-if="canRestore" @click="restoreMergedShot">拆回原镜头</button>
+                <template v-if="shot.scriptSource">
+                  <button type="button" @click="originalOpen = true">查看原稿</button>
+                  <button type="button" @click="openScriptImport(shot.scriptSource)">检查脚本更新</button>
+                </template>
+                <button v-if="scene && scene.shots.length >= 2" :disabled="workControlsDisabled" @click="mergeOpen=true">合并分镜</button>
+                <button v-if="shot.mergedFrom" :disabled="workControlsDisabled || hasPendingShotMedia(shot)"
+                  :title="hasPendingShotMedia(shot) ? '请等生成任务结束再拆回' : workActionWait" @click="restoreMergedShot">拆回原镜头</button>
                 <button type="button" class="removeShot" :disabled="hasPendingShotMedia(shot)"
                   :title="hasPendingShotMedia(shot) ? '请等生成任务结束再删除' : undefined" @click="removeShot">删除分镜</button>
                 <label>分镜时长 <input type="number" min="0.1" max="120" step="0.1" :value="shot.duration" @change="setDuration" aria-label="分镜时长" /> 秒</label></div>
               </header>
               <nav ref="modeTarget" class="modeTarget" aria-label="生成方式"></nav>
-              <boardTimeline :key="shot.id" ref="timeline" :shot="shot" :directory="directory" :ratio="project.ratio" :stylePrompt="project.stylePrompt" :assets="selectableMedia" :mentionAssets="importMedia" :bindAssets="ids=>bindShotAssets(project!,shot!,ids)" :persist="persistCurrentWork">
+              <boardTimeline v-if="videoReferences" :key="shot.id" ref="timeline" :dramaticContext="dramaticContext" :frameJobs="frameJobs" :shot="shot" :videoReferences="videoReferences" :directory="directory" :ratio="project.ratio" :art="art" :assets="selectableMedia" :assetCatalog="project.assetCatalog" :mentionAssets="importMedia" :bindAssets="ids=>bindShotAssets(project!,shot!,ids)" :persist="persistCurrentWork">
+                <template #animatic="{ stop }">
+                  <boardAnimatic :shot="shot" :sceneShots="scene?.shots" :directory="directory" :ratio="project.ratio" @open="stop" />
+                </template>
                 <template #references>
                   <button type="button" @click="openAssets(true)">@ 引用素材</button>
                   <button type="button" :disabled="!!referenceRequest || workBusy" :aria-busy="!!referenceRequest" @click="autoReferenceAssets">
                     {{ referenceRequest ? '正在分析素材…' : 'AI 自动引用素材' }}
                   </button>
                   <span v-if="referenceNotice" role="status">{{ referenceNotice }}</span>
-                  <span v-for="asset in selectedAssets" :key="asset.id" class="assetChip">@{{ asset.name }} <button type="button" :aria-label="'移除引用 '+asset.name" @click="unreference(asset)">×</button></span>
-                  <previousShotPanel v-if="previousShot" ref="previousShotControl" :previousShot="previousShot" :shot="shot" :assets="referenceMedia" :addAsset="addAsset" :directory="directory" :persist="persistCurrentWork" />
+                  <span v-if="videoReferences.byFrame.size">整条视频引用</span>
+                  <span v-for="asset in selectedAssets" :key="asset.id" class="assetChip"><span :title="asset.name">@{{ asset.name }}</span> <button type="button" :aria-label="'移除引用 '+asset.name" @click="unreference(asset)">×</button></span>
+                  <previousShotPanel v-if="previousShot" ref="previousShotControl" :previousShot="previousShot" :shot="shot" :referenceIds="videoReferences.refs" :assets="referenceMedia" :addAsset="addAsset" :directory="directory" :persist="persistCurrentWork" />
                 </template>
                 <template #settings>
-                  <boardVideo v-if="historyTarget && modeTarget && submitTarget" ref="videoControls" :key="shot.id" :shot="shot" :directory="directory" :ratio="project.ratio" :prompt="videoPrompt" :submitTarget="submitTarget"
-                    :historyTarget="historyTarget" :modeTarget="modeTarget" :assets="referenceMedia" :addAsset="addAsset" :persist="persistCurrentWork" :adoptVersion="adoptWorkVersion" :previousShot="previousShot" :usePreviousTail="usePreviousTail" />
+                  <boardVideo v-if="historyTarget && modeTarget && submitTarget" ref="videoControls" :key="shot.id" :shot="shot" :referenceIds="videoReferences.refs" :promptOverride="videoReferences.override" :directory="directory" :ratio="project.ratio" :prompt="videoPrompt" :submitTarget="submitTarget"
+                    :artId="art.id" :historyTarget="historyTarget" :modeTarget="modeTarget" :assets="referenceMedia" :addAsset="addAsset" :persist="persistCurrentWork" :adoptVersion="adoptWorkVersion" :previousShot="previousShot" :previousSceneShot="previousSceneShot" :usePreviousTail="usePreviousTail" />
                 </template>
               </boardTimeline>
               <footer ref="submitTarget" class="submitTarget"></footer>
@@ -68,7 +105,8 @@
             <aside ref="historyTarget" class="videoColumn" tabindex="-1" aria-label="当前分镜生成记录"></aside>
           </template>
           <div v-else class="noShot">
-            <p>{{ scene ? "当前场次还没有分镜。" : "当前没有场景。" }}</p>
+            <icon-movie :size="34" stroke="1.5" aria-hidden="true" />
+            <p>{{ scene ? "当前场次还没有分镜" : "当前剧集还没有场次" }}</p>
             <button v-if="scene" type="button" @click="addShot(scene, 0)">添加分镜</button>
             <button v-else type="button" @click="addScene">添加场次</button>
             <button type="button" @click="openAgent">AI 编剧</button>
@@ -77,9 +115,14 @@
         <div v-if="shot && !overview && !assetsOpen && !tasksOpen" class="boardEdge"><button @click="openAssets()">资产中心</button><button @click="tasksOpen=true">任务中心</button></div>
         <boardTasks v-if="tasksOpen" v-model="tasksOpen" :project="project" @locate="locateTask" @asset="(id,recordId) => openAssets(false,id,recordId)" />
         <boardShotMerge v-if="mergeOpen && scene && shot" :scene="scene" :shotId="shot.id" :directory="directory"
-          :style="project.stylePrompt" :getTextModel="getAgentTextModel" @close="mergeOpen=false" @merge="applyShotMerge" />
-        <boardScriptImport v-if="importOpen" v-model="importOpen" :directory="directory" :readNodes="readNodes" :readNode="readNode" :flushNodes="flushNodes" :assets="importMedia" :project="project" @apply="applyImport" />
-        <boardAssets v-if="shot && assetsOpen" :key="shot.id" v-model="assetsOpen" :directory="directory" :shot="shot" :project="project" :persist="persistCurrentWork" :startPicker="assetPicker" :initialId="assetTarget" :initialRecord="assetRecord" @tasks="assetsOpen=false;tasksOpen=true" />
+          :style="art.prompt || handbook.visual?.('shot:' + shot.id) || ''" :getTextModel="getAgentTextModel" @close="mergeOpen=false" @merge="applyShotMerge" />
+        <boardScriptImport v-if="importOpen && episode" v-model="importOpen" :directory="directory" :readNodes="readNodes" :readNode="readNode" :flushNodes="flushNodes" :assets="importMedia" :project="project" :episode="episode" :initialSource="importSource" @apply="applyImport" />
+        <el-dialog v-model="originalOpen" :title="(shot?.name ?? '分镜') + ' · 来源脚本原稿'" width="min(800px, 94vw)" appendToBody>
+          <p v-if="originalError" role="alert">{{ originalError }}</p>
+          <pre v-else-if="originalText" class="originalClipText">{{ originalText }}</pre>
+          <p v-else role="status">正在读取原稿…</p>
+        </el-dialog>
+        <boardAssets v-if="shot && assetsOpen" :key="shot.id" v-model="assetsOpen" :directory="directory" :shot="shot" :referenceIds="videoReferences?.refs ?? shot.refs" :project="project" :persist="persistCurrentWork" :listCanvasImages="listCanvasImages" :startPicker="assetPicker" :initialId="assetTarget" :initialRecord="assetRecord" @tasks="assetsOpen=false;tasksOpen=true" />
         <boardAgentDialog v-if="!workBusy" :key="project.id" :project="project" :directory="directory" :persist="persistCurrentWork" :getTextModel="getAgentTextModel" @selectShot="selectAgentShot" />
         <el-dialog v-if="openingBlockingScene" :modelValue="true" :title="openingBlockingScene.name + ' · 开场走位'"
           width="min(520px, 94vw)" alignCenter appendToBody :closeOnClickModal="false"
@@ -103,8 +146,12 @@
 <script setup lang="ts">
 import { computed, nextTick, provide, onMounted, onScopeDispose, ref, shallowRef, watch } from "vue";
 import { ElButton, ElDialog, ElInput, ElMessageBox, ElPopover } from "element-plus";
-import { IconAdjustments, IconPencil } from "@tabler/icons-vue";
+import { IconAdjustments, IconBook2, IconCheck, IconLayoutGrid, IconLibrary, IconListCheck, IconMovie, IconPencil, IconPlus } from "@tabler/icons-vue";
 import { useNodeAi } from "@lum/nodes-scaffold/nodeAi";
+import { defaultTextModel } from "@lum/node-shared/groupNodeModels";
+import { dialogueText, normalizeShotDocument } from "@lum/node-shot-script/shotData";
+import useWorkspaceFiles from "@/lib/workspaceFiles";
+import { originalClipIdentity, originalClipTexts } from "./boardOriginalFrames";
 import { modelKey } from "@lum/node-shared/useMediaModels";
 import lumAppearance from "@/components/settings/panels/general/lumAppearance.vue";
 import boardSceneTree from "./boardSceneTree.vue";
@@ -112,8 +159,10 @@ import boardTasks from "./boardTasks.vue";
 import boardSetup from "./boardSetup.vue";
 import previousShotPanel from "./previousShot.vue";
 import boardTimeline from "./boardTimeline.vue";
+import boardAnimatic from "./boardAnimatic.vue";
 import boardVideo from "./boardVideo.vue";
 import boardAssets from "./boardAssets.vue";
+import { useBoardFrameJobs } from "./boardFrameJobs";
 import { provideAssetJobs } from "./boardAssetJobs";
 import boardAgentDialog from "./boardAgentDialog.vue";
 import { provideBoardAgent } from "./boardAgentContext";
@@ -123,15 +172,22 @@ import { autoReferenceCandidates, autoReferenceInstruction, prepareAutoReference
 import { cameraShotContext } from "./boardCameraAnalysis";
 import boardScriptImport from "./boardScriptImport.vue";
 import boardShotMerge from "./boardShotMerge.vue";
-import { boardCustomStyleId, boardStyles, createBoardEpisode, createBoardScene, createBoardShot, useBoardProject, type BoardEpisode, type BoardScene, type BoardShot, type BoardAsset, type BoardSetupInput, type BoardProjectChange } from "./boardProject";
-import { hasPendingShotMedia } from "./boardShotMerge";
+import { isBoardAssetPath, boardArt, boardStyles, createBoardEpisode, createBoardScene, createBoardShot, useBoardProject, type BoardEpisode, type BoardScene, type BoardShot, type BoardAsset, type BoardSetupInput, type BoardProjectChange } from "./boardProject";
+import { boardMergeDuration, hasPendingShotMedia, planShotRestore } from "./boardShotMerge";
 import { composeBoardVideoPrompt } from "./boardTimelineModel";
+import { prepareShotVideoReferences } from "./boardFrameReferences";
 import type { BoardImport } from "./boardScriptSources";
+import { applyScriptScenes, type planScriptUpdate } from "./boardScriptSync";
 import type { BoardVideoVersion } from "./boardVideoModel";
-import type { DocumentNode, DocumentNodeOptions } from "../canvas/canvasFiles";
+import type { ListCanvasImages, DocumentNode, DocumentNodeOptions } from "../canvas/canvasFiles";
 
+type ScriptLocation = { canvasPath: string; nodeId: string };
+const emit = defineEmits<{ finishScriptRequest: [] }>();
+import { useFilmMemory } from "@lum/node-shared/useFilmMemory";
+const handbook = useFilmMemory();
 const props = defineProps<{
   directory: string; projectName: string;
+  scriptRequest?: ScriptLocation;
   readNodes: (directory:string, options?: DocumentNodeOptions) => Promise<DocumentNode[]>;
   readNode: (directory:string, canvasPath:string, nodeId:string) => Promise<{label:string;outputs:{id:string;label:string;text:string}[]}>;
   flushNodes: () => Promise<void>;
@@ -145,6 +201,9 @@ const referenceAi = useNodeAi();
 const referenceRequest = shallowRef<AbortController>();
 const referenceNotice = ref("");
 const notice = ref(""), overview = ref(false), assetsOpen = ref(false), importOpen = ref(false);
+const importSource = shallowRef<ScriptLocation>();
+const originalOpen = ref(false), originalText = ref(""), originalError = ref("");
+const boardLoaded = ref(false);
 const newWorkOpen = ref(false), workBusy = ref(false), adoptingVersion = ref(false);
 const openingBlockingScene = shallowRef<BoardScene>();
 const openingBlockingDraft = ref(""), openingBlockingSaving = ref(false), openingBlockingError = ref("");
@@ -189,7 +248,7 @@ watch([() => project.value?.id, episodeId, sceneId, shotId], ([work,episode,scen
 });
 const episode = computed(()=>project.value?.episodes.find(item=>item.id===episodeId.value) ?? project.value?.episodes[0]);
 function hasShotContent(item: BoardShot) {
-  return Boolean(item.prompt.trim() || item.imagePrompt?.trim() || item.segments.length || item.video?.versions.length);
+  return Boolean(item.prompt.trim() || item.imagePrompt?.trim() || item.video?.promptOverride?.trim() || item.segments.length || item.video?.versions.length);
 }
 const scene = computed(() => {
   const scenes = episode.value?.scenes ?? [];
@@ -224,18 +283,48 @@ const previousShot = computed(()=>{
   const index = current.shots.findIndex(item=>item.id===selected.id);
   return index>0 ? current.shots[index-1] : undefined;
 });
+const dramaticContext = computed(() => {
+  const current = scene.value, work = project.value, selected = shot.value;
+  if (!current || !work || !selected) return "";
+  const index = current.shots.indexOf(selected);
+  const prior = previousShot.value ?? previousSceneShot.value;
+  const next = current.shots[index + 1];
+  const leadIn = prior?.segments.at(-1);
+  return [
+    work.title, work.synopsis.slice(0, 1600), episode.value?.name, current.name, current.openingBlocking,
+    prior && "上一镜收势：" + [prior.name, leadIn?.directing?.continuity, leadIn?.scene ?? prior.prompt].filter(Boolean).join(" ").slice(-750),
+    next && "下一镜起势：" + [next.name, next.segments[0]?.scene ?? next.prompt].join(" ").slice(0, 750),
+  ].filter(Boolean).join("\n");
+});
+const previousSceneShot = computed(() => {
+  const scenes = episode.value?.scenes;
+  if (previousShot.value || !scenes || scene.value?.shots[0] !== shot.value) return;
+  const index = scenes.findIndex(item => item === scene.value);
+  return index > 0 ? scenes[index - 1].shots.at(-1) : undefined;
+});
 const assetPicker=ref(false),assetTarget=ref(""),assetRecord=ref("");
-const selectedAssets=computed(()=>shot.value?.refs.flatMap(id=>project.value?.assets.find(a=>a.id===id)??[])??[]);
+const art = computed(() => boardArt(project.value, handbook.art(!overview.value && shot.value ? "shot:" + shot.value.id : undefined)));
 const referenceMedia=computed(()=>project.value?resolvedBoardAssetReferences(project.value):[]);
 function addAsset(asset: BoardAsset) {
   project.value?.assets.push(asset);
 }
 const selectableMedia=computed(()=>project.value?availableAssets(project.value,shot.value):[]);
+const videoReferences = computed(() => shot.value && prepareShotVideoReferences(shot.value, selectableMedia.value, project.value?.assetCatalog ?? [], timeline.value?.referenceLimit));
+const selectedAssets = computed(() => videoReferences.value?.refs.flatMap(id => referenceMedia.value.find(asset => asset.id === id) ?? []) ?? []);
+const listCanvasImages: ListCanvasImages = async (signal, canvasPath) => {
+  const nodes = await props.readNodes(props.directory, { canvasPath, includeImageOutputs: true, signal });
+  return nodes.flatMap(({ canvasPath, nodeId, label, imageOutput }) =>
+    imageOutput?.path.startsWith("assets/") && isBoardAssetPath(imageOutput.path)
+      ? [{ canvasPath, nodeId, label, ...imageOutput }] : []);
+};
 const importMedia=computed(()=>project.value?shotAssetOptions(project.value):[]);
+const frameJobs = useBoardFrameJobs();
+watch(() => project.value?.id, () => frameJobs.errors.clear());
 const assetJobsRunning = provideAssetJobs(props.directory, project, persist);
 const workHasPendingMedia = computed(() => project.value?.assetCatalog?.some(entry => entry.records.some(record => record.state === "pending")) ||
   project.value?.episodes.some(item => item.scenes.some(group => group.shots.some(hasPendingShotMedia))));
 const workActionWait = computed(() => assetJobsRunning.value ? "请等资产生成结束再操作" :
+  frameJobs.running.size ? "请等分镜风格化结束再切换作品" :
   adoptingVersion.value ? "请等视频采用完成再操作" : undefined);
 const workControlsDisabled = computed(() => workBusy.value || loading.value || !!workActionWait.value);
 
@@ -273,11 +362,13 @@ async function adoptWorkVersion(shot: BoardShot, version: BoardVideoVersion) {
 async function autoReferenceAssets() {
   const work = project.value, current = shot.value;
   if (!work || !current || referenceRequest.value || workBusy.value) return;
-  const context = cameraShotContext(current);
+  const scope = videoReferences.value!;
+  const source = { ...current, prompt: scope.prompt, imagePrompt: scope.imagePrompt };
+  const context = cameraShotContext(source);
   const remaining = 64 - current.refs.length;
   const candidates = autoReferenceCandidates(work, current);
   if (!context || remaining <= 0 || !candidates.length) {
-    const existing = prepareAutoReferences(work, current, [], { assetIds: [] });
+    const existing = prepareAutoReferences(work, source, [], { assetIds: [] }, scope.refs);
     if (existing) {
       current[existing.promptField] = existing.prompt;
       try {
@@ -304,7 +395,7 @@ async function autoReferenceAssets() {
     const models = await referenceAi.getModels();
     controller.signal.throwIfAborted();
     if (agentShotBaseline(current) !== baseline) throw new Error("分镜内容已变化，请重新分析素材。");
-    const model = models.find(item => modelKey(item) === key) ?? models.find(item => item.isDefault) ?? models[0];
+    const model = models.find(item => modelKey(item) === key) ?? defaultTextModel(models);
     if (!model) throw new Error("请先在设置中配置文本模型。");
     const { text } = await referenceAi.generate({
       directory: props.directory, providerId: model.providerId, modelId: model.modelId,
@@ -318,7 +409,7 @@ async function autoReferenceAssets() {
     const live = autoReferenceCandidates(work, current);
     const unchanged = new Set(referenceCandidateData(live).filter(item => allowed.get(item.id) === JSON.stringify(item)).map(item => item.id));
     const reply = readAutoReferenceReply(text);
-    const result = prepareAutoReferences(work, current, live.filter(item => unchanged.has(item.asset.id)), reply);
+    const result = prepareAutoReferences(work, source, live.filter(item => unchanged.has(item.asset.id)), reply, scope.refs);
     if (!result) {
       referenceNotice.value = reply.assetIds.some(id => allowed.has(id) && !unchanged.has(id)) ? "资产中心素材已变化，请重新分析。" : "没有找到匹配的新素材。";
       return;
@@ -326,7 +417,7 @@ async function autoReferenceAssets() {
     current.refs = result.refs;
     current[result.promptField] = result.prompt;
     await persist();
-    if (!controller.signal.aborted) referenceNotice.value = result.count ? `已自动引用 ${result.count} 个素材。` : "已将已有素材引用定位到提示词正文。";
+    if (!controller.signal.aborted) referenceNotice.value = `本镜当前引用 ${selectedAssets.value.length} 个素材。`;
   } catch (cause) {
     if (!controller.signal.aborted) referenceNotice.value = cause instanceof Error ? cause.message : String(cause);
   } finally {
@@ -337,20 +428,33 @@ async function autoReferenceAssets() {
 function unreference(asset: BoardAsset) {
   const item=shot.value;if(!item)return;
   item.refs=item.refs.filter(id=>id!==asset.id);
-  if(!selectedAssets.value.some(a=>a.name===asset.name)) {
+  if(!selectableMedia.value.some(a=>item.refs.includes(a.id) && a.name===asset.name)) {
     const names=selectableMedia.value.map(a=>a.name).concat(asset.name).filter(Boolean).sort((a,b)=>b.length-a.length);
-    const strip=(s:string)=>s.split("@").map((part,i)=>i && names.find(n=>part.startsWith(n))===asset.name?part.slice(asset.name.length):i?"@"+part:part).join("");
+    const strip=(s:string)=>removeInlinePromptReference(s,asset.name,names);
     item.prompt=removeInlinePromptReference(item.prompt,asset.name,names);
     if (item.imagePrompt !== undefined) item.imagePrompt = removeInlinePromptReference(item.imagePrompt, asset.name, names);
+    if (item.video?.promptOverride !== undefined) item.video.promptOverride = removeInlinePromptReference(item.video.promptOverride, asset.name, names);
     for (const frame of item.segments) {
       frame.scene = strip(frame.scene);
+      frame.camera = strip(frame.camera);
+      if (frame.shotSize) frame.shotSize = strip(frame.shotSize);
       if (frame.note) frame.note = strip(frame.note);
     }
   }
   void persist().catch(fail);
 }
-const videoPrompt = computed(()=>shot.value ? composeBoardVideoPrompt(shot.value, project.value?.stylePrompt) : "");
-const coverStyle = computed(()=>({backgroundImage:"url(" + (boardStyles.find(style=>style.id===project.value?.styleId)?.image ?? "") + ")"}));
+const videoPrompt = computed(() => {
+  const current = shot.value, scope = videoReferences.value;
+  if (!current || !scope) return "";
+  const allowed = new Set(scope.refs);
+  const frameNames = new Map([...scope.byFrame].map(([id, assets]) => [id, assets.filter(asset => allowed.has(asset.id)).map(asset => asset.name)]));
+  return composeBoardVideoPrompt({ prompt: scope.prompt, segments: current.segments }, art.value.prompt,
+    (current.video?.workflow ?? (current.frames.first || current.frames.last ? "first" : "multi")) === "multi" ? frameNames : undefined);
+});
+const coverStyle = computed(() => {
+  const image = boardStyles.find(style => style.id === art.value.id)?.image;
+  return image ? { backgroundImage: "url(" + image + ")" } : undefined;
+});
 const pending = ref(false);
 let timer: ReturnType<typeof setTimeout> | undefined;
 let revision = 0;
@@ -429,7 +533,47 @@ async function removeWork() {
 }
 function openEpisode(item:BoardEpisode) {
   episodeId.value = item.id; sceneId.value = ""; shotId.value = ""; overview.value = false;
+  if (props.scriptRequest) {
+    openScriptImport(props.scriptRequest);
+    emit("finishScriptRequest");
+  }
 }
+function openScriptImport(source?: ScriptLocation) {
+  importSource.value = source ? { canvasPath: source.canvasPath, nodeId: source.nodeId } : undefined;
+  importOpen.value = true;
+}
+watch([() => props.scriptRequest, boardLoaded, workBusy, loading, () => project.value?.id], () => {
+  if (!props.scriptRequest || !boardLoaded.value || workBusy.value || loading.value || !project.value) return;
+  if (works.value.length === 1 && project.value.episodes.length === 1) {
+    openEpisode(project.value.episodes[0]!);
+  } else { overview.value = true; }
+});
+watch([originalOpen, shot], async ([active, current], _previous, onCleanup) => {
+  originalText.value = "";
+  originalError.value = "";
+  if (!active || !current?.scriptSource) return;
+  const { canvasPath, nodeId, shotKey } = current.scriptSource;
+  const controller = new AbortController(), { signal } = controller;
+  onCleanup(() => controller.abort());
+  try {
+    const nodes = await props.readNodes(props.directory, { canvasPath, signal });
+    if (!nodes.some(node => node.nodeId === nodeId && node.nodeType === "remote-shotScriptNode")) throw new Error("来源脚本节点已移走或删除。");
+    if (!nodeId || /[\\/:\u0000-\u001f]/.test(nodeId) || nodeId === "." || nodeId === "..") throw new Error("脚本节点标识无效。");
+    const doc = normalizeShotDocument(await useWorkspaceFiles(props.directory).readJson("assets/" + nodeId + "/shots.json", signal));
+    signal.throwIfAborted();
+    const clip = originalClipTexts(doc.originalScript ?? "").get(shotKey);
+    if (clip) { originalText.value = clip; return; }
+    const item = doc.shots.find(source => source.id === shotKey || (doc.mode === "original" && originalClipIdentity(source)?.key === shotKey));
+    if (!item) throw new Error("当前脚本中找不到这条分镜的原稿。");
+    originalText.value = [
+      ["时长", item.duration + " 秒"], ["画面", item.description], ["景别", item.shotSize], ["摄影参数", item.lens],
+      ["运镜", item.camera], ["光影", item.lighting], ["对白", dialogueText(item)], ["声音", item.sound],
+      ["图片提示词", item.imagePrompt], ["视频提示词", item.videoPrompt],
+    ].filter(([, value]) => value).map(([label, value]) => label + "：" + value).join("\n\n");
+  } catch (cause) {
+    if (!signal.aborted) originalError.value = cause instanceof Error ? cause.message : "读取原稿失败。";
+  }
+});
 function chooseEpisode(id:string) { const item = project.value?.episodes.find(item=>item.id===id); if (item) openEpisode(item); }
 function selectShot(selectedScene:BoardScene, selected:BoardShot) { sceneId.value=selectedScene.id; shotId.value=selected.id; }
 function selectAgentShot(epId: string, id: string) {
@@ -552,20 +696,41 @@ async function removeShot() {
   shotId.value = (group.shots[index] ?? group.shots[index - 1])?.id ?? "";
   await persist().catch(fail);
 }
-const canRestore = computed(() => !!shot.value?.mergedFrom && !shot.value.video?.versions.length &&
-  !shot.value.segments.some(frame => frame.imageTaskId || frame.imageResult || frame.imageHistory?.length));
-function restoreMergedShot() {
+async function restoreMergedShot() {
   const current = shot.value, group = scene.value;
-  if (!current?.mergedFrom || !group || !canRestore.value) return;
+  if (!current || !group || workControlsDisabled.value) return;
+  const plan = planShotRestore(current);
+  if (!plan) return;
+  const restored = [...plan.shots];
+  if (plan.reason) {
+    const baseline = JSON.stringify(current);
+    const confirmed = await ElMessageBox.confirm(
+      plan.reason + "。拆回时会把「" + current.name + "」作为独立分镜放在原镜头后，保留其设计、素材和记录，场次时长会增加 " + boardMergeDuration(plan.shots) + " 秒。",
+      "拆回并保留合并镜", { confirmButtonText: "拆回并保留", cancelButtonText: "取消", closeOnClickModal: false },
+    ).then(() => true, () => false);
+    if (!confirmed || scene.value !== group || shot.value !== current) return;
+    if (workControlsDisabled.value || hasPendingShotMedia(current) || JSON.stringify(current) !== baseline) {
+      notice.value = "镜头或任务状态已变化，请重新确认拆回。";
+      return;
+    }
+    const { mergedFrom, ...independent } = current;
+    restored.push(independent);
+  }
   const index = group.shots.indexOf(current);
   if (index < 0) return;
-  group.shots.splice(index, 1, ...current.mergedFrom);
+  group.shots.splice(index, 1, ...restored);
   selectShot(group, group.shots[index]!);
+  notice.value = plan.reason ? "已拆回原镜头，合并镜作为独立分镜保留在其后。" : "已拆回原镜头，逐格导演设计和草稿已保留。";
   void persist().catch(fail);
 }
 function applyShotMerge(id: string, sourceIds: string[], merged: BoardShot) {
   const group = scene.value;
   const index = group?.shots.findIndex(item => item.id === sourceIds[0]) ?? -1;
+  if (workControlsDisabled.value) {
+    notice.value = workActionWait.value || "请等作品切换完成再合并。";
+    mergeOpen.value = false;
+    return;
+  }
   if (!group || group.id !== id || index < 0 || !sourceIds.every((sourceId, i) => group.shots[index + i]?.id === sourceId)) {
     notice.value = "所选镜头的顺序已变化，请重新合并。";
     return;
@@ -582,18 +747,19 @@ function setDuration(event:Event) {
   if (!Number.isFinite(value) || value<=0 || value>120) { input.value=String(shot.value.duration); notice.value="时长应大于 0 秒且不超过 120 秒。"; return; }
   shot.value.duration=value;
 }
-function applyImport({ scenes, assets, assetCatalog, script }: BoardImport) {
+function applyImport({ scenes, assets, assetCatalog, script }: BoardImport, update?: ReturnType<typeof planScriptUpdate>) {
   const work=project.value, ep=episode.value;
   if (!work || !ep || !scenes.length) return;
   work.assets.push(...assets);
   if (assetCatalog) work.assetCatalog = assetCatalog;
-  ep.scenes.push(...scenes);
-  const first = scenes[0]!;
-  sceneId.value = first.id;
-  shotId.value = first.shots[0]?.id ?? "";
+  if (update) applyScriptScenes(ep, update.scenes);
+  else ep.scenes.push(...scenes);
+  const focus = update?.firstShotId || scenes[0]!.shots[0]?.id;
+  const selected = ep.scenes.find(group => group.shots.some(item => item.id === focus));
+  if (selected && focus) { sceneId.value = selected.id; shotId.value = focus; }
   importOpen.value = false;
   const count = scenes.reduce((sum, scene) => sum + scene.shots.length, 0);
-  notice.value = `已导入 ${scenes.length} 场、${count} 条分镜${script ? `，资产中心新增 ${script.addedAssets} 项` : ""}。`;
+  notice.value = update ? `已应用脚本：新增 ${update.added} 镜，更新 ${update.updated} 镜，资产中心新增 ${script?.addedAssets ?? 0} 项。` : `已导入 ${scenes.length} 场、${count} 条分镜。`;
   void persist().catch(fail);
 }
 onMounted(async () => {
@@ -601,6 +767,7 @@ onMounted(async () => {
     await load(preferredWorkId);
     overview.value = project.value?.kind === "series" || works.value.length > 1;
   } catch (cause) { fail(cause); }
+  finally { boardLoaded.value = true; }
 });
 function beforeUnload(event: BeforeUnloadEvent) {
   if (!pending.value && !saving.value) return;
@@ -609,57 +776,159 @@ function beforeUnload(event: BeforeUnloadEvent) {
 }
 onMounted(()=>window.addEventListener("beforeunload",beforeUnload));
 onScopeDispose(()=>{ referenceRequest.value?.abort(); clearTimeout(timer); window.removeEventListener("beforeunload",beforeUnload); });
-defineExpose({flushSave,workTitle:computed(()=>project.value?.title),openAgent,closeAgent:()=>{boardAgent.visible.value=false;}});
+defineExpose({flushSave,selectableMedia,handbookWork:project,workTitle:computed(()=>project.value?.title),openAgent,closeAgent:()=>{boardAgent.visible.value=false;}});
 </script>
 <style scoped lang="scss">
+.originalClipText { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 65vh; overflow: auto; font: inherit; line-height: 1.65; }
 .storyboardPanel {
-  --board-mark:#b7f45a;
+  --board-mark:var(--lum-accent);
+  --boardMeta:color-mix(in srgb, var(--lum-muted) 76%, var(--lum-text));
   position:absolute; inset:0; width:calc(100% - var(--agentWidth,0px)); overflow:auto; container:storyWork / inline-size; color:var(--lum-text);
-  background-color:var(--lum-canvas); background-image:radial-gradient(var(--lum-dot) .7px,transparent .8px); background-size:16px 16px;
-  .boardShell { padding:var(--workspace-panel-top,60px) clamp(10px,1vw,22px) 65px; max-width:2280px; margin:auto; }
+  background:transparent;
+  .boardShell {
+    padding: var(--workspace-panel-top,60px) 14px 14px; max-width:2280px; margin:auto;
+    &:has(> .boardSetup) {
+      min-height: 100%;
+      box-sizing: border-box;
+      display:flex;
+      flex-direction:column;
+      > .boardSetup { margin-block:auto; }
+    }
+  }
   h1,h2,p { margin:0; } h1 { font-size:clamp(18px,1.5vw,23px); line-height:1.25; } h2 { font-size:17px; }
   .workHeader,.workTitle,.headerButtons,.shotHeader { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
-  .workHeader,.shotHeader { justify-content:space-between; } .workHeader { margin-bottom:12px; }
-  .cover {display:block;width:38px;height:38px;border-radius:9px;background-size:cover;background-position:center;background-color:var(--lum-panel);}
-  .workTitle {min-width:0;} .workTitle h1 {overflow-wrap:anywhere;} small,.saveStatus,.selectedNames { color:var(--lum-muted);font-size:11px; }
+  .workHeader,.sceneTree,.videoColumn,.editColumn,.noShot {
+    box-sizing:border-box; min-width:0; color:var(--studio-ink);
+    background:var(--studio-pane); border:1px solid var(--studio-edge); border-radius:16px;
+    box-shadow:var(--studio-shadow); backdrop-filter:var(--studio-blur);
+  }
+  .workHeader,.shotHeader { justify-content:space-between; }
+  .workHeader {
+    flex:none; margin-bottom:12px; padding:10px 16px;
+    .cover {
+      display:grid; place-items:center; flex:none; width:40px; height:40px; border-radius:9px;
+      background-size:cover; background-position:center; background-color:var(--studio-tint);
+      border:1px solid var(--studio-line); color:var(--studio-accent);
+    }
+    .headerButtons button {min-height:32px; font-size:13px; background:var(--studio-soft); border-color:var(--studio-line);}
+    .headerButtons svg,.saveStatus svg {color:var(--studio-accent);}
+  }
+  .workTitle {
+    flex:1 1 250px;
+    min-width:0;
+    flex-wrap:nowrap;
+    gap:10px;
+    > div {min-width:0;}
+    h1 {margin-top:2px;font-size:18px;}
+  }
+  .workTitle h1,.workTitle small,.shotHeader h2 span,.shotTitle small {display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+  small,.saveStatus,.selectedNames {color:var(--boardMeta);font-size:12px;}
+  .saveStatus {display:inline-flex;align-items:center;gap:3px;flex:none;align-self:flex-end;margin-bottom:2px;}
   .headerButtons button,.workHeader button,.shotHeader button,.noShot button,.notice button,.episodeList button,.workChoices button { display:inline-flex;align-items:center;gap:5px;font:inherit;font-size:12px;color:var(--lum-text);background:var(--lum-glass-input);border:1px solid var(--lum-glass-line);border-radius:7px;padding:6px 10px;cursor:pointer; }
+  .headerButtons {
+    button:enabled:hover {color:var(--lum-link);background:var(--lum-hover);}
+    button:disabled {cursor:not-allowed;opacity:.55;}
+  }
   button:focus-visible,select:focus-visible,input:focus-visible { outline:2px solid var(--lum-link);outline-offset:2px; }
-  .boardDesk { display:grid;grid-template-columns:clamp(194px,16vw,282px) minmax(0,1fr) clamp(216px,19vw,350px); gap:10px;align-items:stretch; }
-  .sceneTree,.editColumn,.videoColumn,.overview,.noShot { min-width:0; background:var(--lum-glass-sheen),var(--lum-glass); border:1px solid var(--lum-glass-line);border-radius:var(--lum-radius);box-shadow:var(--lum-glass-shadow);backdrop-filter:var(--lum-glass-filter); }
-  .sceneTree,.videoColumn { align-self:start;position:sticky;top:8px;min-height:min(620px,66vh);max-height:calc(100vh - 158px); }
+  .boardDesk {
+    --board-mark:var(--studio-accent);
+    display:grid; grid-template-columns:clamp(208px,16cqw,282px) minmax(0,1fr) clamp(224px,19cqw,350px);
+    gap:12px; align-items:stretch;
+  }
   .videoColumn {overflow:auto;scrollbar-width:thin;} .editColumn {overflow:hidden;}
-  .submitTarget:not(:empty) { display:flex;align-items:center;justify-content:center;padding:9px;border-top:1px solid var(--lum-glass-line);background:var(--lum-glass-panel); }
+  .submitTarget:not(:empty) {display:flex;align-items:center;justify-content:center;padding:10px;border-top:1px solid var(--studio-line);background:var(--studio-soft);}
   @container storyWork (min-width:891px) {
-    .sceneTree,.videoColumn,.editColumn {height:calc(100dvh - 145px);max-height:none;min-height:405px;box-sizing:border-box;}
+    .boardShell:has(.boardDesk) {display:flex;flex-direction:column;height:100%;box-sizing:border-box;}
+    .boardDesk {flex:1 0 405px;grid-template-rows:minmax(0,1fr);min-height:405px;}
+    .sceneTree,.videoColumn,.editColumn {min-height:0;}
     .editColumn {display:flex;flex-direction:column;}
     .editColumn>.boardTimeline {flex:1;overflow:auto;min-height:0;scrollbar-width:thin;align-content:start;}
     .shotHeader,.modeTarget,.submitTarget {flex:none;}
   }
-  .shotHeader {padding:12px 15px 8px;} .shotHeader h2 {display:flex;align-items:center;gap:3px;} .shotHeader .editName {background:none;border:0;padding:4px;}
-  .shotHeader label {display:flex;align-items:center;gap:5px;font-size:12px;color:var(--lum-muted);} .shotHeader input {width:55px;padding:3px 5px;color:var(--lum-text);background:var(--lum-glass-input);border:1px solid var(--lum-line);border-radius:5px;}
-  .shotHeader .removeShot:not(:disabled) {color:var(--el-color-danger);}
-  .shotHeader .removeShot:disabled {opacity:.55;cursor:not-allowed;}
-  .modeTarget {padding:0 14px;min-height:32px;border-bottom:1px solid var(--lum-glass-line);display:flex;align-items:end;}
-  .assetChip {display:inline-flex;align-items:center;gap:3px;padding:1px 5px;border:1px solid var(--lum-glass-line);border-radius:12px;color:var(--lum-text);background:var(--lum-glass-input);}
+  .workHeader,.boardDesk {
+    small,.saveStatus {color:var(--studio-muted);}
+    .headerButtons {
+      button {color:var(--studio-ink);border-radius:8px;}
+      button:enabled:hover {color:var(--studio-accent);background:var(--studio-hover);}
+    }
+    :is(button,select,input):focus-visible {outline-color:var(--studio-accent);}
+  }
+  .shotHeader {
+    padding:14px 16px 10px;
+    .shotTitle {flex:1 1 190px;min-width:0;max-width:100%;}
+    h2 {display:flex;align-items:center;gap:4px;margin-top:3px;}
+    .editName {color:var(--studio-muted);background:transparent;border:0;padding:4px;}
+    .editName:hover {color:var(--studio-accent);background:var(--studio-hover);}
+    .headerButtons button {background:var(--studio-soft);border-color:var(--studio-line);}
+    .headerButtons .removeShot:enabled {color:var(--el-color-danger);}
+    label {display:flex;align-items:center;gap:6px;font-size:12px;color:var(--studio-muted);}
+    input {width:56px;padding:6px;color:var(--studio-ink);background:var(--studio-paper);border:1px solid var(--studio-line);border-radius:7px;font-variant-numeric:tabular-nums;}
+  }
+  .modeTarget {padding:0 16px 12px;min-height:32px;border-bottom:1px solid var(--studio-line);display:flex;align-items:end;}
+  .assetChip {
+    display:inline-flex;min-width:0;max-width:100%;align-items:center;gap:5px;padding:3px 6px;
+    border:1px solid var(--studio-line);border-radius:6px;color:var(--studio-accent);background:var(--studio-tint);
+    span {overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+  }
   .assetChip button {border:0!important;background:none!important;padding:0 2px!important;}
   .boardEdge {position:fixed;left:0;top:48%;display:grid;gap:2px;z-index:2;transform:translateX(calc(-100% + 10px));transition:transform .15s;}
   .boardEdge:hover,.boardEdge:focus-within {transform:translateX(0);}
-  .boardEdge button {writing-mode:vertical-rl;letter-spacing:2px;background:var(--lum-glass-panel);color:var(--lum-text);border:1px solid var(--lum-glass-line);border-radius:0 7px 7px 0;padding:10px 3px;cursor:pointer;}
-  .notice,.overview,.noShot {padding:12px;margin:8px 0;} .notice {background:var(--lum-surface);border-radius:6px;}
-  .overview {
+  .boardEdge button {
+    writing-mode:vertical-rl;letter-spacing:2px;background:var(--studio-paper);color:var(--studio-ink);
+    border:1px solid var(--studio-edge);border-radius:0 8px 8px 0;padding:12px 6px;cursor:pointer;
+    &:hover {color:var(--studio-accent);background:var(--studio-solid);}
+  }
+  @media (prefers-reduced-motion:reduce) { .boardEdge {transition:none;} }
+  .notice {margin-block:10px;padding:12px;background:var(--studio-paper);color:var(--studio-ink);border:1px solid var(--studio-edge);border-radius:12px;overflow-wrap:anywhere;}
+  .noShot {
+    grid-column:2/-1;display:flex;flex-wrap:wrap;align-content:center;justify-content:center;align-items:center;gap:12px;min-height:240px;padding:24px;
+    > svg,p {width:100%;color:var(--studio-muted);text-align:center;}
+    button {background:var(--studio-soft);border-color:var(--studio-line);color:var(--studio-ink);}
+    button:first-of-type {background:var(--studio-accent);color:var(--studio-solid);}
+  }
+  .boardShell .overview {
+    min-width:0;box-sizing:border-box;
+    background:var(--studio-pane); color:var(--studio-ink); border:1px solid var(--studio-edge);
+    box-shadow:var(--studio-shadow); backdrop-filter:var(--studio-blur); border-radius:16px;
+    --boardMeta:var(--studio-muted);
+    .headerButtons button, .workChoices button, .episodeList button {
+      background:var(--studio-soft); color:var(--studio-ink); border-color:var(--studio-line); border-radius:10px;
+      &:enabled:hover { background:var(--studio-hover); border-color:var(--studio-accent); }
+    }
+    .episodeList button {
+      padding:20px; border-radius:13px;
+      small { color:var(--studio-accent); font-size:12px; font-weight:650; }
+    }
+    .overviewHeader h2 { font-size:20px; }
+    padding:clamp(16px,2cqw,30px);
+    p {max-width:68em;line-height:1.75;overflow-wrap:anywhere;color:var(--boardMeta);}
     .overviewHeader {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;}
     .removeWork:not(:disabled) {color:var(--el-color-danger);}
     button:disabled {opacity:.55;cursor:not-allowed;}
     .workChoices {
       display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:14px;
       button {max-width:100%;overflow-wrap:anywhere;}
-      button[aria-current="true"] {border-color:var(--lum-link);color:var(--lum-link);}
+      button[aria-current="true"] {border-color:var(--studio-accent);color:var(--studio-accent);background:var(--studio-tint);}
     }
     h3 {margin:18px 0 6px;font-size:14px;}
   }
-  .episodeList {display:flex;flex-wrap:wrap;gap:12px;margin-top:18px;} .episodeList button {display:grid;gap:9px;text-align:left;min-width:155px;padding:18px;}
-  @container storyWork (max-width:1120px){ .boardDesk {grid-template-columns:174px minmax(0,1fr) 180px;gap:7px;} .boardShell{padding-inline:7px;} }
-  @container storyWork (max-width:890px){ .boardDesk{grid-template-columns:165px minmax(0,1fr);} .videoColumn{grid-column:2;position:static;min-height:130px;} .sceneTree{grid-row:span 2;} }
-  @container storyWork (max-width:640px){ .boardDesk{display:flex;flex-direction:column;} .sceneTree,.videoColumn{position:static;min-height:0;max-height:240px;width:100%;} .cover,.saveStatus{display:none;} .boardShell{padding-top:var(--workspace-panel-top,58px);} }
+  .episodeList {
+    display:grid;grid-template-columns:repeat(auto-fill,minmax(min(212px,100%),1fr));gap:12px;margin-top:18px;
+    button {display:grid;grid-template-columns:minmax(0,1fr);gap:8px;text-align:left;padding:16px;overflow-wrap:anywhere;border-color:var(--lum-line);}
+    button:enabled:hover {border-color:var(--lum-link);}
+    strong {font-size:15px;}
+    span {color:var(--boardMeta);}
+    .episodePlus {place-items:center;border-style:dashed;background:transparent;min-height:100px;}
+  }
+  @container storyWork (max-width:1120px){ .boardDesk {grid-template-columns:174px minmax(0,1fr) 180px;gap:10px;} .boardShell{padding-inline:10px;} .headerButtons {gap:5px;} .workHeader button {padding:6px 8px;} }
+  @container storyWork (max-width:890px) {
+    .boardDesk {grid-template-columns:168px minmax(0,1fr);gap:10px;}
+    .sceneTree {grid-row:span 2;align-self:start;position:sticky;top:var(--workspace-panel-top,60px);max-height:calc(100dvh - var(--workspace-panel-top,60px) - 14px);}
+    .videoColumn {grid-column:2;min-height:130px;max-height:360px;}
+    .workHeader {padding:10px 12px;}
+    .shotHeader {padding:12px;}
+    .modeTarget {padding-inline:12px;}
+  }
+  @container storyWork (max-width:640px){ .boardEdge {display:none;} .workHeader button {font-size:12px;} .workHeader .headerButtons button svg {display:none;} .shotHeader .shotTitle {flex-basis:100%;} .boardDesk{display:flex;flex-direction:column;} .sceneTree,.videoColumn{position:static;min-height:0;max-height:240px;width:100%;} .workHeader .cover{display:none;} .saveStatus{font-size:11px;} .boardShell{padding:var(--workspace-panel-top,58px) 8px 68px;} }
 }
 </style>

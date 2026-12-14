@@ -19,20 +19,59 @@
         <span class="saveStatus" role="status">{{ busy || (aiController ? 'AI 正在创作' : statusMessage) }}</span>
         <button type="button" :disabled="locked || (performanceDraft ? performanceDraft.points.length < 2 : !history.length)" aria-label="撤销" title="撤销 Ctrl+Z" @click="undo"><icon-arrow-back-up :size="18" /></button>
         <button type="button" class="redoAction" :disabled="locked || !!performanceDraft || !redoHistory.length" aria-label="重做" title="重做 Ctrl+Shift+Z" @click="redo"><icon-arrow-forward-up :size="18" /></button>
-        <el-popover v-model:visible="exportMenuOpen" trigger="click" placement="bottom-end" :width="288" popperClass="exportMenuPopover" :disabled="locked || !studioCameras.length">
-          <template #reference><button type="button" :class="{ exportHint: exportHint && studioCameras.length }" :disabled="locked || !studioCameras.length" aria-label="导出" :title="studioCameras.length ? '导出：分镜图、四视图、白模视频、场景微缩图、预演小样、镜头表（保存用 Ctrl+S，关闭时自动保存）' : '先分镜或加机位，再导出（保存用 Ctrl+S，关闭时自动保存）'"><icon-table-export :size="19" /></button></template>
+        <el-popover v-model:visible="exportMenuOpen" trigger="click" placement="bottom-end" :width="288" popperClass="exportMenuPopover" :disabled="exportDisabled">
+          <template #reference><button type="button" :class="{ exportHint: exportHint && studioCameras.length }" :disabled="exportDisabled" aria-label="导出" :title="studioCameras.length ? '导出分镜图、白模视频和镜头表' : exportCanvas?.copyBlenderFrame ? '复制当前帧，或添加机位后导出白模视频' : '先分镜或加机位，再导出（保存用 Ctrl+S，关闭时自动保存）'"><icon-table-export :size="19" /></button></template>
           <div class="exportPanel">
-            <section v-for="group in exportGroups" :key="group.name" :aria-label="group.name">
+            <details v-if="programCuts.length" class="blenderCopy" :open="!!scanReport">
+              <summary>成片检查 · 穿模、遮挡、越轴{{ scanReport ? " · " + scanReport.warnings.length + " 处" : "" }}</summary>
+              <p>沿成片机位抽查画内人物和切镜，点击提示定位。近身表演可能误报。</p>
+              <el-button size="small" :disabled="cameraLocked || !!aiController || !!aiPreviewDocument" @click="scanShots">{{ scanReport ? "重新检查" : "检查成片" }}</el-button>
+              <template v-if="scanReport">
+                <p>约每 {{ scanReport.step.toFixed(2) }} 秒取样，{{ scanReport.warnings.length ? "每镜显示首次出现时间" : "未发现明显异常" }}。</p>
+                <div class="continuityList">
+                  <button v-for="(item, index) in scanReport.warnings" :key="index" type="button" @click="jumpToIssue(item)">
+                    第{{ item.number }}镜 · {{ item.time.toFixed(2) }}s　{{ item.message }}
+                  </button>
+                </div>
+              </template>
+            </details>
+            <section v-for="group in studioCameras.length ? exportGroups : []" :key="group.name" :aria-label="group.name">
               <header>{{ group.name }}<small v-if="group.perShot && exportShotCount">{{ exportShotCount }} 镜</small></header>
               <div class="exportChoices">
                 <el-checkbox v-for="key in group.keys" :key="key" :modelValue="exportPicks[key]" :title="exportItemInfo[key].title" @update:modelValue="value => setExportPick(key, !!value)"><component :is="exportIcons[key]" :size="15" />{{ exportItemInfo[key].name }}</el-checkbox>
               </div>
             </section>
-            <footer>
+            <section v-if="actorCatalog && exportCanvas && castMembers.length" class="castExport">
+              <details>
+                <summary>角色绑定 <span>{{ boundCount }} / {{ castMembers.length }}</span></summary>
+                <div class="castRoster">
+                  <div v-for="person in castMembers" :key="person.id" class="castRow">
+                    <label :style="{ background: person.color }" :title="person.color">
+                      <input type="color" :value="person.color" :disabled="locked" :aria-label="person.name + '定位色'" @change="updateObject(person.id, { color: ($event.target as HTMLInputElement).value })" />
+                    </label>
+                    <span :title="person.name">{{ person.name }}</span>
+                    <actorBinding :object="person" :objects="modelValue.objects" :disabled="locked" @change="updateObject(person.id, $event)" />
+                  </div>
+                </div>
+              </details>
+              <template v-if="studioCameras.length && exportPicks.clips">
+                <el-checkbox :modelValue="includeCast" @update:modelValue="value => castChoice = !!value">按角色创建视频节点</el-checkbox>
+                <p v-if="includeCast">逐镜连接白模视频和入镜角色图，另附首帧对照图。导出后可编辑提示词，不会自动生成。</p>
+              </template>
+            </section>
+            <footer v-if="studioCameras.length">
               <button type="button" class="videoQuality" :title="videoEdge === 1920 ? '1080p（长边1920）：画质高、文件大、导出慢一些' : '720p（长边1280）：够看、导出快'" @click="setVideoEdge(videoEdge === 1920 ? 1280 : 1920)">{{ videoEdge === 1920 ? '1080p' : '720p' }}</button>
               <el-button v-if="exportTarget !== 'files'" size="small" text :disabled="!exportPickCount" :title="exportTarget === 'canvas' ? '不建节点，打成一个ZIP下载' : '不存素材库，打成一个ZIP下载'" @click="startExport('files')">下载</el-button>
               <el-button type="primary" size="small" :disabled="!exportPickCount" @click="startExport(exportTarget)">{{ { canvas: '导出到画布', assets: '导出到素材库', files: '下载' }[exportTarget] }}</el-button>
             </footer>
+            <p v-if="!studioCameras.length && exportCanvas?.copyBlenderFrame">添加机位后可导出分镜图、白模视频和镜头表。</p>
+            <details v-if="exportCanvas?.copyBlenderFrame" class="blenderCopy">
+              <summary>精细模型 · Blender</summary>
+              <header>{{ monitorCamera?.name || "编辑视角" }} {{ monitorRangeLabel }}</header>
+              <p>复制为独立节点，保留已绑定角色图。整镜按当前镜头段采样运镜、走位和骨架姿态，最多 120 帧。复杂布景可能简化为静态方盒，不含滚转、地形、天气和贴图。</p>
+              <el-button size="small" :disabled="cameraLocked || !!aiController || !!aiPreviewDocument" @click="copyBlenderFrame()">复制当前帧</el-button>
+              <el-button size="small" :disabled="!editTake || cameraLocked || !!aiController || !!aiPreviewDocument" @click="copyBlenderFrame(true)">{{ editTake ? "复制整镜动画" : "选中镜头段后可复制整镜" }}</el-button>
+            </details>
           </div>
         </el-popover>
         <button type="button" class="closeStudio" aria-label="关闭场景" title="保存并关闭场景" @click="requestClose"><icon-x :size="19" /></button>
@@ -111,6 +150,7 @@
           <input type="color" :value="selectedObject.color" :disabled="locked" aria-label="物体颜色" @change="updateObject(selectedObject.id, { color: ($event.target as HTMLInputElement).value })" />
           <span :style="{ backgroundColor: selectedObject.color }" aria-hidden="true" />
         </label>
+        <actorBinding v-if="exportCanvas && actorCatalog && isPerson(selectedObject.asset)" :key="selectedObject.id" :object="selectedObject" :objects="modelValue.objects" :disabled="locked" @change="updateObject(selectedObject.id, $event)" />
         <button type="button" :disabled="locked" title="编辑此物体的演绎动线（E）" aria-keyshortcuts="E" @click="editObjectPerformance">动线<kbd>E</kbd></button>
         <span class="toolbarDivider" />
         <button type="button" :disabled="locked" aria-label="交给助手" title="交给助手，围绕这个物体继续修改" @click="handToAssistant"><icon-sparkles :size="17" /></button>
@@ -346,7 +386,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
+import { stageCharactersKey } from "@lum/node-shared/stageCharacters";
+import actorBinding from "./actorBinding.vue";
+import { isPerson, nextActorColor } from "./sceneDocument";
+import { prepareShotCast, type ShotCast } from "./castExport";
 import { ElButton, ElCheckbox, ElIcon, ElPopover, ElProgress, ElSlider, ElSwitch } from "element-plus";
 import { IconTableExport, IconCut, IconX, IconSparkles, IconPackage, IconArrowUp, IconArrowBackUp, IconArrowForwardUp, IconPlayerPause, IconCopy, IconTrash, IconLoader2, IconFocusCentered, IconChevronUp, IconChevronDown, IconChevronLeft, IconChevronRight, IconRotate, IconTiltShift, IconArrowsDiagonal, IconArrowBarDown, IconFeather, IconEye, IconEyeOff } from "@tabler/icons-vue";
 import { IconMountain, IconRipple, IconSun, IconDiamond, IconSnowflake, IconBrush, IconCloud, IconCloudRain, IconMist, IconWind, IconWorld, IconClock, IconBolt, IconRainbow, IconMeteor } from "@tabler/icons-vue";
@@ -396,6 +440,7 @@ import worldTimePanel from "./worldTimePanel.vue";
 import { getSceneLife, type LifeStatus, type SceneLife } from "./lifeDocument";
 import { treeBrushAssets, type SceneBrushSettings, type SceneBrushStatus } from "./sceneBrushAssets";
 import { createSceneViewport, type AssetPlacement, type ObjectAnchor, type ObjectTransform } from "./sceneViewport";
+import type { BlenderFrame } from "./blenderFrame";
 import { createSceneDocument, createSceneObject, defaultAtmosphere, getObjectGravityEnabled, sharesSceneContent, type SceneAsset, type SceneAtmosphere, type SceneDocument, type SceneObject, type EditorTool, type SceneAnchor, type SceneTerrain, type SceneWeather, type SceneLighting, type SceneTime, type Vector3Value } from "./sceneDocument";
 import { getWeatherLighting } from "./worldWeather";
 import { getSceneTime } from "./worldTime";
@@ -423,7 +468,12 @@ const props = defineProps<{
    * 画布里才有：导出包建成画布节点（每镜一行：分镜图、四视图、白模视频；左边一列微缩图、分镜总览、分镜脚本、预演小样），返回建了几个节点。
    * check 在渲染前先查画布有没有图片、视频节点插件，缺了直接报错，别等整段渲染完。
    */
-  exportCanvas?: { check: (needs: { image: boolean; video: boolean }) => void; deliver: (bundle: CanvasExportBundle, signal: AbortSignal, onNode?: () => void) => Promise<number> };
+  exportCanvas?: {
+    copyBlenderFrame?: (frame: BlenderFrame) => void;
+    castFiles: () => import("@lum/nodes-scaffold/runtime").WorkspaceFiles;
+    check: (needs: { image: boolean; video: boolean; cast?: boolean }) => void;
+    deliver: (bundle: CanvasExportBundle, signal: AbortSignal, onNode?: () => void) => Promise<number>;
+  };
   /** 白模预演独立打开时才有：导出包按 ZIP 里的目录结构存进全局素材库的新文件夹，返回实际文件夹路径。 */
   exportAssets?: (folder: string, files: { path: string; file: Blob }[], signal: AbortSignal) => Promise<string>;
   /** 导出到素材库前让用户选位置、给文件夹命名，返回素材库内路径；取消返回 undefined。 */
@@ -574,6 +624,11 @@ const programCaption = computed(() => programCamera.value ? getCameraShotAt(prog
 // ACT: 朗读台词（监看窗标题栏的喇叭，默认关）：播放到带台词的镜头时用浏览器语音合成念出来（去掉“角色：”），听对白节奏；括号动作说明不念。停下或关掉就停。
 // 右上角导出面板（替换原来的保存按钮；保存用 Ctrl+S，关闭时自动保存）。
 const exportMenuOpen = ref(false);
+const actorCatalog = inject(stageCharactersKey, undefined);
+const castMembers = computed(() => props.modelValue.objects.filter(person => person.visible && isPerson(person.asset)));
+const boundCount = computed(() => castMembers.value.filter(person => !!person.actorBinding).length);
+const castChoice = ref<boolean>();
+const includeCast = computed(() => castChoice.value ?? (boundCount.value > 0));
 const videoEdge = ref((() => { try { return localStorage.getItem("trumanMap.videoEdge") === "1920" ? 1920 : 1280; } catch { return 1280; } })());
 function setVideoEdge(value: number) { videoEdge.value = value; try { localStorage.setItem("trumanMap.videoEdge", String(value)); } catch { /* 存不下就只在本次生效 */ } }
 // ACT: 导出面板：勾选要导出的内容（每镜三样、整场五样），勾选和清晰度记在本机，下次打开还是这几项。
@@ -591,7 +646,54 @@ const exportPickCount = computed(() => exportItemKeys.filter(key => exportPicks.
 const exportShotCount = computed(() => Math.min(120, new Set(programCuts.value.map(cut => cut.number)).size));
 // 导出面板的主按钮：画布里建节点，白模预演里存素材库，独立预览只能下载。
 const exportTarget = computed(() => props.exportCanvas ? "canvas" : props.exportAssets ? "assets" : "files");
-function startExport(destination: ExportDestination) { exportMenuOpen.value = false; void runExport(exportItemKeys.filter(key => exportPicks.value[key]), destination, videoEdge.value); }
+const exportDisabled = computed(() => locked.value || !studioCameras.value.length && !props.exportCanvas?.copyBlenderFrame);
+type ScanReport = Awaited<ReturnType<ReturnType<typeof createSceneViewport>["scanContinuity"]>>;
+const scanReport = ref<ScanReport>();
+watch(() => [props.modelValue.objects, props.modelValue.cameras, props.modelValue.life, props.modelValue.objectGroups, props.modelValue.terrain], () => { scanReport.value = undefined; });
+async function scanShots() {
+  if (!viewport || cameraLocked.value || !programCuts.value.length) return;
+  exportMenuOpen.value = false;
+  busy.value = "正在检查成片";
+  try {
+    const report = await viewport.scanContinuity(programCuts.value);
+    if (disposed) return;
+    scanReport.value = report;
+    notice.value = report.warnings.length ? "发现 " + report.warnings.length + " 处疑似问题，可在导出菜单中点击定位" : "成片抽查完成，未发现明显异常";
+    busy.value = "";
+    await nextTick();
+    if (!disposed) exportMenuOpen.value = true;
+  } catch (error) { if (!disposed) fail(error); }
+  finally { busy.value = ""; }
+}
+function jumpToIssue(item: ScanReport["warnings"][number]) {
+  if (cameraLocked.value) return;
+  const camera = studioCameras.value.find(cam => cam.id === item.cameraId);
+  if (!camera) return;
+  exportMenuOpen.value = false;
+  focusCamera(item.cameraId, getCameraShotAt(camera, item.time)?.id);
+  seekFilm(item.time);
+}
+async function copyBlenderFrame(wholeShot = false) {
+  if (locked.value || !props.exportCanvas?.copyBlenderFrame || aiController.value || aiPreviewDocument.value || performanceDraft.value) return;
+  exportMenuOpen.value = false;
+  try {
+    if (!viewport) throw new Error("场景尚未就绪，请稍后再试");
+    const cameraId = monitorCamera.value?.id, take = editTake.value;
+    if (wholeShot && (!cameraId || !take)) throw new Error("请先选中镜头段");
+    if (wholeShot) busy.value = "正在复制整镜动画";
+    const frame = wholeShot ? await viewport.captureBlenderTake(cameraId!, take!.start, take!.end) : viewport.captureBlenderFrame(cameraId);
+    if (disposed) return;
+    busy.value = "";
+    props.exportCanvas.copyBlenderFrame(frame);
+    notice.value = `已在当前节点右侧新建 Blender 预演，复制了 ${frame.actors} 位演员和 ${frame.modelSnapshot.scene.objectList.length - frame.actors} 件布景${frame.boxes ? `（其中 ${frame.boxes} 件简化为方盒）` : ""}。关闭场景后可打开新节点。`;
+  } catch (error) { if (!disposed) fail(error); }
+  finally { busy.value = ""; }
+}
+function startExport(destination: ExportDestination) {
+  exportMenuOpen.value = false;
+  const cast = destination === "canvas" && !!actorCatalog && castMembers.value.length > 0 && includeCast.value && exportPicks.value.clips;
+  void runExport(exportItemKeys.filter(key => exportPicks.value[key]), destination, videoEdge.value, cast);
+}
 const programFraming = computed(() => programCamera.value && sampleSceneCamera(programCamera.value, filmTime.value));
 const viewfinderFocalLength = computed(() => monitorFraming.value?.focalLength ?? 35);
 const monitorRangeLabel = computed(() => { const shot = editTake.value; return shot ? `${shot.start.toFixed(1)}–${shot.end.toFixed(1)}s` : ""; });
@@ -1570,7 +1672,6 @@ function fitCoverageWide(camera: SceneCamera, subjectId: string, keepSide?: Vect
  * ACT: 剧本选角站位：台词里的角色（最多6个）先按名字找场景里的人；没有的新建骨骼人物（主角能做动作），
  * 两人面对面相隔1.6米横在画面中间（侧面对着当前视角，正好是双人镜头），三人以上围成半圆面向圆心；整组找一块不压陈设的空地。
  */
-const castColors = ["#b8433b", "#3f6fb5", "#d29a2e", "#4f8a4a", "#7d54a6", "#2f9aa0"];
 function castFromScript(script: string): { document: SceneDocument; ids: string[]; note: string } | undefined {
   const speakers = extractSpeakers(script);
   if (speakers.length < 2) return;
@@ -1681,8 +1782,7 @@ function castFromScript(script: string): { document: SceneDocument; ids: string[
     object.height = ground;
     object.rotation = { x: 0, y: faceRotation(footprint, { x: focus.x - x, z: focus.z - z }), z: 0 };
     // 每个角色一种好分辨的衣色（镜头里一眼看出谁是谁），避开场景里主角已经用的颜色。
-    const used = new Set(objects.filter(item => item.asset.shape === "riggedPerson").map(item => item.color.toLowerCase()));
-    object.color = castColors.find(color => !used.has(color)) ?? castColors[index % castColors.length]!;
+    object.color = nextActorColor(objects);
     objects.push(object);
     ids.push(object.id);
   }
@@ -2076,8 +2176,12 @@ async function contactSheet(frames: { label: string; file: Blob }[]) {
   return encodeCanvas(sheet, "image/jpeg", 0.85);
 }
 type ExportDestination = "canvas" | "assets" | "files";
-async function runExport(items: readonly ExportItem[], destination: ExportDestination, longEdge = 1280): Promise<{ nodes?: number; fileCount: number } | undefined> {
+async function runExport(items: readonly ExportItem[], destination: ExportDestination, longEdge = 1280, withCast = false): Promise<{ nodes?: number; fileCount: number } | undefined> {
   if (locked.value || !viewport) return;
+  if (withCast && (aiController.value || aiPreviewDocument.value || performanceDraft.value)) {
+    fail(new Error("请先完成当前场景编辑并确认预演草稿，再按角色导出。"));
+    return;
+  }
   exportHint.value = false;
   const pick = new Set(items);
   if (!pick.size) { fail(new Error("先勾选要导出的内容")); return; }
@@ -2114,7 +2218,9 @@ async function runExport(items: readonly ExportItem[], destination: ExportDestin
   busy.value = "导出 0%";
   try {
     // 画布缺图片/视频节点插件时先报，别等整段渲染完才发现建不了节点。
-    target?.check({ image: pick.has("overview") || pick.has("frames") || pick.has("views"), video: videos });
+    target?.check({ image: withCast || pick.has("overview") || pick.has("frames") || pick.has("views"), video: videos, cast: withCast });
+    const castForShot = withCast && target && actorCatalog ? prepareShotCast(props.modelValue.objects, actorCatalog, target.castFiles(), signal) : undefined;
+    const casts: ShotCast[] = [];
     // 按成片画幅出片：长边1280或1920（横屏1280×720、宽银幕1280×536、竖屏720×1280）。
     setFilmFormat(filmFormat.value);
     const date = new Date(), stamp = exportStamp(date), sceneName = fileSceneName(), info = sceneInfo();
@@ -2155,6 +2261,11 @@ async function runExport(items: readonly ExportItem[], destination: ExportDestin
       const kind = pick.has("clips") ? "白模视频" : "预演小样";
       const rendered = await renderProgramVideos(view, plan, {
         longEdge: width, previs: pick.has("previs"), clips: pick.has("clips"), signal,
+        cast: castForShot ? async (index, frame, people) => {
+          const segment = segments[index]!;
+          advanceExport(`第${index + 1}镜 · 核对角色`, 0);
+          casts[index] = await castForShot(index, frame, people, segment.end - segment.start, filmFormat.value);
+        } : undefined,
         slate: { title: info.label, detail: `画幅 ${filmFormat.value} · ${segments.length} 个镜头 · ${Math.round(duration)} 秒` },
         step: async (frame, shotIndex) => {
           showExportPreview(frame);
@@ -2186,6 +2297,7 @@ async function runExport(items: readonly ExportItem[], destination: ExportDestin
         shots: segments.map((segment, index) => {
           const shot = shots[index], clip = clips[index];
           return {
+            ...(clip && casts[index] ? { cast: casts[index] } : {}),
             ...(shot?.frame ? { frame: { file: jpeg(shot.frame, `第${index + 1}镜.jpg`), label: shotLabel(shot.row) } } : {}),
             ...(shot?.views ? { views: { file: jpeg(shot.views, `第${index + 1}镜-四视图.jpg`), label: `第${index + 1}镜 · 四视图` } } : {}),
             ...(clip ? { clip: { file: clip, label: `第${index + 1}镜 · 白模视频 · ${(segment.end - segment.start).toFixed(1)}秒` } } : {}),
@@ -2194,7 +2306,8 @@ async function runExport(items: readonly ExportItem[], destination: ExportDestin
       }, signal, () => advanceExport("在画布上建节点", 0.5));
       for (const file of [shotList, edl]) if (file) deliverFile(file);
       const downloaded = [shotList && "镜头表", edl && "剪辑表"].filter(Boolean).join("、");
-      notice.value = `已在画布上建了 ${nodes} 个节点${downloaded ? `，${downloaded}已${fileSink ? "存进工作区" : "下载"}` : ""}${issues}`;
+      const castNote = castForShot ? `，已为 ${casts.filter(Boolean).length} 镜准备视频提示词，尚未提交生成` : "";
+      notice.value = `已在画布上建了 ${nodes} 个节点${castNote}${downloaded ? `，${downloaded}已${fileSink ? "存进工作区" : "下载"}` : ""}${issues}`;
       return { nodes, fileCount: [shotList, edl].filter(Boolean).length };
     }
     // 打包：整场的放最外层，每镜一个文件夹（第01镜/分镜图.jpg、四视图.jpg、白模视频.mp4）。
@@ -4901,12 +5014,23 @@ function promoteToRigged() {
   try { commit({ ...props.modelValue, objects: props.modelValue.objects.map(object => object.id === source.id ? { ...object, asset: structuredClone(rigged) } : object) }); }
   catch (error) { fail(error); }
 }
+// 副本是另一个演员，保留造型和动作设置，但要单独选角。
+function separateCopiedActors(copies: SceneObject[], scene: SceneDocument) {
+  const used = [...scene.objects];
+  for (const copy of copies) {
+    if (!isPerson(copy.asset)) continue;
+    delete copy.actorBinding;
+    copy.color = nextActorColor(used);
+    used.push(copy);
+  }
+}
 function duplicateObject() {
   if (locked.value || !selectedObject.value) return;
   const source = clone(props.modelValue).objects.find(object => object.id === subjectId.value)!;
   const placement = viewport?.getObjectPlacements().find(placement => placement.id === source.id);
   const object = { ...source, ...placement };
   const copy = { ...object, id: crypto.randomUUID(), name: `${object.name.slice(0, 156)} 副本`, position: { ...object.position, x: object.position.x + (object.position.x < 9999 ? 1 : -1) } };
+  separateCopiedActors([copy], props.modelValue);
   commit({ ...props.modelValue, objects: [...props.modelValue.objects, copy] });
   selectObject(copy.id);
 }
@@ -4919,6 +5043,7 @@ function duplicateObjects() {
     const object = { ...source, ...placements.get(source.id) };
     return { ...object, id: crypto.randomUUID(), name: `${object.name.slice(0, 156)} 副本`, position: { ...object.position, x: object.position.x + (object.position.x < 9999 ? 1 : -1) } };
   });
+  separateCopiedActors(copies, props.modelValue);
   try { commit({ ...props.modelValue, objects: [...props.modelValue.objects, ...copies] }); }
   catch (error) { fail(error); return; }
   // 新物体要等宿主把文档传回来才选得中。
@@ -5611,6 +5736,7 @@ async function hostObjects(args: StudioEventInput<"editorObjects">): Promise<Hos
         const object: SceneObject = JSON.parse(JSON.stringify({ ...source, ...placements.get(source.id) }));
         return { ...object, id: crypto.randomUUID(), name: `${object.name.slice(0, 156)} 副本`, position: { ...object.position, x: object.position.x + (object.position.x < 9999 ? 1 : -1) } };
       });
+      separateCopiedActors(copies, scene);
       commit({ ...scene, objects: [...scene.objects, ...copies] });
       await nextTick();
       selectObjects(copies.map(copy => copy.id));

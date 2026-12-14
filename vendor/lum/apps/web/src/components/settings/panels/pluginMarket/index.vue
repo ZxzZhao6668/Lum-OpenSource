@@ -99,7 +99,7 @@
             <div class="pluginHeading">
               <h3 class="pluginName">
                 <component :is="pluginTypes[plugin.type].icon" :size="18" aria-hidden="true" />
-                <span class="pluginTitle">{{ plugin.displayName }}</span>
+                <span class="pluginTitle" :title="plugin.displayName">{{ plugin.displayName }}</span>
                 <a
                   v-if="plugin.github"
                   class="repoLink"
@@ -311,7 +311,7 @@ import a2aSettingsDialog from "./a2aSettingsDialog.vue";
 import type { Plugin, PluginType } from "./types";
 import { installPluginFile } from "../../installPluginFile";
 
-const { visible = true } = defineProps<{ visible?: boolean }>();
+const { visible = true, startOnInstalledSkills = false } = defineProps<{ visible?: boolean; startOnInstalledSkills?: boolean }>();
 const aiAuthorDialog = defineAsyncComponent(() => import("./aiAuthorDialog.vue"));
 const authoringType = ref<"tool" | "skill">();
 // ACT: Agent 插件市场仍在测试，暂时关闭入口。
@@ -324,11 +324,13 @@ const pluginTypes = {
   agent: { label: "Agent", path: agentMarketEnabled ? "agents" : null, icon: IconSparkles2, tagType: "danger" },
 } as const;
 const tabs = { get discover() { return translate("发现插件"); }, get installed() { return translate("已安装"); }, mcp: "MCP", ffmpeg: "FFmpeg" } as const;
-const activeTab = ref<keyof typeof tabs>("discover");
+const activeTab = ref<keyof typeof tabs>(startOnInstalledSkills ? "installed" : "discover");
 const isMarketTab = computed(() => activeTab.value === "discover");
 const marketPage = ref(1);
 const marketPageSize = 20;
-const selectedTypes = ref<{ discover: PluginType | "all" | "collection"; installed: PluginType | "all" }>({ discover: "all", installed: "all" });
+const selectedTypes = ref<{ discover: PluginType | "all" | "collection"; installed: PluginType | "all" }>({
+  discover: "all", installed: startOnInstalledSkills ? "skill" : "all",
+});
 const selectedType = computed({
   get: () => selectedTypes.value[activeTab.value === "installed" ? "installed" : "discover"],
   set: (type: PluginType | "all" | "collection") => {
@@ -705,8 +707,18 @@ async function updatePlugin(plugin: Plugin, action: "setEnabled" | "uninstall", 
 
 <style lang="scss" scoped>
 .pluginMarket {
-  .favoriteButton { margin-left: auto; display: inline-flex; padding: 4px; border: 0; background: transparent; color: var(--el-text-color-secondary); cursor: pointer; }
-  .favoriteButton[aria-pressed="true"] { color: var(--el-color-primary); }
+  container: market / inline-size;
+  .favoriteButton {
+    margin-left: auto;
+    display: inline-flex;
+    padding: 6px;
+    border: 0;
+    background: transparent;
+    color: var(--el-text-color-secondary);
+    cursor: pointer;
+    &:hover, &[aria-pressed="true"] { color: var(--lum-link); background: var(--lum-accent-soft); }
+    &:focus-visible { outline: 2px solid var(--lum-link); }
+  }
 
   .marketToolbar {
     position: sticky;
@@ -714,9 +726,14 @@ async function updatePlugin(plugin: Plugin, action: "setEnabled" | "uninstall", 
     z-index: 1;
     display: flex;
     flex-direction: column;
-    gap: 16px;
-    padding-bottom: 20px;
-    background: var(--el-bg-color);
+    gap: 12px;
+    padding: 4px 0 12px;
+    margin-bottom: 14px;
+    border-bottom: 1px solid var(--lum-line);
+    background: var(--lum-surface);
+
+    @media (max-height: 690px) { position: static; }
+    @container market (max-width: 640px) { position: static; }
 
     .el-button { margin-left: 0; }
 
@@ -725,14 +742,14 @@ async function updatePlugin(plugin: Plugin, action: "setEnabled" | "uninstall", 
       align-items: center;
       justify-content: space-between;
       flex-wrap: wrap;
-      gap: 12px 24px;
-      padding-bottom: 12px;
-      border-bottom: 1px solid var(--el-border-color-lighter);
+      gap: 6px 16px;
+      border-bottom: 1px solid var(--lum-line);
 
       .marketNav {
         display: flex;
         flex-wrap: wrap;
-        gap: 8px 24px;
+        gap: 6px clamp(12px, 3cqw, 24px);
+        font-size: 13px;
 
         .navButton {
           position: relative;
@@ -757,7 +774,7 @@ async function updatePlugin(plugin: Plugin, action: "setEnabled" | "uninstall", 
               left: 0;
               height: 2px;
               border-radius: 2px;
-              background: currentColor;
+              background: var(--lum-link);
               content: "";
             }
           }
@@ -765,7 +782,7 @@ async function updatePlugin(plugin: Plugin, action: "setEnabled" | "uninstall", 
             color: var(--el-text-color-primary);
           }
           &:focus-visible {
-            outline: 2px solid var(--el-color-primary);
+            outline: 2px solid var(--lum-link);
             outline-offset: 3px;
           }
         }
@@ -838,7 +855,8 @@ async function updatePlugin(plugin: Plugin, action: "setEnabled" | "uninstall", 
         display: inline-flex;
         align-items: center;
         gap: 6px;
-        padding: 5px 12px;
+        padding: 5px 10px;
+        min-height: 28px;
         border: 0;
         border-radius: var(--el-border-radius-base);
         background: transparent;
@@ -863,11 +881,13 @@ async function updatePlugin(plugin: Plugin, action: "setEnabled" | "uninstall", 
           cursor: not-allowed;
         }
         &[aria-pressed="true"] {
-          background: var(--el-color-primary-light-9);
-          color: var(--el-color-primary);
+          background: var(--lum-accent-soft);
+          color: var(--lum-link);
+          font-weight: 600;
+          .filterCount { background: var(--lum-surface); }
         }
         &:focus-visible {
-          outline: 2px solid var(--el-color-primary);
+          outline: 2px solid var(--lum-link);
           outline-offset: 2px;
         }
       }
@@ -881,11 +901,14 @@ async function updatePlugin(plugin: Plugin, action: "setEnabled" | "uninstall", 
   .pluginList {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr));
-    gap: 16px;
+    gap: 12px;
     padding-bottom: 4px;
 
     .pluginCard {
       min-width: 0;
+      background: var(--lum-surface);
+      border-color: var(--lum-line);
+      transition: border-color var(--lum-motion-duration) var(--lum-ease);
 
       .pluginCover {
         display: block;
@@ -899,9 +922,10 @@ async function updatePlugin(plugin: Plugin, action: "setEnabled" | "uninstall", 
 
       &.viewable {
         cursor: pointer;
+        &:hover { border-color: var(--lum-muted); }
 
         &:focus-visible {
-          outline: 2px solid var(--el-color-primary);
+          outline: 2px solid var(--lum-link);
           outline-offset: 2px;
         }
       }
@@ -910,23 +934,20 @@ async function updatePlugin(plugin: Plugin, action: "setEnabled" | "uninstall", 
         display: flex;
         flex-direction: column;
         height: 100%;
-        padding: 12px;
+        padding: 14px;
         box-sizing: border-box;
       }
 
       .pluginHeader {
         display: flex;
-        align-items: flex-start;
-        justify-content: space-between;
-        gap: 12px;
+        flex-direction: column;
+        gap: 8px;
 
         .pluginTags {
           display: flex;
           flex-wrap: wrap;
-          justify-content: flex-end;
           gap: 4px;
-          flex-shrink: 0;
-          max-width: 50%;
+          max-width: 100%;
 
           .pluginLabel {
             max-width: 100%;
@@ -952,7 +973,12 @@ async function updatePlugin(plugin: Plugin, action: "setEnabled" | "uninstall", 
 
             .pluginTitle {
               min-width: 0;
+              white-space: nowrap;
+              overflow: hidden;
+              text-overflow: ellipsis;
             }
+
+            > svg { color: var(--lum-link); }
 
             svg {
               flex-shrink: 0;
@@ -965,7 +991,7 @@ async function updatePlugin(plugin: Plugin, action: "setEnabled" | "uninstall", 
                 color: var(--el-color-primary);
               }
               &:focus-visible {
-                outline: 2px solid var(--el-color-primary);
+                outline: 2px solid var(--lum-link);
                 outline-offset: 2px;
               }
             }
@@ -1002,7 +1028,8 @@ async function updatePlugin(plugin: Plugin, action: "setEnabled" | "uninstall", 
         }
 
         .pluginVersion {
-          flex-shrink: 0;
+          max-width: 100%;
+          font-variant-numeric: tabular-nums;
           margin-left: auto;
         }
       }
@@ -1116,6 +1143,8 @@ async function updatePlugin(plugin: Plugin, action: "setEnabled" | "uninstall", 
   .marketPagination {
     justify-content: center;
     margin-top: 16px;
+    flex-wrap: wrap;
+    row-gap: 8px;
   }
 
   .listStatus {

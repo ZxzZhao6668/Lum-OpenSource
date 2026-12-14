@@ -26,6 +26,9 @@ export type VideoContinuationLink = {
   /** 在当前生成节点配置的衔接素材。原片用于拼接，referencePath 才随生成请求提交。 */
   previousShot?: {
     referencePath: string;
+    adaptiveTail?: {
+      clip: string; frame: string; start: number; end: number; pts: number; time: number; includeFrame: boolean;
+    };
     start: number;
     end: number;
     resultPath?: string;
@@ -33,6 +36,38 @@ export type VideoContinuationLink = {
     inheritedReference?: {source: string; handle: string};
   };
 };
+
+/** 同一份衔接素材随下一镜所选的模型切换，不把完整原片当作替代输入。 */
+export function tailCapabilities(model?: { mode?: readonly unknown[] }) {
+  const modes = model?.mode ?? [];
+  const video = (mode: unknown) => Array.isArray(mode) && mode.some(item => /^videoReference:[1-9]/.test(item));
+  const image = (mode: unknown) => Array.isArray(mode) && mode.some(item => /^imageReference:[1-9]/.test(item));
+  return {
+    video: modes.some(video),
+    mixed: modes.some(mode => video(mode) && image(mode)),
+    frame: modes.some(mode => ["singleImage", "startFrameOptional", "endFrameOptional", "startEndRequired"].includes(String(mode))),
+    image: modes.some(image),
+  };
+}
+
+export function adaptTail(link: VideoContinuationLink, model?: { mode?: readonly unknown[] }): VideoContinuationLink {
+  const shot = link.previousShot, tail = shot?.adaptiveTail;
+  if (!shot || !tail || !model) return link;
+  const caps = tailCapabilities(model);
+  const method = caps.video ? "video" : "frame";
+  const tailFramePath = !caps.video || (caps.mixed && tail.includeFrame) ? tail.frame : undefined;
+  if (method === link.method && link.tailFramePath === tailFramePath) return link;
+  return {
+    ...link, method, tailFramePath,
+    tailFrameNodeId: caps.video ? undefined : link.sourceNodeId,
+    tailPts: caps.video ? undefined : tail.pts,
+    tailTime: caps.video ? undefined : tail.time,
+    previousShot: {
+      ...shot, referencePath: caps.video ? tail.clip : tail.frame,
+      start: caps.video ? tail.start : tail.time, end: tail.end,
+    },
+  };
+}
 
 export type VideoClipInfo = Readonly<{
   /** 画面时长（秒）。 */
@@ -166,6 +201,16 @@ export async function extractVideoTailFrame(ffmpeg: BrowserFfmpegFactory, source
     throw new Error("尾帧图片没有成功生成");
   }
   return { path: outputPath, pts, time, backFrames, clip };
+}
+
+export async function prepareAdaptiveTail(ffmpeg: BrowserFfmpegFactory, source: string, output: string, clip: VideoClipInfo,
+  seconds: number, includeFrame: boolean, signal?: AbortSignal): Promise<NonNullable<VideoContinuationLink["previousShot"]>> {
+  const range = await extractVideoTailClip(ffmpeg, source, output, clip, Math.min(seconds, clip.duration), signal);
+  const frame = await extractVideoTailFrame(ffmpeg, source, output.slice(0, -4) + ".png", { signal });
+  return {
+    referencePath: range.path, start: range.start, end: range.end, frameDuration: clip.frameDuration,
+    adaptiveTail: { clip: range.path, frame: frame.path, start: range.start, end: range.end, pts: frame.pts, time: frame.time, includeFrame },
+  };
 }
 
 /** 只把所选的末段画面交给模型。按视频流时钟裁切，声音不作为动作参考。 */

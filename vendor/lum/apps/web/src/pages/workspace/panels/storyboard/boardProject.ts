@@ -2,15 +2,34 @@ import axios from "axios";
 import { computed, ref, shallowRef } from "vue";
 import useWorkspaceFiles, { boardProjectPath, isStoryboardStoragePath, type TextSnapshot } from "@/lib/workspaceFiles";
 import { styleTemplates } from "@lum/node-video-generation/styleTemplates";
-import { isBoardFrame, type BoardFrame, type BoardPace } from "./boardTimelineModel";
+import { artPrompt, artStyles, type ArtStyleId } from "@lum/node-shared/artStyle";
+import { isStoryDirecting, type StoryDirecting, type DirectingMode } from "./boardDirecting";
+import { isBoardFrame, validDirectingVersions, type BoardFrame, type BoardPace } from "./boardTimelineModel";
 import { isBoardVideoState, type BoardVideoState } from "./boardVideoModel";
 
 import { validAssetCatalog, type AssetEntry } from "./boardAssetCatalog";
+import { isScriptSource, type ScriptSource } from "./boardScriptSync";
 
 export const boardRatios = ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"];
-export const boardStyles = styleTemplates;
 export const boardCustomStyleId = "custom";
 export const boardCustomStyleLimit = 4000;
+export const boardStyles = [
+  ...styleTemplates.map(style => ({ ...style, prompt: artPrompt(style.id) || style.prompt })),
+  ...artStyles.filter(style => style.id !== boardCustomStyleId && !styleTemplates.some(item => item.id === style.id))
+    .map(({ id, name }) => ({ id, name, prompt: artPrompt(id), image: undefined })),
+];
+
+// 单镜或项目的美术设定由 film.append 注入。此时不再叠加作品创建时的旧画风。
+export function boardArt(work: Pick<BoardProject, "styleId" | "stylePrompt"> | null, override?: ArtStyleId) {
+  const id = override ?? work?.styleId;
+  const preset = artStyles.find(style => style.id === id);
+  return {
+    id, name: preset?.name ?? boardStyles.find(style => style.id === id)?.name ?? id,
+    prompt: override ? "" : work?.stylePrompt ?? "",
+    follow: !!override || !!preset?.animated,
+  };
+}
+export type BoardArt = ReturnType<typeof boardArt>;
 
 export interface BoardSetupInput {
   title: string;
@@ -40,7 +59,7 @@ export interface BoardAsset {
   kind?: "character" | "scene" | "prop" | "reference";
 }
 
-export type BoardPreviewImageStyle = "sketch" | "realistic";
+export type BoardPreviewImageStyle = "follow" | "sketch" | "realistic";
 
 export interface BoardShot {
   id: string;
@@ -51,11 +70,15 @@ export interface BoardShot {
   frames: { first: string; last: string };
   refs: string[];
   segments: BoardFrame[];
+  previousTimeline?: { prompt?: string; imagePrompt?: string; segments: BoardFrame[]; pace?: BoardPace; cardRefs?: string[] };
+  directorStories?: Partial<Record<DirectingMode, StoryDirecting>>;
   pace?: BoardPace;
   previewImageStyle?: BoardPreviewImageStyle;
   video?: BoardVideoState;
   canvasLink?: { canvasPath: string; nodeId: string };
   mergedFrom?: BoardShot[];
+  scriptSource?: ScriptSource;
+  scriptAssets?: string[];
 }
 
 export interface BoardScene { id: string; name: string; shots: BoardShot[]; transition?: string; openingBlocking?: string }
@@ -100,16 +123,34 @@ function isAsset(value: unknown): value is BoardAsset {
     (value.kind === undefined || ["character", "scene", "prop", "reference"].some(kind => kind === value.kind));
 }
 
+export function snapshotTimeline(shot: BoardShot): NonNullable<BoardShot["previousTimeline"]> {
+  // 快照只保留最近一次分段，不嵌套更早的快照，也不复制实际媒体文件。
+  return JSON.parse(JSON.stringify({ prompt: shot.prompt, imagePrompt: shot.imagePrompt, segments: shot.segments, pace: shot.pace, cardRefs: shot.video?.cardRefs }));
+}
+
+function validTimeline(segments: unknown, pace: unknown) {
+  return Array.isArray(segments) && segments.every(isBoardFrame) &&
+    segments.every((frame, index) => frame.from === (segments[index - 1]?.to ?? 0)) &&
+    new Set(segments.map(frame => frame.id)).size === segments.length &&
+    (pace === undefined || ["ai", 1, 1.5, 2, 3].some(option => option === pace));
+}
+
 function isShot(value: unknown, depth = 0): value is BoardShot {
   if (!hasName(value) || typeof value.prompt !== "string" || typeof value.duration !== "number" || !Number.isFinite(value.duration) || value.duration <= 0) return false;
-  const { frames, refs, segments, pace, imagePrompt, previewImageStyle, video, canvasLink, mergedFrom } = value;
+  const { frames, refs, segments, pace, imagePrompt, previewImageStyle, video, canvasLink, mergedFrom, previousTimeline } = value;
   return object(frames) && typeof frames.first === "string" && typeof frames.last === "string" &&
     Array.isArray(refs) && refs.every(id => typeof id === "string") &&
-    Array.isArray(segments) && segments.every(isBoardFrame) &&
-    segments.every((frame, index) => frame.from === (segments[index - 1]?.to ?? 0)) && new Set(segments.map(frame => frame.id)).size === segments.length &&
-    (pace === undefined || ["ai", 1, 1.5, 2, 3].some(option => option === pace)) &&
+    validDirectingVersions(value.directorStories, isStoryDirecting) &&
+    validTimeline(segments, pace) &&
+    (previousTimeline === undefined || object(previousTimeline) &&
+      (previousTimeline.prompt === undefined || typeof previousTimeline.prompt === "string") &&
+      (previousTimeline.imagePrompt === undefined || typeof previousTimeline.imagePrompt === "string") &&
+      validTimeline(previousTimeline.segments, previousTimeline.pace) &&
+      (previousTimeline.cardRefs === undefined || Array.isArray(previousTimeline.cardRefs) && previousTimeline.cardRefs.every(id => typeof id === "string"))) &&
+    (value.scriptSource === undefined || isScriptSource(value.scriptSource)) &&
+    (value.scriptAssets === undefined || Array.isArray(value.scriptAssets) && value.scriptAssets.every(name => typeof name === "string")) &&
     (imagePrompt === undefined || typeof imagePrompt === "string") &&
-    (previewImageStyle === undefined || previewImageStyle === "sketch" || previewImageStyle === "realistic") &&
+    (previewImageStyle === undefined || previewImageStyle === "follow" || previewImageStyle === "sketch" || previewImageStyle === "realistic") &&
     (video === undefined || isBoardVideoState(video)) &&
     (mergedFrom === undefined || depth < 64 && Array.isArray(mergedFrom) && mergedFrom.length >= 2 && mergedFrom.length <= 24 &&
       mergedFrom.every(shot => isShot(shot, depth + 1))) &&
@@ -161,6 +202,22 @@ function isBoardCollection(value: unknown): value is BoardCollection {
   return new Set(value.works.map(work => work.id)).size === value.works.length;
 }
 
+function parseWorks(text: string) {
+  let value: unknown;
+  try { value = JSON.parse(text); } catch { throw new Error("分镜作品文件的 JSON 格式有误，请检查文件后重新打开。"); }
+  const collection = isBoardCollection(value) ? value : undefined;
+  const items = collection?.works ?? (isProject(value) ? [value] : undefined);
+  if (!items) throw new Error("分镜作品文件的结构或版本无法读取，请检查文件后重新打开。");
+  return { items, collectionFormat: !!collection };
+}
+
+export async function readBoardProjects(directory: string, signal: AbortSignal) {
+  const files = useWorkspaceFiles(directory);
+  const { entries } = await files.list("", signal);
+  if (!entries.some(entry => isStoryboardStoragePath(entry.path, directory))) return [];
+  return parseWorks((await files.readTextSnapshot(boardProjectPath, { signal })).text).items;
+}
+
 export function useBoardProject(directory: string) {
   const files = useWorkspaceFiles(directory);
   const project = ref<BoardProject | null>(null);
@@ -194,15 +251,6 @@ export function useBoardProject(directory: string) {
 
   function selectWork(work?: BoardProject) {
     project.value = work ? structuredClone(work) : null;
-  }
-
-  function parseWorks(text: string) {
-    let value: unknown;
-    try { value = JSON.parse(text); } catch { throw new Error("分镜作品文件的 JSON 格式有误，请检查文件后重新打开。"); }
-    const collection = isBoardCollection(value) ? value : undefined;
-    const items = collection?.works ?? (isProject(value) ? [value] : undefined);
-    if (!items) throw new Error("分镜作品文件的结构或版本无法读取，请检查文件后重新打开。");
-    return { items, collectionFormat: !!collection };
   }
 
   async function readWorks(preferredId?: string, requireMatch = false) {

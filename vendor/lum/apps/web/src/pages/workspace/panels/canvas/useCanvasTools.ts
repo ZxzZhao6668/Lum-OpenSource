@@ -110,7 +110,8 @@ export function useCanvasTools(options: {
                 canvasSignal.throwIfAborted();
                 result = await execute({ name: "getCanvas", args: {} }, callSignal, id);
               }
-              if (!isCanvasRead(request.name) && request.name !== "readScriptSetup" && request.name !== "selectNodes" && request.name !== "transcribeAudio") await options.flushSave();
+              const readNode = request.name === "nodeTools" && ["node:getShots", "node:getShotStudio", "node:getGenerationStatus"].includes(String(request.args.name));
+              if (!readNode && !isCanvasRead(request.name) && request.name !== "readScriptSetup" && request.name !== "selectNodes" && request.name !== "transcribeAudio") await options.flushSave();
               callSignal.throwIfAborted();
               canvasSignal.throwIfAborted();
               return result;

@@ -5,7 +5,7 @@
       <div v-if="visible" ref="popupElement" class="mentionMenu mentionOverlay" :style="popupStyle" @keydown.capture="handleKeydown">
         <el-card class="mentionPopup" shadow="always" :bodyStyle="{ padding: '0' }" :style="{ maxHeight: `${popupHeight}px` }">
           <div class="mentionHeader"><strong>提及输出与素材</strong><el-button text circle size="small" aria-label="关闭提及" @click="closeMenu"><icon-x :size="14" /></el-button></div>
-          <div class="mentionScopes" aria-label="提及来源">
+          <div v-if="!currentNodesOnly" class="mentionScopes" aria-label="提及来源">
             <button v-for="item in scopes" :key="item.id" type="button" :class="{ selected: scope === item.id }" :aria-pressed="scope === item.id" @click="changeScope(item.id)">{{ item.name }}</button>
           </div>
           <div v-if="selectedNode || selectedCanvas || assetPath" class="mentionBreadcrumb">
@@ -50,7 +50,7 @@ import { mentionAssetType } from "@lum/server/agent/mentionSources";
 import { useMentionSources, type MentionAsset, type MentionNode, type MentionOutput } from "./mentionSources";
 import mentionThumbnail from "./mentionThumbnail.vue";
 
-const props = defineProps<{ directory?: string; active: boolean; disabled: boolean; query?: string; editor?: HTMLElement; currentCanvasId?: string }>();
+const props = defineProps<{ directory?: string; active: boolean; disabled: boolean; query?: string; editor?: HTMLElement; currentCanvasId?: string; currentNodesOnly?: boolean }>();
 const emit = defineEmits<{ select: [mentions: AgentMention[]]; dismiss: []; open: [] }>();
 const sources = useMentionSources(() => props.directory);
 const listId = useId();
@@ -160,7 +160,7 @@ async function loadList(append = false) {
       assets.value = append ? [...assets.value, ...result.items] : result.items;
       nextCursor.value = result.nextCursor;
     } else if (canvasId.value && selectedNode.value) {
-      const result = await sources.outputs({ canvasId: canvasId.value, nodeId: selectedNode.value.id, signal: controller.signal });
+      const result = props.currentNodesOnly ? [] : await sources.outputs({ canvasId: canvasId.value, nodeId: selectedNode.value.id, signal: controller.signal });
       if (controller.signal.aborted) return;
       outputs.value = result;
     } else if (canvasId.value) {
@@ -202,7 +202,7 @@ async function chooseRow(row: MentionRow) {
     selectedOutputs.value = selectedOutputs.value.includes(row.id) ? selectedOutputs.value.filter(id => id !== row.id) : [...selectedOutputs.value, row.id];
     return;
   }
-  if (row.kind === "node" && row.outputCount > 1) {
+  if (!props.currentNodesOnly && row.kind === "node" && row.outputCount > 1) {
     selectedNode.value = nodes.value.find(item => item.id === row.id);
     search.value = "";
     return;
@@ -216,7 +216,7 @@ async function chooseRow(row: MentionRow) {
     else {
       const id = canvasId.value;
       if (!id) return;
-      const result = await sources.outputs({ canvasId: id, nodeId: row.id, signal: controller.signal });
+      const result = props.currentNodesOnly ? [] : await sources.outputs({ canvasId: id, nodeId: row.id, signal: controller.signal });
       if (controller.signal.aborted) return;
       const output = result.find(item => item.available);
       mention = await sources.selectCanvas({ canvasId: id, nodeId: row.id, outputId: output?.id, signal: controller.signal });
@@ -289,9 +289,11 @@ watch(visible, open => {
 watch([visible, () => props.editor], ([open, editor], _previous, onCleanup) => {
   if (!open || !editor) return;
   const input = editor.closest(".messageInput") ?? editor;
+  const composer = editor.closest(".agentComposer") ?? input;
   function updatePopupPosition() {
     const bounds = input.getBoundingClientRect();
-    const above = Math.max(0, bounds.top - 16);
+    const top = composer.getBoundingClientRect().top;
+    const above = Math.max(0, top - 16);
     const below = Math.max(0, window.innerHeight - bounds.bottom - 16);
     const openBelow = above < 220 && below > above;
     const available = openBelow ? below : above;
@@ -301,11 +303,11 @@ watch([visible, () => props.editor], ([open, editor], _previous, onCleanup) => {
       width: `${width}px`,
       left: `${Math.max(8, Math.min(bounds.left, window.innerWidth - width - 8))}px`,
       top: openBelow ? `${bounds.bottom + 8}px` : "auto",
-      bottom: openBelow ? "auto" : `${window.innerHeight - bounds.top + 8}px`,
+      bottom: openBelow ? "auto" : `${window.innerHeight - top + 8}px`,
     };
   }
   const observer = new ResizeObserver(updatePopupPosition);
-  for (const element of [input, editor.closest(".agentConversation"), editor.closest(".floatingAgent")]) if (element) observer.observe(element);
+  for (const element of [composer, editor.closest(".agentConversation"), editor.closest(".floatingAgent")]) if (element) observer.observe(element);
   window.addEventListener("resize", updatePopupPosition);
   window.addEventListener("scroll", updatePopupPosition, true);
   updatePopupPosition();

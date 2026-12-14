@@ -43,7 +43,7 @@
           <template v-if="cardPart === 'episodes'">
             <p v-if="!script.episodes.length" class="placeholder">暂无分集剧本</p>
             <ol v-else class="episodeList">
-              <li v-for="episode in script.episodes" :key="episode.id" @pointerdown.stop @click.stop="openEpisode(episode.id)">{{ episode.title }}<small>{{ episode.content.length }} 字</small></li>
+              <li v-for="episode in script.episodes" :key="episode.id" @pointerdown.stop @click.stop="openEpisode(episode.id)">{{ episode.title }}<small>{{ episodeSeconds(script, episode) }} 秒 · {{ episode.content.length }} 字</small></li>
             </ol>
           </template>
           <template v-else>
@@ -67,11 +67,12 @@
     <template #header>
       <div class="dialogHeader">
         <span>剧本 - {{ script.title || "未命名剧本" }}</span>
-        <el-select :modelValue="textModel.selected.value ? data.model : ''" class="modelSelect" filterable size="small" placeholder="局部修改用的文本模型" :loading="textModel.loading.value" @update:modelValue="textModel.choose($event)">
+        <el-select :modelValue="textModel.selected.value ? data.model : ''" class="modelSelect" filterable size="small" placeholder="编剧与修改用的文本模型" :disabled="busy" :loading="textModel.loading.value" @update:modelValue="textModel.choose($event)">
           <el-option-group v-for="provider in textModel.groups.value" :key="provider.id" :label="provider.label">
             <el-option v-for="item in provider.models" :key="item.modelId" :label="item.label" :value="JSON.stringify([item.providerId, item.modelId])" />
           </el-option-group>
         </el-select>
+        <codexThinking v-model="data.codexLevel" :model="textModel.selected.value" :disabled="busy" />
         <el-dropdown trigger="click" @command="exportScript">
           <el-button size="small" :icon="IconDownload">导出</el-button>
           <template #dropdown>
@@ -84,7 +85,7 @@
         <span class="saveState">{{ file.state.error ? "保存失败" : file.state.dirty ? "保存中…" : "已保存" }}</span>
       </div>
     </template>
-    <scriptEditor v-if="editing && file.ready.value" ref="editorRef" v-model:part="editorPart" :document="script" :active="editing" :rewrite="rewriteSelection" :addToChat="addSelectionToChat" @change="changed" />
+    <scriptEditor v-if="editing && file.ready.value" ref="editorRef" v-model:part="editorPart" :document="script" :active="editing" :rewrite="rewriteSelection" :generate="generateStudio" :addToChat="addSelectionToChat" @change="changed" />
   </el-dialog>
 
   <el-dialog v-model="entityDialog.visible" :title="`生成${entityKindLabel}`" width="min(560px, calc(100vw - 32px))" appendToBody alignCenter>
@@ -92,14 +93,14 @@
     <p v-if="!entityDialog.items.length" class="entityEmpty">这个分区还没有 `## 名字` 形式的条目。先让 Agent 写好{{ entitySectionLabel }}，或在编辑器里补上。</p>
     <el-checkbox-group v-model="entityDialog.checked" class="entityList">
       <el-checkbox v-for="item in entityDialog.items" :key="item.name" :value="item.name">
-        <strong>{{ item.name }}</strong><small>{{ item.fields["类型"] || entityBrief(item, 40) }}</small>
+        <strong>{{ item.name }}</strong><small>{{ entityStatus(item.name) }} · {{ item.fields["类型"] || entityBrief(item, 40) }}</small>
       </el-checkbox>
     </el-checkbox-group>
     <el-input v-model="entityDialog.style" type="textarea" :autosize="{ minRows: 2, maxRows: 4 }" placeholder="全局画风（会写进每张图的提示词）" aria-label="全局画风" />
     <div class="entityOptions">
       <span>比例</span>
       <el-select v-model="entityDialog.ratio" size="small" style="width: 100px"><el-option v-for="ratio in ['16:9', '9:16', '1:1', '4:3', '3:4']" :key="ratio" :label="ratio" :value="ratio" /></el-select>
-      <el-checkbox v-model="entityDialog.generate">创建后立即生成（会调用图片模型）</el-checkbox>
+      <el-checkbox v-model="entityDialog.generate">创建后立即生成（预计调用 {{ checkedEntities.length }} 次）</el-checkbox>
     </div>
     <template #footer>
       <el-button @click="entityDialog.visible = false">取消</el-button>
@@ -109,20 +110,27 @@
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from "vue";
+import { useFilmMemory } from "@lum/node-shared/useFilmMemory";
+const film = useFilmMemory();
+import { computed, inject, reactive, ref, watch } from "vue";
+import type { NodeAiRequest } from "@lum/nodes-scaffold/nodeAi";
+import { stageCharactersKey } from "@lum/node-shared/stageCharacters";
 import { useVueFlow } from "@vue-flow/core";
 import { ElAlert, ElButton, ElCard, ElCheckbox, ElCheckboxGroup, ElDialog, ElDivider, ElDropdown, ElDropdownItem, ElDropdownMenu, ElInput, ElMessage, ElOption, ElOptionGroup, ElSelect } from "element-plus";
 import { IconArrowUp, IconChevronDown, IconDiamond, IconDownload, IconEdit, IconMaximize, IconPhoto, IconScript, IconSparkles, IconUser, IconUserScan } from "@tabler/icons-vue";
-import { nodeSkeleton, nodeTools, useNode, z, type NodeHandle } from "@lum/nodes-scaffold/runtime";
+import { nodeSkeleton, nodeTools, useNode, useNodeInputs, z, type NodeHandle } from "@lum/nodes-scaffold/runtime";
 import markdownPreview from "@lum/node-text/markdownPreview";
 import { useNodeJsonFile } from "@lum/node-shared/useNodeJsonFile";
 import { sendToAgent, useTextModel } from "@lum/node-shared/useTextModel";
+import codexThinking from "@lum/node-shared/codexThinking";
 import { addGroupedNodes, useNodeCaller } from "@lum/node-shared/canvasBatch";
 import {
-  composeScriptMarkdown, createScriptDocument, entityBrief, normalizeScriptDocument, parseEntities, scriptSections, setupSummary,
+  composeScriptMarkdown, createScriptDocument, entityBrief, episodeDesignPrompt, episodeSeconds, normalizeScriptDocument, parseEntities, scriptSections, setupSummary,
   type ScriptDocument, type ScriptEntity, type ScriptSectionKey, type ScriptSetup,
 } from "@lum/node-shared/scriptDocument";
 import scriptEditor, { type ScriptPart } from "./scriptEditor.vue";
+import { registerStudioTools } from "./studioTools";
+import { snapshotEpisode, type StudioGenerate } from "./studio";
 
 defineOptions({
   inheritAttrs: false,
@@ -133,11 +141,12 @@ defineOptions({
   ] satisfies NodeHandle[],
 });
 
-const { id, node, nodeProps, outputs, previewReady } = useNode({
+const inputs = useNodeInputs();
+const { id, node, nodeProps, outputs, previewReady, files } = useNode({
   label: "剧本",
   outputs: { text: { dataType: "STRING", value: "" } },
 });
-const data = computed(() => node.data as typeof node.data & { model?: string; followDefaultModel?: boolean; initialTitle?: string; initialSetup?: ScriptSetup });
+const data = computed(() => node.data as typeof node.data & { model?: string; followDefaultModel?: boolean; codexLevel?: string; initialTitle?: string; initialSetup?: ScriptSetup });
 const file = useNodeJsonFile<ScriptDocument>("script.json", {
   create: () => {
     const document = createScriptDocument(data.value.initialTitle || String(node.data.label ?? "") || "未命名剧本");
@@ -149,6 +158,7 @@ const file = useNodeJsonFile<ScriptDocument>("script.json", {
 const script = computed(() => file.value.value);
 const busy = ref(false);
 const textModel = useTextModel(data, busy);
+const readCharacters = inject(stageCharactersKey, undefined);
 const callNode = useNodeCaller();
 const flow = useVueFlow();
 const editing = ref(false);
@@ -206,11 +216,35 @@ function addSelectionToChat({ selected, partTitle }: { selected: string; partTit
 }
 async function rewriteSelection({ selected, instruction, context, partTitle }: { selected: string; instruction: string; context: string; partTitle: string }) {
   const system = "你是剧本编辑。只改写用户选中的那段文字，保持原有格式、人物和设定一致。只输出改写后的文字本身，不要解释，不要加引号或代码块。";
-  const prompt = `剧本《${script.value.title}》·${partTitle}\n\n【上下文（只读，供参考）】\n${context.slice(0, 12000)}\n\n【选中的文字】\n${selected}\n\n【修改要求】\n${instruction}`;
+  const prompt = `剧本《${script.value.title}》·${partTitle}\n\n【上下文（只读，供参考）】\n${context}\n\n【选中的文字】\n${selected}\n\n【修改要求】\n${instruction}`;
+  if (busy.value) throw new Error("请等待当前编剧任务完成。");
   busy.value = true;
-  try { return (await textModel.generate(prompt, system)).trim(); }
+  try { return (await textModel.generate(film.append(prompt, "script"), system)).trim(); }
   finally { busy.value = false; }
 }
+const generateStudio: StudioGenerate = async (prompt, system, signal, actorIds) => {
+  if (busy.value) throw new Error("请等待当前编剧任务完成。");
+  busy.value = true;
+  try {
+    const references: NonNullable<NodeAiRequest["references"]> = [];
+    const catalog = actorIds.length && readCharacters ? await readCharacters() : [];
+    const actors = actorIds.map(actorId => {
+      const actor = catalog.find(item => item.id === actorId);
+      if (!actor) throw new Error("所选角色图已变动，请重新选择。");
+      references.push({ dataType: "IMAGE", value: { url: actor.path, mimeType: actor.mimeType } });
+      return actor.name;
+    });
+    for (const input of inputs.getTargetValues(id, "in")) {
+      if (input.value === undefined) continue;
+      if (input.dataType === "STRING" && input.value.trim()) references.push({ dataType: "STRING", value: input.value });
+      if (input.dataType === "IMAGE" || input.dataType === "FILE") references.push({ dataType: input.dataType, value: input.value });
+    }
+    const directory = references.some(item => item.dataType !== "STRING") ? (await files.getWorkspaceFiles().list()).directory : undefined;
+    signal.throwIfAborted();
+    const message = actors.length ? JSON.stringify({ ...JSON.parse(prompt), referenceActorsInOrder: actors }) : prompt;
+    return await textModel.generate(film.append(message, "script"), system, undefined, signal, { references, directory });
+  } finally { busy.value = false; }
+};
 function exportScript(type: "md" | "doc") {
   const markdown = composeScriptMarkdown(script.value);
   const name = `${script.value.title || "剧本"}.${type}`;
@@ -237,12 +271,28 @@ function markdownToHtml(markdown: string) {
 const entityDialog = reactive({ visible: false, kind: "character" as ScriptEntity["kind"], items: [] as ScriptEntity[], checked: [] as string[], style: "", ratio: "16:9", generate: false, busy: false });
 const entityKindLabel = computed(() => ({ character: "角色图", scene: "场景图", prop: "道具图" })[entityDialog.kind]);
 const entitySectionLabel = computed(() => ({ character: "人物小传", scene: "场景设计", prop: "道具设计" })[entityDialog.kind]);
+const existingEntities = computed(()=>{
+  const result = new Map<string,{count:number;ready:number}>();
+  for (const item of flow.getNodes.value) {
+    const origin=item.data.scriptSource;
+    if (item.type!=="remote-imageGenerationNode" || origin?.nodeId!==id || origin?.kind!==entityDialog.kind) continue;
+    const row=result.get(origin.name) ?? {count:0,ready:0};
+    row.count++;
+    if(item.data.outputs?.image?.value?.url) row.ready++;
+    result.set(origin.name,row);
+  }
+  return result;
+});
+function entityStatus(name:string) {
+  const item=existingEntities.value.get(name);
+  return item ? "已建 "+item.count+" 项，已有 "+item.ready+" 张图" : "待创建";
+}
 const checkedEntities = computed(() => entityDialog.items.filter(item => entityDialog.checked.includes(item.name)));
 function openEntityDialog(kind: ScriptEntity["kind"]) {
   const section = ({ character: "characters", scene: "scenes", prop: "props" } as const)[kind];
   entityDialog.kind = kind;
   entityDialog.items = parseEntities(script.value.sections[section], kind);
-  entityDialog.checked = entityDialog.items.map(item => item.name);
+  entityDialog.checked = entityDialog.items.filter(item=>!existingEntities.value.has(item.name)).map(item => item.name);
   entityDialog.style ||= script.value.setup?.style.prompt || script.value.setup?.style.label || "";
   entityDialog.ratio = kind === "character" ? "16:9" : kind === "scene" ? "16:9" : "1:1";
   entityDialog.visible = true;
@@ -288,6 +338,10 @@ const sectionEnum = z.enum(["outline", "characters", "scenes", "props"]);
 function ensureReady() {
   if (!file.ready.value) throw new Error(file.state.error || "剧本尚未加载");
 }
+registerStudioTools(() => { ensureReady(); return script.value; }, async () => {
+  script.value.updatedAt = new Date().toISOString();
+  await file.touch(true);
+});
 nodeTools.register({
   name: "getScript",
   description: "读取此剧本节点。不传 part 返回目录概览（标题、设定、各分区字数、分集列表）；part 为 outline/characters/scenes/props 返回该分区 Markdown；part 为 episode 时用 episodeIndex（从 1 开始）读取某一集",
@@ -298,12 +352,16 @@ nodeTools.register({
     if (!part) return {
       title: value.title, kind: value.kind, setup: setupSummary(value.setup) || null,
       sections: Object.fromEntries(scriptSections.map(item => [item.key, { label: item.label, characters: value.sections[item.key].length }])),
-      episodes: value.episodes.map((item, index) => ({ index: index + 1, title: item.title, characters: item.content.length })),
+      plan: { episodes: value.setup?.episodes, episodeMinutes: value.setup?.episodeMinutes ?? 3 },
+      episodes: value.episodes.map((item, index) => ({
+        id: item.id, index: index + 1, title: item.title, characters: item.content.length, durationSeconds: episodeSeconds(value, item),
+        hasDraft: !!item.draft, designActive: !!episodeDesignPrompt(item),
+      })),
     };
     if (part === "episode") {
       const episode = value.episodes[(episodeIndex ?? 1) - 1];
       if (!episode) throw new Error(`第 ${episodeIndex ?? 1} 集不存在，共 ${value.episodes.length} 集`);
-      return { index: episodeIndex ?? 1, title: episode.title, content: episode.content };
+      return { index: episodeIndex ?? 1, id: episode.id, title: episode.title, content: episode.content, durationSeconds: episodeSeconds(value, episode), design: episodeDesignPrompt(episode) };
     }
     return { part, content: value.sections[part] };
   },
@@ -341,8 +399,11 @@ nodeTools.register({
     ensureReady();
     const episodes = script.value.episodes;
     if (index > episodes.length + 1) throw new Error(`只能写第 1 到第 ${episodes.length + 1} 集`);
+    if (index > 200) throw new Error("每份剧本最多保存 200 集。");
     const existing = episodes[index - 1];
+    if (content.length + (mode === "append" ? (existing?.content.length ?? 0) + 3 : 0) > 2_000_000) throw new Error("正文超出剧本文件的单集上限。");
     if (existing) {
+      snapshotEpisode(existing);
       existing.title = title;
       existing.content = mode === "append" && existing.content.trim() ? `${existing.content.trimEnd()}\n\n${content.trim()}\n` : content;
     } else episodes.push({ id: crypto.randomUUID(), title, content });
@@ -362,7 +423,9 @@ nodeTools.register({
     const source = episode ? episode.content : script.value.sections[part as ScriptSectionKey];
     const count = source.split(find).length - 1;
     if (count !== 1) throw new Error(count ? `原文出现了 ${count} 次，请提供更长、唯一的原文` : "没有找到原文，请先用 getScript 读取最新内容");
-    const next = source.replace(find, replace);
+    const next = source.replace(find, () => replace);
+    if (next.length > 2_000_000) throw new Error("正文超出剧本文件的单集或分区上限。");
+    if (episode) snapshotEpisode(episode);
     if (episode) episode.content = next; else script.value.sections[part as ScriptSectionKey] = next;
     changed();
     await file.flush();

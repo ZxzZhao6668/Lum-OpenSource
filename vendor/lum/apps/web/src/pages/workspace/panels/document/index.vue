@@ -1,6 +1,6 @@
 <template>
   <section ref="panelElement" class="documentPanel" aria-label="文档工作区">
-    <dockview-vue class="documentLayout" :theme="theme" :disableAutoResizing="true" :disableFloatingGroups="true" @ready="onLayoutReady" />
+    <dockview-vue class="documentLayout" :theme="layoutTheme" :disableAutoResizing="true" :disableFloatingGroups="true" @ready="onLayoutReady" />
     <openWithDialog ref="openWithRef" />
     <quickOpen v-if="directory" ref="quickOpenRef" :directory="directory" @open="selection => openSelection(selection).catch(reportError)" />
     <workspaceSearch v-if="directory" ref="searchRef" :directory="directory" :active="active" :replaceFile="replaceSearchFile" @open="openSearchResult" />
@@ -8,7 +8,7 @@
 </template>
 
 <script setup lang="ts">
-import { onActivated, onBeforeUnmount, onDeactivated, ref, shallowReactive, shallowRef, watch } from "vue";
+import { onActivated, onBeforeUnmount, onDeactivated, provide, ref, shallowReactive, shallowRef, watch } from "vue";
 import { DockviewVue, type DockviewApi, type DockviewReadyEvent } from "dockview-vue";
 import { ElMessage } from "element-plus";
 import type { ExtResource } from "@lum/ext-scaffold/runtime";
@@ -30,6 +30,7 @@ import { extensionCandidates, extensionRevision, listExtensions, resolveExtensio
 import "dockview-vue/dist/styles/dockview.css";
 
 defineOptions({ components: { fileTree, editorHost } });
+const layoutTheme = { ...theme, gap: 12 };
 const props = defineProps<{
   readNodes: (directory: string, options?: DocumentNodeOptions) => Promise<DocumentNode[]>;
   focusNode: (directory: string, canvasPath: string, nodeId: string) => Promise<void>;
@@ -57,6 +58,8 @@ const disposables: { dispose(): void }[] = [];
 const openWithRef = ref<InstanceType<typeof openWithDialog>>();
 const quickOpenRef = ref<InstanceType<typeof quickOpen>>();
 const searchRef = ref<InstanceType<typeof workspaceSearch>>();
+const documentTools = { quickOpen: () => quickOpenRef.value?.open(), search: () => searchRef.value?.open() };
+provide("lumDocumentTools", documentTools);
 const panelElement = ref<HTMLElement>();
 let changingFiles = false;
 let openRevision = 0;
@@ -169,7 +172,7 @@ function onLayoutReady({ api }: DockviewReadyEvent) {
   const tree = api.addPanel({ id: "files", component: "fileTree", initialWidth: treeWidth, minimumWidth: 180,
     params: { directory, selection: activeSelection, executeFileAction, readNodes: props.readNodes, focusNode: props.focusNode,
       open: (selection: TreeSelection, preview = false) => { void openSelection(selection, lifetime.signal, false, undefined, preview).catch(reportError); },
-      quickOpen: () => quickOpenRef.value?.open(), search: () => searchRef.value?.open() },
+      ...documentTools },
   });
   tree.group.header.hidden = true;
   let treeRevision = 0;
@@ -180,12 +183,28 @@ function onLayoutReady({ api }: DockviewReadyEvent) {
   center.locked = "no-drop-target";
   api.addPanel({ id: "editors", component: "editorHost", position: { referenceGroup: center }, params: { ready: onEditorReady } });
   tree.group.api.setSize({ width: treeWidth });
-  disposables.push(tree.group.api.onDidDimensionsChange(() => { treeWidth = tree.group.api.width; scheduleLayoutSave(); }));
+  let stacked = false, resizing = false;
+  disposables.push(tree.group.api.onDidDimensionsChange(() => {
+    if (stacked || resizing) return;
+    treeWidth = tree.group.api.width;
+    scheduleLayoutSave();
+  }));
   const observer = new ResizeObserver(([entry]) => {
-    if (!entry || entry.contentRect.width <= 0) return;
-    const width = tree.group.api.width || 260;
-    api.layout(entry.contentRect.width, entry.contentRect.height);
-    tree.group.api.setSize({ width });
+    if (!entry || entry.contentRect.width <= 0 || entry.contentRect.height <= 0) return;
+    const { width, height } = entry.contentRect;
+    const nextStacked = width < 540;
+    // 窄屏仅移动外层文件树，保留编辑器分栏及用户拖动设置的树宽。
+    resizing = true;
+    try {
+      if (nextStacked !== stacked) {
+        stacked = nextStacked;
+        tree.group.api.moveTo({ group: center, position: stacked ? "top" : "left", skipSetActive: true });
+      }
+      api.layout(width, height);
+      tree.group.api.setSize(stacked
+        ? { height: Math.min(248, Math.max(208, Math.round(height * 0.35))) }
+        : { width: Math.min(treeWidth, Math.max(180, Math.round(width * 0.55))) });
+    } finally { resizing = false; }
   });
   observer.observe(panelElement.value!.querySelector(".documentLayout")!);
   disposables.push({ dispose: () => observer.disconnect() });
@@ -672,30 +691,97 @@ defineExpose({ ready, flushSave, cancelSave, getDocument, openDocument, writeDoc
   box-sizing: border-box;
   width: 100%;
   height: 100%;
-  padding-top: var(--workspace-panel-top, 60px);
-  padding-right: var(--agentWidth, 0px);
+  padding: var(--workspace-panel-top, 60px) calc(14px + var(--agentWidth, 0px)) 14px 14px;
   overflow: hidden;
-  background: var(--el-bg-color);
-  .documentLayout { width: 100%; height: 100%; border-top: 1px solid var(--el-border-color); }
-  .dockviewLum {
-    --dv-background-color: var(--el-bg-color);
-    --dv-group-view-background-color: var(--el-bg-color);
-    --dv-tabs-and-actions-container-background-color: var(--el-fill-color-light);
-    --dv-activegroup-visiblepanel-tab-background-color: var(--el-bg-color);
-    --dv-activegroup-hiddenpanel-tab-background-color: var(--el-fill-color-light);
-    --dv-inactivegroup-visiblepanel-tab-background-color: var(--el-bg-color);
-    --dv-inactivegroup-hiddenpanel-tab-background-color: var(--el-fill-color-light);
-    --dv-activegroup-visiblepanel-tab-color: var(--el-text-color-primary);
-    --dv-activegroup-hiddenpanel-tab-color: var(--el-text-color-secondary);
-    --dv-inactivegroup-visiblepanel-tab-color: var(--el-text-color-regular);
-    --dv-inactivegroup-hiddenpanel-tab-color: var(--el-text-color-secondary);
-    --dv-tab-divider-color: var(--el-border-color);
-    --dv-separator-border: var(--el-border-color);
-    --dv-tabs-and-actions-container-height: 35px;
-    --dv-drag-over-background-color: var(--el-color-primary-light-8);
-    --dv-drag-over-border-color: var(--el-color-primary);
-    .dv-tab { padding: 0; }
-    .dv-tab.dv-active-tab { border-top: 2px solid var(--el-color-primary); }
+  color: var(--studio-ink);
+  .documentLayout {
+    width: 100%;
+    height: 100%;
+    .fileTree, .editorHost {
+      box-sizing: border-box;
+      overflow: hidden;
+      border: 1px solid var(--studio-edge);
+      border-radius: 16px;
+      background: var(--studio-pane);
+      backdrop-filter: var(--studio-blur);
+      box-shadow: var(--studio-shadow);
+    }
   }
+  .dockviewLum {
+    --dv-background-color: transparent;
+    --dv-group-view-background-color: transparent;
+    --dv-tabs-and-actions-container-background-color: transparent;
+    --dv-activegroup-visiblepanel-tab-background-color: var(--studio-paper);
+    --dv-activegroup-hiddenpanel-tab-background-color: transparent;
+    --dv-inactivegroup-visiblepanel-tab-background-color: var(--studio-soft);
+    --dv-inactivegroup-hiddenpanel-tab-background-color: transparent;
+    --dv-activegroup-visiblepanel-tab-color: var(--studio-accent);
+    --dv-activegroup-hiddenpanel-tab-color: var(--studio-muted);
+    --dv-inactivegroup-visiblepanel-tab-color: var(--studio-ink);
+    --dv-inactivegroup-hiddenpanel-tab-color: var(--studio-muted);
+    --dv-tab-divider-color: transparent;
+    --dv-separator-border: transparent;
+    --dv-tabs-and-actions-container-height: 48px;
+    --dv-tab-margin: 6px 2px;
+    --dv-icon-hover-background-color: var(--studio-hover);
+    --dv-drag-over-background-color: var(--studio-tint);
+    --dv-drag-over-border-color: var(--studio-accent);
+    --dv-active-sash-color: var(--studio-accent);
+    --dv-active-sash-transition-delay: 0.1s;
+    .dv-tabs-and-actions-container { padding-inline: 6px; border-bottom: 1px solid var(--studio-line); }
+    .dv-tab {
+      padding: 0;
+      border-radius: 9px;
+      &:focus-visible { outline: 2px solid var(--studio-accent); outline-offset: -2px; }
+      &.dv-active-tab { box-shadow: inset 0 0 0 1px var(--studio-edge); font-weight: 600; }
+      &.dv-inactive-tab:hover { background-color: var(--studio-hover); color: var(--studio-ink); }
+    }
+    .dv-sash { border-radius: 4px; }
+    .editorHost .dockviewLum { --dv-separator-border: var(--studio-line); }
+  }
+}
+
+html[data-lum-theme] .documentActions.el-popper.is-light {
+  --el-text-color-regular: var(--studio-ink);
+  --el-border-color-lighter: var(--studio-line);
+  --el-dropdown-menuItem-hover-fill: var(--studio-tint);
+  --el-dropdown-menuItem-hover-color: var(--studio-accent);
+  border: 1px solid var(--studio-line);
+  background: var(--studio-solid);
+  backdrop-filter: none;
+  box-shadow: var(--studio-shadow);
+  .el-dropdown-menu__item:not(.is-disabled):hover { color: var(--studio-accent); background: var(--studio-tint); }
+  .el-dropdown-menu__item.deleteAction:not(.is-disabled):hover { color: var(--el-color-danger); }
+}
+
+html[data-lum-theme] .documentDialog.el-dialog {
+  --el-dialog-bg-color: var(--studio-solid);
+  --el-dialog-border-radius: 16px;
+  --el-dialog-padding-primary: 20px;
+  --el-text-color-primary: var(--studio-ink);
+  --el-text-color-regular: var(--studio-ink);
+  --el-text-color-secondary: var(--studio-muted);
+  --el-border-color: var(--studio-line);
+  --el-color-primary: var(--studio-accent);
+  --el-color-primary-light-9: var(--studio-tint);
+  color: var(--studio-ink);
+  background: var(--studio-solid);
+  backdrop-filter: none;
+  border: 1px solid var(--studio-edge);
+  border-radius: 16px;
+  box-shadow: var(--studio-shadow);
+  .el-dialog__title { font-size: 17px; font-weight: 600; }
+  .el-input__wrapper {
+    background: var(--studio-soft);
+    border-radius: 9px;
+    &.is-focus { box-shadow: inset 0 0 0 1px var(--studio-accent); }
+  }
+  .el-button--primary:not(:disabled) {
+    color: var(--studio-solid);
+    background: var(--studio-accent);
+    border-color: transparent;
+    &:hover { background: color-mix(in srgb, var(--studio-accent) 82%, var(--studio-ink)); }
+  }
+  @media (max-width: 540px) { --el-dialog-padding-primary: 14px; }
 }
 </style>

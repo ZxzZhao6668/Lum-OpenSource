@@ -1,6 +1,22 @@
 <template>
   <div class="general">
     <defaultModels />
+    <section class="settingSection" aria-labelledby="agentAutoSkillsTitle">
+      <div class="settingHeader">
+        <div class="settingInfo">
+          <h3 id="agentAutoSkillsTitle">智能匹配技能</h3>
+          <p class="description">画布 Agent 会根据创作需求和画风选择技能。关闭后仍可输入 / 手动选择。</p>
+          <p v-if="!isLocalWorkspacePage" class="description">请在桌面端或服务器本机启用、停用或编辑已安装的技能。</p>
+        </div>
+        <div class="skillControls">
+          <el-button size="small" title="管理已安装的技能" @click="emit('openSkills')">技能管理</el-button>
+          <el-switch
+            :modelValue="generalSettings.agentAutoSkillsEnabled"
+            aria-label="智能匹配技能"
+            @change="(value) => updateGeneralSettings({ agentAutoSkillsEnabled: value === true })" />
+        </div>
+      </div>
+    </section>
     <ui />
     <section class="settingSection" aria-labelledby="extensionAssociationsTitle">
       <div class="settingHeader">
@@ -9,18 +25,6 @@
           <p class="description">按文件类型选择默认扩展。</p>
         </div>
         <el-button size="small" aria-label="设置默认打开方式" @click="associationsVisible = true">设置</el-button>
-      </div>
-    </section>
-    <section class="settingSection" aria-labelledby="startupTitle">
-      <div class="settingHeader">
-        <div class="settingInfo">
-          <h3 id="startupTitle">启动动画</h3>
-          <p class="description">启动时播放动画。关闭可加快启动速度，可能出现闪屏，下次启动生效。</p>
-        </div>
-        <el-switch
-          :modelValue="uiSettings.startupAnimation"
-          aria-label="启动动画"
-          @change="(value) => updateUiSettings({ startupAnimation: value === true })" />
       </div>
     </section>
     <section class="settingSection" aria-labelledby="agentNotificationsTitle">
@@ -103,15 +107,16 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from "vue";
 import { ElMessage } from "element-plus";
-import { defaultUiSettings, generalSettings, uiSettings, updateGeneralSettings, updateUiSettings } from "@/stores/settings";
+import { defaultUiSettings, generalSettings, updateGeneralSettings } from "@/stores/settings";
 import { getNotificationPermission, requestNotificationPermission } from "@/lib/notification";
-import { actualPlatform } from "@/lib/platform";
+import { actualPlatform, isLocalWorkspacePage } from "@/lib/platform";
 import ui from "./ui.vue";
 import canvasShortcuts from "./canvasShortcuts.vue";
 import nodeMenuSettings from "./nodeMenuSettings.vue";
 import extensionAssociationsDialog from "./extensionAssociationsDialog.vue";
 import defaultModels from "./defaultModels.vue";
 
+const emit = defineEmits<{ openSkills: [] }>();
 const associationsVisible = ref(false);
 const notificationPermission = ref(getNotificationPermission());
 const requestingPermission = ref(false);
@@ -136,18 +141,25 @@ onBeforeUnmount(() => window.removeEventListener("focus", refreshNotificationPer
 .general {
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 18px;
   padding: 0 4px 8px;
 
   .settingSection {
+    border-top: 1px solid var(--lum-line);
+    padding-top: 16px;
     .settingHeader {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 24px;
+      gap: 12px 24px;
+      @media (max-width: 480px) {
+        flex-wrap: wrap;
+        .settingInfo { flex: 1 1 175px; }
+      }
 
       > .el-switch { flex-shrink: 0; }
 
+      .skillControls,
       .edgeColorControls {
         display: flex;
         align-items: center;

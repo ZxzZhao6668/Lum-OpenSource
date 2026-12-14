@@ -27,5 +27,5 @@ export function sceneImageOutput(nodes: SceneNode[], groupId: string, nodeId: st
   const output = Object.values(node.data?.outputs ?? {}).find((entry: any) => entry?.dataType === "IMAGE" &&
     typeof entry.value?.url === "string" && /^assets\/[^?#:\\]+\.(png|jpe?g|webp)$/i.test(entry.value.url) &&
     !entry.value.url.split("/").some((segment: string) => !segment || segment === "." || segment === "..")) as {value:{url:string;mimeType?:string}} | undefined;
-  return output && { path: output.value.url, name: String(node.data?.label || "画布图片").slice(0,120) };
+  return output && { path: output.value.url, mimeType: output.value.mimeType || (/\.png$/i.test(output.value.url) ? "image/png" : /\.webp$/i.test(output.value.url) ? "image/webp" : "image/jpeg"), name: String(node.data?.label || "画布图片").slice(0,120) };
 }

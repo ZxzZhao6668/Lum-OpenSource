@@ -12,9 +12,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, toRaw, watch } from "vue";
+import { computed, inject, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, toRaw, watch } from "vue";
+import { stageCharactersKey } from "@lum/node-shared/stageCharacters";
+import { buildScriptPrevis, readScriptPrevis, scriptCharacters, scriptSourceSchema } from "./scriptPrevis";
 import { ElDialog } from "element-plus";
-import { useVueFlow } from "@vue-flow/core";
+import { useVueFlow, type Edge, type Node } from "@vue-flow/core";
+import { createTrumanCastData } from "@lum/node-shared/trumanCast";
 import { IconCube3dSphere } from "@tabler/icons-vue";
 import { nodeSkeleton, useNode, uploadNodeFile, type NodeHandle, type WorkspaceFiles, type NodeAiModel, z } from "@lum/nodes-scaffold/runtime";
 import { useNodePersistence, useNodeProject, type NodePersistenceContext } from "@lum/nodes-scaffold/nodeDocument";
@@ -32,6 +35,7 @@ import { createSceneObserver } from "./sceneObservation";
 import { renderModel } from "./modelGeometry";
 import { rehearsePerformance } from "./performanceRehearsal";
 import type { CanvasExportBundle } from "./exportBundle";
+import { blenderSnapshot, type BlenderFrame } from "./blenderFrame";
 import { editorEvents, summarizeScene, type EditorEventArgs, type EditorEventName, type StudioEventFile, type StudioEventInput, type StudioEventName } from "./editorEvents";
 
 defineOptions({
@@ -49,14 +53,32 @@ const project = useNodeProject();
 // ACT: 导出包交付到画布（导出面板“导出到画布”、总Agent的editorExport）：本节点右侧找一块空地，左边一列放整场的（场景微缩图、分镜总览、
 // 分镜脚本文本、预演小样视频），右边每镜一行：分镜图、四视图（图片节点 outputs.image）、白模视频（视频节点 outputs.video），可直接连到图生图、图生视频、视频参考节点。
 const flow = useVueFlow();
+const batchHistory = inject<(action: () => Promise<void>) => Promise<void>>("batchCanvasHistory", action => action());
+const generationNode = "remote-videoGenerationNode";
 const imageNode = "remote-imageNode", videoNode = "remote-videoNode", textNode = "remote-textNode";
 const exportCanvas = {
-  check(needs: { image: boolean; video: boolean }) {
+  castFiles: () => files.getWorkspaceFiles(),
+  copyBlenderFrame: project ? undefined : (frame: BlenderFrame) => {
+    const { selectedPlanId, width, height, cast, wholeShot } = frame;
+    const modelSnapshot = blenderSnapshot(frame);
+    const type = "remote-director3dNode";
+    if (!flow.nodeTypes?.value?.[type]) throw new Error("请先在节点插件中启用三维预演，再复制到 Blender 预演");
+    if (!editing.value || saving.value || closing.value || !canSnapshotRuntime()) throw new Error("场景正在变化，请稍后重新复制");
+    const position = findCanvasSpot(420, 340, 24);
+    const previsOutput = { profile: "detail", engine: "eevee", wind: .3, aperture: 0, shutter: .4, atmosphere: "none", width, height, fps: 24, cast };
+    const label = wholeShot ? "Blender 预演 · " + modelSnapshot.plans[0]!.name : "Blender 预演 · 当前帧";
+    flow.addNodes({ id: crypto.randomUUID(), type, position, data: { label, modelSnapshot, selectedPlanId, previsOutput } });
+  },
+  check(needs: { image: boolean; video: boolean; cast?: boolean }) {
+    if (needs.cast && !flow.nodeTypes?.value?.[generationNode]) throw new Error("请先启用视频生成节点插件，或取消「按角色创建视频节点」后普通导出");
     if (needs.image && !flow.nodeTypes?.value?.[imageNode]) throw new Error("请先启用图片节点插件，再把图片导出到画布（也可以点“下载”打包）");
     if (needs.video && !flow.nodeTypes?.value?.[videoNode]) throw new Error("请先启用视频节点插件，再把视频导出到画布（也可以点“下载”打包）");
   },
   async deliver(bundle: CanvasExportBundle, signal: AbortSignal, onNode?: () => void) {
-    exportCanvas.check({ image: !!(bundle.overview || bundle.sheet || bundle.shots.some(shot => shot.frame || shot.views)), video: !!(bundle.previs || bundle.shots.some(shot => shot.clip)) });
+    const withCast = bundle.shots.some(shot => shot.cast);
+    const source = flow.findNode(id);
+    const needs = { cast: withCast, image: withCast || !!(bundle.overview || bundle.sheet || bundle.shots.some(shot => shot.frame || shot.views)), video: !!(bundle.previs || bundle.shots.some(shot => shot.clip)) };
+    exportCanvas.check(needs);
     const targetFiles = files.getWorkspaceFiles();
     const gap = 24, image = { width: 240 * 16 / 9 + 18, height: 320 }, video = { width: 480, height: 340 }, text = { width: 360, height: 420 };
     const script = bundle.script && flow.nodeTypes?.value?.[textNode] ? bundle.script : undefined;
@@ -69,34 +91,91 @@ const exportCanvas = {
     ];
     const columns = (["frame", "views", "clip"] as const).filter(key => bundle.shots.some(shot => shot[key]));
     const columnWidth = (key: (typeof columns)[number]) => key === "clip" ? video.width : image.width;
-    const rowHeight = columns.includes("clip") ? video.height : image.height;
+    const rowHeight = withCast ? 420 : columns.includes("clip") ? video.height : image.height;
     const sideWidth = side.length ? Math.max(...side.map(item => item.size.width)) + gap * 2 : 0;
-    const origin = findCanvasSpot(sideWidth + columns.reduce((sum, key) => sum + columnWidth(key) + gap, 0), Math.max(side.reduce((sum, item) => sum + item.size.height + gap, 0), bundle.shots.length * (rowHeight + gap)), gap);
+    // 同一张角色图只放一次，连线仍按每镜实际出镜的人物创建。
+    const references = new Map(bundle.shots.flatMap(shot => (shot.cast?.people ?? []).map(({ reference }) => [reference.path, reference] as const)));
+    const actorIds = new Map<string, string>();
+    const actorWidth = references.size ? 560 : 0;
+    const width = sideWidth + actorWidth + columns.reduce((sum, key) => sum + columnWidth(key) + gap, 0) + (withCast ? 1180 : 0);
+    const origin = findCanvasSpot(width, Math.max(side.reduce((sum, item) => sum + item.size.height + gap, 0), bundle.shots.length * (rowHeight + gap), references.size * (image.height + gap)), gap);
+    const staged: Node[] = [], edges: Edge[] = [];
     let created = 0;
-    const add = async (kind: "image" | "video", file: File, label: string, x: number, y: number) => {
+    const place = (item: Node) => {
+      if (withCast) staged.push(item);
+      else flow.addNodes(item);
+      created++;
+    };
+    const add = async (kind: "image" | "video", file: File, label: string, x: number, y: number, countOutput = true) => {
       signal.throwIfAborted();
       const nodeId = crypto.randomUUID();
       const path = await uploadNodeFile(targetFiles, nodeId, file);
       signal.throwIfAborted();
       const value = { url: path, mimeType: file.type };
-      flow.addNodes({ id: nodeId, type: kind === "image" ? imageNode : videoNode, position: { x, y }, data: { label, outputs: kind === "image" ? { image: { dataType: "IMAGE", value } } : { video: { dataType: "VIDEO", value } } } });
-      created++;
-      onNode?.();
+      place({ id: nodeId, type: kind === "image" ? imageNode : videoNode, position: { x, y }, data: { label, outputs: kind === "image" ? { image: { dataType: "IMAGE", value } } : { video: { dataType: "VIDEO", value } } } });
+      if (countOutput) onNode?.();
+      return { nodeId, path };
     };
     let y = origin.y;
     for (const item of side) {
-      if (item.kind === "text") { flow.addNodes({ id: crypto.randomUUID(), type: textNode, position: { x: origin.x, y }, data: { label: (script?.split(/\r?\n/)[0] ?? "").replace(/^#\s*/, "").slice(0, 60) || "分镜脚本", outputs: { text: { dataType: "STRING", value: script } } } }); created++; onNode?.(); }
+      if (item.kind === "text") { place({ id: crypto.randomUUID(), type: textNode, position: { x: origin.x, y }, data: { label: (script?.split(/\r?\n/)[0] ?? "").replace(/^#\s*/, "").slice(0, 60) || "分镜脚本", outputs: { text: { dataType: "STRING", value: script } } } }); onNode?.(); }
       else await add(item.kind, item.file, item.label, origin.x, y);
       y += item.size.height + gap;
     }
+    for (const reference of references.values()) {
+      const imageId = crypto.randomUUID();
+      const position = { x: origin.x + sideWidth, y: origin.y + actorIds.size * (image.height + gap) };
+      actorIds.set(reference.path, imageId);
+      place({ id: imageId, type: imageNode, position, data: {
+        label: reference.name, outputs: { image: { dataType: "IMAGE", value: { url: reference.path, mimeType: reference.mimeType } } },
+      } });
+    }
     for (const [row, shot] of bundle.shots.entries()) {
-      let x = origin.x + sideWidth;
+      let x = origin.x + sideWidth + actorWidth;
+      const top = origin.y + row * (rowHeight + gap);
+      let videoSource: { nodeId: string; path: string } | undefined;
       for (const key of columns) {
         const item = shot[key];
-        if (item) await add(key === "clip" ? "video" : "image", item.file, item.label, x, origin.y + row * (rowHeight + gap));
+        if (item) {
+          const media = await add(key === "clip" ? "video" : "image", item.file, item.label, x, top);
+          if (key === "clip") videoSource = media;
+        }
         x += columnWidth(key) + gap;
       }
+      const cast = shot.cast;
+      if (!cast) continue;
+      if (!videoSource) throw new Error(`第 ${cast.number} 镜缺少白模视频，请重新导出`);
+      const target = crypto.randomUUID();
+      const actors = cast.people.map(({ reference, ...person }) => ({
+        ...person, characterName: reference.name, imagePath: reference.path, imageNodeId: actorIds.get(reference.path)!,
+      }));
+      place({ id: target, type: generationNode, position: { x: x + 80, y: top }, data: {
+        ...createTrumanCastData({ videoNodeId: videoSource.nodeId, videoPath: videoSource.path, actors, duration: cast.duration, ratio: cast.ratio }),
+        label: `第${cast.number}镜 · 角色视频`, duration: Math.max(1, Math.round(cast.duration)), ratio: cast.ratio,
+      } });
+      const connect = (sourceId: string, handle: "image" | "video") => edges.push({ id: crypto.randomUUID(), source: sourceId, sourceHandle: handle, target, targetHandle: "in" });
+      connect(videoSource.nodeId, "video");
+      for (const actor of actors) connect(actor.imageNodeId, "image");
+      if (cast.sheet) await add("image", cast.sheet, `第${cast.number}镜 · 角色对照`, x + 574, top, false);
     }
+    if (withCast) await batchHistory(async () => {
+      signal.throwIfAborted();
+      if (disposed || !source || flow.findNode(id) !== source) throw new Error("当前画布已变化，请重新导出");
+      exportCanvas.check(needs);
+      const ids = staged.map(item => item.id);
+      try {
+        flow.addNodes(staged);
+        await nextTick();
+        signal.throwIfAborted();
+        if (ids.some(nodeId => !flow.findNode(nodeId))) throw new Error("角色节点创建不完整，请重新导出");
+        flow.addEdges(edges);
+        await nextTick();
+        if (edges.some(edge => !flow.findEdge(edge.id))) throw new Error("角色参考连接不完整，请重新导出");
+      } catch (error) {
+        flow.removeNodes(ids, true, false);
+        throw error;
+      }
+    });
     return created;
   },
 };
@@ -133,6 +212,7 @@ let publicDraft: { draft: ReturnType<typeof makeWorldDraft>; context: WorldConte
 function clearPublicDraft() { publicDraft?.draft.dispose(); publicDraft = undefined; }
 const controller = new AbortController();
 const data = computed(() => node.data as typeof node.data & {
+  scriptSource?: z.infer<typeof scriptSourceSchema>;
   /** 场景文件 assets/节点ID/scene.json：画布 JSON 只存这个路径。 */
   trumanMapPath?: string;
   /** 复制粘贴带来的整份场景：新节点挂上画布就写进自己的目录，然后移除。 */
@@ -268,6 +348,7 @@ if (data.value.trumanMapSnapshot) loadScene().then(() => flushSceneWrite()).catc
 
 async function openEditor() {
   if (editing.value) return;
+  if (syncingScript) { reportError(new Error("白模预演正在同步，请稍候")); return; }
   errorMessage.value = "";
   try {
     workspace = files.getWorkspaceFiles();
@@ -291,7 +372,11 @@ async function loadModel(asset: SceneAsset) {
 async function loadModels() {
   if (modelsLoading.value) return;
   modelsLoading.value = true;
-  try { const models = await ai.getModels(controller.signal); if (!disposed) aiModels.value = models; }
+  try {
+    const models = await ai.getModels(controller.signal);
+    // 这里运行专用的场景工具 Agent，不能用普通文本生成会话。
+    if (!disposed) aiModels.value = models.filter(model => model.protocol !== "lum-codex");
+  }
   catch (error) { reportError(error); }
   finally { if (!disposed) modelsLoading.value = false; }
 }
@@ -625,6 +710,79 @@ async function runPublic<T>(operation: (signal: AbortSignal) => Promise<T>, sign
   }
   catch (error) { if (operationSignal.aborted) clearPublicDraft(); throw error; }
   finally { publicBusy = false; }
+}
+let syncingScript = false;
+const originalNode = flow.findNode(id);
+const assetCatalog = inject(stageCharactersKey, undefined);
+if (data.value.scriptSource) {
+  const initial = JSON.stringify(data.value.scriptSource);
+  const directory = getPersistence?.()?.directory;
+  function sourceLink() {
+    const link = scriptSourceSchema.parse(data.value.scriptSource);
+    const active = getPersistence?.(), source = flow.findNode(link.id);
+    if (disposed || !active || active.directory !== directory || active.canvasPath !== link.canvasPath ||
+      JSON.stringify(data.value.scriptSource) !== initial || link.nodeId !== id || !originalNode || originalNode !== flow.findNode(id) ||
+      source?.type !== "remote-shotScriptNode" || source.data.filePath !== "assets/" + link.id + "/shots.json") {
+      throw new Error("预演来源已变化，请从原脚本重新生成");
+    }
+    return link;
+  }
+  async function readSource() {
+    const link = sourceLink();
+    const script = await retryBusy(() => getSceneFiles().readJson("assets/" + link.id + "/shots.json"));
+    sourceLink();
+    return { link, script };
+  }
+  provide(stageCharactersKey, async () => {
+    const catalog = await assetCatalog?.() ?? [];
+    try {
+      const { link, script } = await readSource();
+      return [...scriptCharacters(script, link), ...catalog];
+    } catch {
+      // 副本、已删除的脚本或跨画布失效时仍可改绑资产中心的角色。
+      return catalog;
+    }
+  });
+  function checkClosed() {
+    if (editing.value || closing.value || sceneLoading.value || saving.value || agentRunning || publicBusy) throw new Error("请先保存并关闭白模预演编辑器");
+  }
+  nodeTools.register({
+    name: "buildScriptPrevis", description: "由关联的脚本节点初始化白模预演。仅可对尚未写入场景的新节点调用一次。",
+    parameters: z.strictObject({ plan: z.string().min(1) }),
+    async execute({ plan }, { signal }) {
+      checkClosed();
+      if (sceneLoaded || data.value.trumanMapPath || data.value.trumanMapSnapshot) throw new Error("白模场景已有内容，无法覆盖");
+      syncingScript = publicBusy = true;
+      try {
+        const operation = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+        const { link, script } = await readSource();
+        const scene = await buildScriptPrevis(JSON.parse(plan), link, script, operation);
+        operation.throwIfAborted();
+        sourceLink();
+        if (sceneLoaded || data.value.trumanMapPath || data.value.trumanMapSnapshot) throw new Error("白模场景已变化，无法覆盖");
+        document.value = scene;
+        await flushSceneWrite();
+        sourceLink();
+        return { actors: scene.life?.tracks?.length ?? 0 };
+      } finally { syncingScript = publicBusy = false; }
+    },
+  });
+  nodeTools.register({
+    name: "readScriptPrevis", description: "供原脚本主动读取已保存的机位和走位，不修改脚本。",
+    parameters: z.strictObject({ sourceId: z.string().min(1) }),
+    async execute({ sourceId }, { signal }) {
+      checkClosed();
+      if (sourceId !== sourceLink().id || data.value.trumanMapPath !== sceneFilePath()) throw new Error("当前脚本未关联此预演");
+      syncingScript = publicBusy = true;
+      try {
+        await flushSceneWrite();
+        const scene = parseSceneDocument(await retryBusy(() => getSceneFiles().readJson(sceneFilePath())));
+        const { link, script } = await readSource();
+        signal?.throwIfAborted();
+        return readScriptPrevis(scene, link, script);
+      } finally { syncingScript = publicBusy = false; }
+    },
+  });
 }
 nodeTools.register({
   name: "worldBegin", description: "从当前已接受场景创建Holodeck私有草稿，返回完整协议、世界工具参数及Kiln服务端工具入口。不会修改场景；重新调用会放弃上个未采用草稿。必须先worldRead读取状态。",
@@ -960,7 +1118,7 @@ nodeEvent.on("save", async () => {
 nodeEvent.on("copy", async () => {
   if (!saving.value) editor.value?.flushView();
   const scene = await loadScene();
-  return { trumanMapPath: undefined, trumanMapSnapshot: scene };
+  return { trumanMapPath: undefined, trumanMapSnapshot: scene, scriptSource: undefined };
 });
 const upstreamText = ref("");
 nodeEvent.on("input:in", (values: { dataType: string | string[]; value: unknown }[]) => {

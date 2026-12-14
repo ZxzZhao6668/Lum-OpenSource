@@ -4,6 +4,7 @@ import "./lumWorkspace.css";
 import { currentProjectId } from "../projects/projectIdentity";
 import { loadDoc } from "../data/db";
 import {WritingManuscriptsPanel} from './WritingManuscriptsPanel';
+import {installWritingBookBridge} from './writingBookBridge';
 import {installAdoptionBridge} from './adoptionBridge';
 import {produceWritingScene, requestedScene, sceneReference, sceneUrl} from './sceneProduction';
 import {prepareWorkspaceNavigation} from './productionBridge';
@@ -16,9 +17,10 @@ import { CanvasProjectSwitcher, type CanvasProjectSwitcherHandle, type Coordinat
 const origin = canvasOrigin;
 
 /** 设置与画布共用原版实例，隐藏而不卸载，避免中断后台任务。 */
-export function LumWorkspace({ active, settingsOpen, onSettingsClose, onHome, onStoryboard, standalone = false, projectName, prepareProjectSwitch }: {
+export function LumWorkspace({ active, settingsOpen, onSettingsClose, onHome, onStoryboard, standalone = false, projectName, initialPanel = 'canvas', prepareProjectSwitch }: {
   active: boolean; settingsOpen: boolean; onSettingsClose: () => void; onHome: () => void; onStoryboard?: () => void; standalone?: boolean;
   projectName?: string;
+  initialPanel?: 'canvas' | 'storyboard' | 'writing';
   prepareProjectSwitch?: CoordinateProjectSwitch;
 }) {
   const frame = useRef<HTMLIFrameElement>(null);
@@ -26,16 +28,21 @@ export function LumWorkspace({ active, settingsOpen, onSettingsClose, onHome, on
   const projectSwitcher = useRef<CanvasProjectSwitcherHandle>(null);
   const canvasToolsMounted = useRef(false);
   const [toolsReady, setToolsReady] = useState(false);
-  const [sourceScene] = useState(requestedScene);
-  const [sceneRetry, setSceneRetry] = useState(0);
-  const [sceneError, setSceneError] = useState('');
-  const [scenePending, setScenePending] = useState(false);
+  const [sourceScene] = useState(() => initialPanel === 'canvas' ? requestedScene() : undefined);
+  const [entry] = useState(() => {
+    const params = new URLSearchParams({ project:currentProjectId && currentProjectId !== 'legacy' ? currentProjectId : 'localProject' });
+    const episode = new URLSearchParams(location.search).get('episode');
+    if (initialPanel === 'writing' && episode && /^[\w.-]{1,150}$/.test(episode)) params.set('episode',episode);
+    return params;
+  });
+  const [sceneResult, setSceneResult] = useState<{ error?: string }>();
   const sceneRun = useRef<Promise<Awaited<ReturnType<typeof produceWritingScene>>>>(undefined);
   const [initialTheme] = useState(() => document.documentElement.dataset.lumTheme || 'lime');
   useEffect(()=>installPrevisSkillBridge(()=>frame.current?.contentWindow),[]);
   useEffect(()=>installAdoptionBridge(()=>frame.current?.contentWindow),[]);
   useEffect(()=>installProjectSetupBridge(()=>frame.current?.contentWindow),[]);
   useEffect(()=>installStoryGridBridge(()=>frame.current),[]);
+  useLayoutEffect(() => installWritingBookBridge(() => frame.current?.contentWindow), []);
   const [connection,setConnection]=useState<'loading'|'ready'|'error'>('loading');
   const [settingsState,setSettingsState]=useState({open:settingsOpen,ready:false});
   if(settingsState.open!==settingsOpen)setSettingsState({open:settingsOpen,ready:false});
@@ -48,6 +55,8 @@ export function LumWorkspace({ active, settingsOpen, onSettingsClose, onHome, on
   const [materialsOpen,setMaterialsOpen]=useState(false);
   const canvasAvailable = active && !settingsOpen && !stageFullscreen;
   const materialsVisible = canvasAvailable && materialsOpen;
+  const scenePending = !!sourceScene && active && toolsReady && connection === 'ready' && !sceneResult;
+  const sceneError = sceneResult?.error;
   const [displayName, setDisplayName] = useState(projectName || (currentProjectId ? '当前项目' : '本地画布'));
   useEffect(() => {
     const timer = setTimeout(() => setConnection(current => current === 'ready' ? current : 'error'), 12000);
@@ -57,6 +66,7 @@ export function LumWorkspace({ active, settingsOpen, onSettingsClose, onHome, on
     canvasToolsMounted.current = false;
     setToolsReady(false);
     sceneRun.current = undefined;
+    setSceneResult(undefined);
     setMaterialsOpen(false);
     setConnection('loading');
     setConnectionNoticeDismissed(false);
@@ -90,21 +100,28 @@ export function LumWorkspace({ active, settingsOpen, onSettingsClose, onHome, on
     frame.current?.contentWindow?.postMessage({ type: "laper:canvasActive", active: active && !settingsOpen }, origin);
   };
   const syncSettings = () => {
-    syncCanvasActive();
-    frame.current?.contentWindow?.postMessage({ type: 'lum:appearanceRequest' }, origin);
-    frame.current?.contentWindow?.postMessage({ type: "laper:settings", open: latest.current.settingsOpen }, origin);
+    const target = frame.current?.contentWindow;
+    if (!target || latest.current.connection !== 'ready') return;
+    target.postMessage({ type: 'lum:appearanceRequest' }, origin);
+    target.postMessage({ type: "laper:settings", open: latest.current.settingsOpen }, origin);
     void loadDoc<{name:string}>('project:meta').then(meta=>{
-      if(meta?.name && currentProjectId) {
+      if(meta?.name && currentProjectId && frame.current?.contentWindow === target) {
         setDisplayName(meta.name);
-        frame.current?.contentWindow?.postMessage({type:'laper:projectName',name:meta.name},origin);
+        target.postMessage({type:'laper:projectName',name:meta.name},origin);
       }
     }).catch(()=>{});
   };
-  useEffect(() => {
+  useLayoutEffect(() => {
     const receive = (event: MessageEvent) => {
       if (event.origin !== origin || event.source !== frame.current?.contentWindow) return;
       const type = lumBridgeType(event.data?.type);
-      if (type === "lum:ready") {setConnection('ready');syncSettings();}
+      if (type === "lum:ready") {
+        // 画布自行刷新时，连接状态未变，也要重新同步宿主状态。
+        if (latest.current.connection === 'ready') {
+          syncCanvasActive();
+          syncSettings();
+        } else setConnection('ready');
+      }
       if (type === "lum:settingsClosed") latest.current.onSettingsClose();
       if (type === "lum:settingsOpened" && latest.current.settingsOpen) setSettingsState({open:true,ready:true});
       if (type === "lum:home") latest.current.onHome();
@@ -139,21 +156,25 @@ export function LumWorkspace({ active, settingsOpen, onSettingsClose, onHome, on
     window.addEventListener("message", receive);
     return () => window.removeEventListener("message", receive);
   }, []);
-  useLayoutEffect(syncCanvasActive, [active, settingsOpen]);
+  useLayoutEffect(() => {
+    if (connection === 'ready') syncCanvasActive();
+  }, [active, settingsOpen, connection]);
   useEffect(() => {
-    if (!sourceScene || !active || !toolsReady || connection !== 'ready') return;
+    if (!sourceScene || !scenePending) return;
     let live = true;
-    setScenePending(true); setSceneError('');
     sceneRun.current ??= produceWritingScene(sourceScene);
     void sceneRun.current.then(result => {
-      if (live && result.conflicts.length) showToast('已定位场次分组，保留画布中手动修改的素材：' + result.conflicts.join('、'));
-    }).catch(error => { if (live) setSceneError(error instanceof Error ? error.message : String(error)); })
-      .finally(() => { if (live) setScenePending(false); });
+      if (!live) return;
+      if (result.conflicts.length) showToast('已定位场次分组，保留画布中手动修改的素材：' + result.conflicts.join('、'));
+      setSceneResult({});
+    }).catch(error => { if (live) setSceneResult({ error: error instanceof Error ? error.message : String(error) }); });
     return () => { live = false; };
-  }, [sourceScene, active, toolsReady, connection, sceneRetry]);
+  }, [sourceScene, scenePending]);
   useEffect(syncProjectTools, [displayName, onStoryboard, materialsVisible]);
-  useEffect(() => { syncSettings(); }, [settingsOpen]);
-  useEffect(() => { if (active && connection === 'ready') frame.current?.contentWindow?.postMessage({type:'laper:workspacePanel',panel:'canvas'},origin); }, [active,connection]);
+  useEffect(syncSettings, [settingsOpen, connection]);
+  useEffect(() => {
+    if (active && connection === 'ready' && !standalone) frame.current?.contentWindow?.postMessage({type:'laper:workspacePanel',panel:'canvas'},origin);
+  }, [active,connection,standalone]);
   useEffect(() => { window.addEventListener('dsh:project-renamed',syncSettings); return()=>window.removeEventListener('dsh:project-renamed',syncSettings); },[]);
   return (
     <section className={`dsh-lum-workspace dsh-toonflow-workspace${settingsOpen ? " is-settings" : ""}${standalone ? " is-standalone" : ""}${stageFullscreen ? " is-stage-fullscreen" : ""}`} data-connection={connection} data-settings-ready={settingsReady} hidden={!active && !settingsOpen} aria-label={settingsOpen?'Lum 设置':'Lum 画布工作区'}>
@@ -174,14 +195,14 @@ export function LumWorkspace({ active, settingsOpen, onSettingsClose, onHome, on
       <div className="productionWorkspaceBody" ref={workspaceBody}>
         {canvasAvailable && (scenePending || sceneError) && <div className="canvasConnectionNotice" role="status">
           {sceneError || '正在定位场次并同步关联资料…'}
-          {sceneError && <button type="button" onClick={() => { sceneRun.current = undefined; setSceneRetry(n => n+1); }}>重新定位场次</button>}
+          {sceneError && <button type="button" onClick={() => { sceneRun.current = undefined; setSceneResult(undefined); }}>重新定位场次</button>}
         </div>}
         {materialsVisible && <WritingManuscriptsPanel ready={connection==='ready'} close={closeMaterials} />}
-        <iframe ref={frame} onLoad={()=>{setStageEditorOpen(false);syncSettings();}}
+        <iframe ref={frame} onLoad={() => setStageEditorOpen(false)}
           key={attempt}
           data-production-frame="true"
           title="Lum 画布"
-          src={`${origin}/?project=${encodeURIComponent(currentProjectId && currentProjectId !== 'legacy' ? currentProjectId : 'localProject')}&lumTheme=${encodeURIComponent(initialTheme)}#/embeddedWorkspace`}
+          src={`${origin}/?${entry}&lumTheme=${encodeURIComponent(initialTheme)}#/embeddedWorkspace?panel=${initialPanel}`}
           allow="clipboard-read; clipboard-write; microphone; fullscreen"
           referrerPolicy="strict-origin-when-cross-origin"
         />

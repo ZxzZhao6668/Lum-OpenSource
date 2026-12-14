@@ -30,7 +30,7 @@ import { migrateChapterText } from '../episode/migrateChapterText';
 import { mountAssetLinks } from '../entities/assetLinks';
 import { mountWorkspaceTools } from '../ui/workspaceTools';
 import { mountProjectPage } from '../screens/projectPages';
-import { projectStorageKey, writingWorkspace } from '../projects/projectIdentity';
+import { currentProjectId, projectStorageKey, writingWorkspace } from '../projects/projectIdentity';
 import type { ProjectKind } from '../projects/projectStore';
 import { mountWritingExport } from '../export/writingExport';
 import { mountBeatEntry,mountBeatWorkspace } from '../beats/beatWorkspace';
@@ -305,6 +305,44 @@ export function WorkspaceHost({ projectKind = 'script', projectName }: { project
     host.addEventListener('click', navigate);
     return () => host.removeEventListener('click', navigate);
   }, [go]);
+
+  useEffect(() => {
+    if (!writingWorkspace || !currentProjectId || typeof BroadcastChannel === 'undefined') return;
+    const channel = new BroadcastChannel('lum:writingBook');
+    let queue = Promise.resolve();
+    channel.onmessage = ({data}) => {
+      if (data?.projectId !== currentProjectId || !Array.isArray(data.episodeIds)) return;
+      const host = hostRef.current;
+      if (!host) return;
+      const ticket = navigation.current;
+      queue = queue.then(async () => {
+        if (!host.isConnected || ticket !== navigation.current) return;
+        const index = await loadEpisodeIndex();
+        if (!host.isConnected || ticket !== navigation.current) return;
+        if (host.inert || isWritingBusy()) {
+          showToast('画布已更新稿件，请在当前操作完成后重新打开章节。');
+          return;
+        }
+        await upgradeEpisodePanel(host, index);
+        const selected = selectedScript.current;
+        if (ticket !== navigation.current || !data.episodeIds.includes(selected.id)) return;
+        const entry = index.chapters.find(row => row.episodeId === selected.id);
+        if (!entry) return;
+        selected.title = entry.title;
+        // Both editors abort reload if there is local input before or during the read.
+        if (screenRef.current === '01-script') {
+          const title = host.querySelector('.segment-btn');
+          if (title) title.textContent = '剧本 · ' + entry.title;
+          await getActiveWritingEditor()?.reload();
+        } else if (screenRef.current === '03-outline' && host.dataset.outlineView === 'document') {
+          await getActiveContentEditor()?.reload();
+        }
+      }).catch(() => {
+        if (host.isConnected && ticket === navigation.current) showToast('画布已有新版本，当前编辑已保留。请先导出草稿，再刷新页面。');
+      });
+    };
+    return () => channel.close();
+  }, []);
 
   useEffect(() => {
     const onNav = (e: Event) => {

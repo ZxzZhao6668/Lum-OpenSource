@@ -1,5 +1,5 @@
 <template>
-  <el-dialog :modelValue="visible" title="选择打开方式" width="min(520px, calc(100vw - 32px))" alignCenter appendToBody :beforeClose="cancel">
+  <el-dialog :modelValue="visible" class="documentDialog" title="选择打开方式" width="min(520px, calc(100vw - 32px))" alignCenter appendToBody :beforeClose="cancel">
     <div class="openWithBody">
       <p class="resourceName" :title="resourceName">{{ resourceName }}</p>
       <el-radio-group v-model="selectedId" class="extensionOptions" aria-label="文件扩展">
@@ -65,7 +65,8 @@ defineExpose({ choose });
 
   .resourceName {
     margin: 0;
-    color: var(--el-text-color-primary);
+    color: var(--studio-ink);
+    font-weight: 500;
     overflow-wrap: anywhere;
   }
 
@@ -81,6 +82,11 @@ defineExpose({ choose });
       height: auto;
       margin: 0;
       padding: 12px;
+      border-radius: 10px;
+      border-color: var(--studio-line);
+      &:hover { background: var(--studio-hover); }
+      &.is-checked { background: var(--studio-tint); border-color: var(--studio-accent); }
+      &:focus-within { box-shadow: inset 0 0 0 1px var(--studio-accent); }
 
       :deep(.el-radio__label) {
         min-width: 0;
@@ -94,7 +100,7 @@ defineExpose({ choose });
         overflow-wrap: anywhere;
 
         .optionName { font-weight: 500; }
-        .optionDetails { color: var(--el-text-color-secondary); font-size: 12px; }
+        .optionDetails { color: var(--studio-muted); font-size: 12px; }
       }
     }
   }

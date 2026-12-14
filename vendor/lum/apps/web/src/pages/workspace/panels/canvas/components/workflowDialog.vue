@@ -13,7 +13,10 @@
             <el-option v-for="entry in library" :key="entry.key" :value="entry.key" :label="entry.workflow.name" />
           </el-select>
         </label>
-        <p v-else>框选画布上的节点或选择分组，点击「存为工作流」，即可在其他画布使用。</p>
+        <div v-else class="emptyLibrary">
+          <strong>还没有保存的工作流</strong>
+          <p>框选节点或选择分组，点击「存为工作流」就能在其他画布复用。</p>
+        </div>
         <template v-if="selected">
           <p>{{ selected.nodes.length }} 个节点 · {{ selected.edges.length }} 条内部连线</p>
           <label v-for="slot in inputSlots" :key="selectedKey + slot.key">
@@ -177,8 +180,43 @@ defineExpose({ openSave, openLibrary });
   gap: 14px;
   max-height: 60vh;
   overflow: auto;
-  label { display: grid; gap: 6px; }
-  p { margin: 0; color: var(--el-text-color-secondary); }
+  grid-template-columns: minmax(0, 1fr);
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  .emptyLibrary {
+    text-align: center;
+    padding: 24px 12px;
+    strong { display: block; color: var(--lum-text); margin-bottom: 8px; }
+  }
+  label {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 7px;
+    font-size: 13px;
+    color: var(--lum-text);
+    input[type="file"] {
+      box-sizing: border-box;
+      width: 100%;
+      padding: 5px;
+      text-overflow: ellipsis;
+      overflow: hidden;
+      color: var(--lum-muted);
+      border-radius: 9px;
+      border: 1px solid var(--lum-line);
+      &::file-selector-button {
+        background: var(--el-fill-color);
+        border: none;
+        border-radius: 6px;
+        color: var(--lum-text);
+        padding: 6px 10px;
+        margin-right: 8px;
+      }
+      &:enabled::file-selector-button { cursor: pointer; }
+      &:enabled:hover::file-selector-button { background: var(--lum-accent-soft); }
+      &:focus-visible { outline: 1px solid var(--lum-link); outline-offset: -1px; }
+    }
+  }
+  p { margin: 0; color: var(--lum-muted); font-size: 13px; line-height: 1.65; }
   .workflowError { color: var(--el-color-danger); }
 }
 </style>

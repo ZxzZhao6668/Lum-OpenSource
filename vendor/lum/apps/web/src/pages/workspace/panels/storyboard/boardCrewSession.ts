@@ -17,7 +17,7 @@ export type CrewRecord = {
   baseline?: string; draft?: BoardCrewDraft; rows: CrewRow[];
 };
 
-export function crewSource(project: BoardProject, scene: BoardScene) {
+export function crewSource(project: BoardProject, scene: BoardScene, style = project.stylePrompt) {
   const options = storyboardAgentAssets(project);
   const selectable = new Set(options.map(asset => asset.id));
   const attached = new Set(scene.shots.flatMap(shot => [...shot.refs, shot.frames.first, shot.frames.last]).filter(Boolean));
@@ -26,7 +26,7 @@ export function crewSource(project: BoardProject, scene: BoardScene) {
     ...asset, category: kind ?? "reference", referenceOnly: !selectable.has(asset.id) || undefined,
   }));
   const input = {
-    id: scene.id, name: scene.name, openingBlocking: scene.openingBlocking, style: project.stylePrompt, ratio: project.ratio,
+    id: scene.id, name: scene.name, openingBlocking: scene.openingBlocking, style, ratio: project.ratio,
     shots: scene.shots.map(shot => ({
       id: shot.id, name: shot.name, duration: shot.duration, prompt: shot.prompt, imagePrompt: shot.imagePrompt,
       assetIds: shot.refs, frameAssetIds: { ...shot.frames }, boundaries: agentShotBoundaries(shot),

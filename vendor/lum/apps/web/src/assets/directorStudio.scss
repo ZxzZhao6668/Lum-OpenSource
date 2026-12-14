@@ -1,0 +1,173 @@
+/* 共享宿主与工作流插件的弹窗外观，仅作用于导演工具。 */
+html[data-lum-theme] .el-dialog.directorDialog {
+  --directorText: var(--lum-text);
+  --directorMuted: color-mix(in srgb, var(--lum-muted) 75%, var(--lum-text));
+  --directorFill: var(--lum-panel);
+  --directorBorder: var(--lum-line);
+  --directorAccent: var(--lum-accent);
+  --directorOnAccent: var(--lum-on-accent);
+  --directorLink: color-mix(in srgb, var(--lum-text) 77%, var(--lum-accent));
+  --directorSubtle: color-mix(in srgb, var(--directorAccent) 13%, var(--lum-surface));
+  --directorGutter: clamp(14px, 2vw, 24px);
+  --el-dialog-padding-primary: 0px;
+  --el-dialog-bg-color: var(--lum-surface);
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  height: min(780px, 92dvh);
+  padding: 0;
+  border: 1px solid var(--directorBorder);
+  border-radius: 16px;
+  overflow: hidden;
+  background: var(--lum-surface);
+  color: var(--directorText);
+  box-shadow: 0 24px 100px rgb(0 0 0 / 24%), var(--lum-shadow);
+  text-align: left;
+  :is(button,input,textarea,summary,select):focus-visible {
+    outline: 2px solid var(--directorLink);
+    outline-offset: 2px;
+  }
+  :is(input,textarea,select) { color-scheme: inherit; }
+  select { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  :is(textarea,input)::placeholder { color: var(--lum-muted); opacity: .94; }
+  :is(input[type="checkbox"],input[type="radio"],input[type="range"]) { accent-color: var(--directorLink); }
+  :is(button,select,summary):not(:disabled) { cursor: pointer; }
+  :is(.el-button + .el-button) { margin-left: 0; }
+  > .el-dialog__header {
+    padding: 0;
+    border-bottom: 1px solid var(--directorBorder);
+    flex: none;
+    .el-dialog__headerbtn {
+      top: 14px;
+      right: 14px;
+      width: 34px;
+      height: 34px;
+      display: grid;
+      place-items: center;
+      font-size: 19px;
+      &:hover { background: var(--lum-hover); }
+      .el-dialog__close { color: var(--directorMuted); }
+    }
+  }
+  > .el-dialog__body {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    padding: 0;
+    color: inherit;
+    font-size: 13px;
+    line-height: 1.55;
+  }
+  > .el-dialog__footer { padding: 0; flex: none; }
+  .directorHeading {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+    gap: 10px;
+    min-height: 62px;
+    padding: 0 62px 0 var(--directorGutter);
+    > svg { flex: none; color: var(--directorLink); }
+    h2 { margin: 0; font-size: 18px; font-weight: 650; line-height: 1.35; flex: none; }
+    > span { font-size: 12px; color: var(--directorMuted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    > button { margin-left: auto; }
+  }
+  .directorTabs {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 24px;
+    padding: 0 var(--directorGutter);
+    min-height: 48px;
+    border-bottom: 1px solid var(--directorBorder);
+    overflow-x: auto;
+    scrollbar-width: thin;
+    > button {
+      display: inline-flex;
+      position: relative;
+      align-items: center;
+      justify-content: center;
+      align-self: stretch;
+      gap: 7px;
+      flex: none;
+      padding: 0 2px;
+      font-size: 14px;
+      color: var(--directorMuted);
+      font-weight: 500;
+      white-space: nowrap;
+      background: transparent;
+      border: 0;
+      border-radius: 0;
+      outline-offset: -3px;
+      &:hover { color: var(--directorText); box-shadow: none; }
+      &[aria-pressed=true] {
+        color: var(--directorText);
+        font-weight: 650;
+        &::after {
+          content: "";
+          position: absolute;
+          inset: auto 0 0;
+          height: 3px;
+          background: color-mix(in srgb, var(--directorAccent) 78%, var(--directorText));
+          border-radius: 2px 2px 0 0;
+        }
+      }
+    }
+  }
+  .directorFooter {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 10px;
+    flex: none;
+    min-height: 64px;
+    padding: 12px var(--directorGutter);
+    box-sizing: border-box;
+    border-top: 1px solid var(--directorBorder);
+    background: var(--lum-surface);
+    text-align: left;
+    > button { min-height: 34px; font-size: 13px; }
+  }
+  button.directorPrimary {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 8px 18px;
+    color: var(--directorOnAccent);
+    background: var(--directorAccent);
+    border: 1px solid transparent;
+    border-radius: 8px;
+    font-weight: 600;
+    &:disabled, &.is-disabled { opacity: .5; cursor: not-allowed; }
+    &:hover:not(:disabled) { background: color-mix(in srgb, var(--directorAccent) 90%, var(--lum-surface)); }
+  }
+  .directorStill {
+    display: block;
+    width: 80px;
+    aspect-ratio: 3/2;
+    border-radius: 7px;
+    background: var(--directorFill) url("/director/artExamples.webp") 0% 0% / 303% 303% no-repeat;
+  }
+  @media (max-width: 640px) {
+    height: 96dvh;
+    .directorHeading { padding-right: 52px; gap: 7px; }
+    .directorHeading > span { display: none; }
+    .directorHeading h2 { font-size: 16px; }
+    .directorTabs { gap: 14px; }
+    .directorTabs > button { font-size: 13px; gap: 4px; }
+    .directorFooter { flex-wrap: wrap; gap: 8px; padding-block: 9px; min-height: 54px; }
+  }
+  @media (max-height: 500px) {
+    height: 97dvh;
+    .directorHeading { min-height: 44px; }
+    > .el-dialog__header .el-dialog__headerbtn { top: 5px; }
+    .directorTabs { min-height: 38px; }
+    .directorFooter { padding-block: 6px; min-height: 46px; }
+  }
+}
+html[data-lum-theme="black"] .el-dialog.directorDialog {
+  color-scheme: dark;
+  --directorLink: color-mix(in srgb, var(--directorAccent) 72%, var(--lum-text));
+  --directorSubtle: color-mix(in srgb, var(--directorAccent) 11%, var(--lum-surface));
+}

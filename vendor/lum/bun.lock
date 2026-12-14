@@ -436,7 +436,7 @@
     },
     "packages/nodes/audioGenerationNode": {
       "name": "@lum/node-audio-generation",
-      "version": "2.0.1",
+      "version": "2.2.1",
       "dependencies": {
         "@tabler/icons-vue": "^3.46.0",
       },
@@ -456,7 +456,7 @@
     },
     "packages/nodes/audioNode": {
       "name": "@lum/node-audio",
-      "version": "2.0.0",
+      "version": "2.1.2",
       "dependencies": {
         "@tabler/icons-vue": "^3.46.0",
       },
@@ -476,7 +476,7 @@
     },
     "packages/nodes/director3dNode": {
       "name": "@lum/node-director3d",
-      "version": "2.0.1",
+      "version": "2.1.1",
       "dependencies": {
         "@tabler/icons-vue": "^3.46.0",
         "@tweenjs/tween.js": "25.0.0",
@@ -501,7 +501,7 @@
     },
     "packages/nodes/frameAnalysisNode": {
       "name": "@lum/node-frame-analysis",
-      "version": "1.3.1",
+      "version": "1.4.0",
       "dependencies": {
         "@tabler/icons-vue": "^3.46.0",
       },
@@ -522,7 +522,7 @@
     },
     "packages/nodes/imageGenerationNode": {
       "name": "@lum/node-image-generation",
-      "version": "2.1.2",
+      "version": "2.5.1",
       "dependencies": {
         "@tabler/icons-vue": "^3.46.0",
       },
@@ -542,7 +542,7 @@
     },
     "packages/nodes/imageNode": {
       "name": "@lum/node-image",
-      "version": "2.0.0",
+      "version": "2.0.5",
       "dependencies": {
         "@tabler/icons-vue": "^3.46.0",
         "three": "0.184.0",
@@ -563,7 +563,7 @@
     },
     "packages/nodes/libtvImportNode": {
       "name": "@lum/node-libtv-import",
-      "version": "1.0.1",
+      "version": "1.0.2",
       "dependencies": {
         "@tabler/icons-vue": "^3.46.0",
       },
@@ -599,7 +599,7 @@
     },
     "packages/nodes/scriptNode": {
       "name": "@lum/node-script",
-      "version": "1.0.0",
+      "version": "1.1.1",
       "dependencies": {
         "@tabler/icons-vue": "^3.46.0",
       },
@@ -634,7 +634,7 @@
     },
     "packages/nodes/shotScriptNode": {
       "name": "@lum/node-shot-script",
-      "version": "1.3.1",
+      "version": "1.7.1",
       "dependencies": {
         "@tabler/icons-vue": "^3.46.0",
       },
@@ -653,7 +653,7 @@
     },
     "packages/nodes/textNode": {
       "name": "@lum/node-text",
-      "version": "2.0.1",
+      "version": "2.1.0",
       "dependencies": {
         "@tabler/icons-vue": "^3.46.0",
       },
@@ -687,7 +687,7 @@
     },
     "packages/nodes/trumanMap": {
       "name": "@lum/node-truman-map",
-      "version": "0.16.48",
+      "version": "0.16.52",
       "dependencies": {
         "@tabler/icons-vue": "3.46.0",
         "fzstd": "0.1.1",
@@ -726,7 +726,7 @@
     },
     "packages/nodes/videoGenerationNode": {
       "name": "@lum/node-video-generation",
-      "version": "2.3.7",
+      "version": "2.6.2",
       "dependencies": {
         "@tabler/icons-vue": "^3.46.0",
       },
@@ -746,13 +746,33 @@
     },
     "packages/nodes/videoNode": {
       "name": "@lum/node-video",
-      "version": "2.0.3",
+      "version": "2.1.1",
       "dependencies": {
         "@tabler/icons-vue": "^3.46.0",
       },
       "devDependencies": {
         "@lum/ffmpeg": "workspace:*",
         "@lum/node-shared": "workspace:*",
+        "@lum/nodes-scaffold": "workspace:*",
+        "typescript": "~6.0.3",
+        "vite": "^8.2.2",
+        "vue-tsc": "^3.3.11",
+      },
+      "peerDependencies": {
+        "@vue-flow/core": "^1.48.2",
+        "element-plus": "^2.14.5",
+        "vue": "^3.5.42",
+      },
+    },
+    "packages/nodes/videoTailReference": {
+      "name": "@lum/node-video-tail-reference",
+      "version": "1.1.0",
+      "dependencies": {
+        "@tabler/icons-vue": "^3.46.0",
+      },
+      "devDependencies": {
+        "@lum/node-shared": "workspace:*",
+        "@lum/node-video": "workspace:*",
         "@lum/nodes-scaffold": "workspace:*",
         "typescript": "~6.0.3",
         "vite": "^8.2.2",
@@ -901,7 +921,7 @@
     },
     "packages/tools/sandbox": {
       "name": "@lum/tool-sandbox",
-      "version": "2.0.0",
+      "version": "2.0.1",
       "dependencies": {
         "just-bash": "3.6.0",
         "zod": "^4.6.2",
@@ -1423,6 +1443,8 @@
     "@lum/node-video": ["@lum/node-video@workspace:packages/nodes/videoNode"],
 
     "@lum/node-video-generation": ["@lum/node-video-generation@workspace:packages/nodes/videoGenerationNode"],
+
+    "@lum/node-video-tail-reference": ["@lum/node-video-tail-reference@workspace:packages/nodes/videoTailReference"],
 
     "@lum/nodes-scaffold": ["@lum/nodes-scaffold@workspace:packages/nodeScaffold"],
 
@@ -3289,6 +3311,8 @@
     "@lum/node-truman-map/typescript": ["typescript@6.0.3", "https://registry.npmmirror.com/typescript/-/typescript-6.0.3.tgz", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=="],
 
     "@lum/node-video/typescript": ["typescript@6.0.3", "https://registry.npmmirror.com/typescript/-/typescript-6.0.3.tgz", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=="],
+
+    "@lum/node-video-tail-reference/typescript": ["typescript@6.0.3", "https://registry.npmmirror.com/typescript/-/typescript-6.0.3.tgz", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=="],
 
     "@lum/node-video-generation/typescript": ["typescript@6.0.3", "https://registry.npmmirror.com/typescript/-/typescript-6.0.3.tgz", { "bin": { "tsc": "bin/tsc", "tsserver": "bin/tsserver" } }, "sha512-y2TvuxSZPDyQakkFRPZHKFm+KKVqIisdg9/CZwm9ftvKXLP8NRWj38/ODjNbr43SsoXqNuAisEf1GdCxqWcdBw=="],
 

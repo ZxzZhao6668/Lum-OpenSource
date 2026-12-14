@@ -39,6 +39,20 @@ export const planSchema = z.strictObject({ name: z.string().trim().min(1).max(80
 export const jobFields = { directory: z.string().min(1).max(4096), nodeId: z.string().regex(/^[a-zA-Z0-9_-]{1,100}$/) };
 export const identityFields = { ...jobFields, jobId: z.uuid() };
 export const bakeOptionsSchema = z.strictObject({ samples: z.union([z.literal(16),z.literal(32),z.literal(64)]), distance: z.number().min(.05).max(10) });
-export const submitFields = { bake: bakeOptionsSchema.optional(), ...jobFields, requestId: z.uuid().optional(), revision: z.number().int().nonnegative().optional(), frameTime: z.number().min(0).max(300).optional(), scene: sceneSchema, plan: planSchema, width: z.number().int().min(64).max(1920).multipleOf(2).optional(), height: z.number().int().min(64).max(1920).multipleOf(2).optional(), fps: z.number().int().min(1).max(60).optional() };
+const direction = z.strictObject({
+  profile: z.enum(["basic", "detail", "cinema"]),
+  engine: z.enum(["eevee", "cycles"]),
+  atmosphere: z.enum(["none", "mist", "dust", "both"]),
+  wind: z.number().min(0).max(1),
+  aperture: z.union([z.literal(0), z.number().min(1.4).max(16)]),
+  shutter: z.number().min(0).max(1),
+  actors: z.array(z.strictObject({
+    id: z.string().min(1).max(100),
+    rig: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+    asset: z.string().min(1).max(256).optional(),
+    label: z.string().min(1).max(120).optional(),
+  })).max(200).refine(items => new Set(items.map(item => item.id)).size === items.length, "同一人物只能绑定一次"),
+});
+export const submitFields = { direction: direction.optional(), bake: bakeOptionsSchema.optional(), ...jobFields, requestId: z.uuid().optional(), revision: z.number().int().nonnegative().optional(), frameTime: z.number().min(0).max(300).optional(), scene: sceneSchema, plan: planSchema, width: z.number().int().min(64).max(3840).multipleOf(2).optional(), height: z.number().int().min(64).max(3840).multipleOf(2).optional(), fps: z.number().int().min(1).max(60).optional() };
 
 

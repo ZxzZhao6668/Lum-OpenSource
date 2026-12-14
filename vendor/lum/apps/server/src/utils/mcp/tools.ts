@@ -154,7 +154,7 @@ export async function getMcpTools(): Promise<McpTool[]> {
         if (bytes.length > 20 * 1024 * 1024) throw new Error("文件不能超过20MB");
         await writeWorkspaceFile(source.path, bytes, args.exclusive);
       } else if (args.action === "mkdir") await mkdir(source.path);
-      else if (destination) await renameWorkspaceFile(source.path, destination.path);
+      else if (destination) await renameWorkspaceFile(source.path, destination.path, source.directory);
       else await removeWorkspaceFile(directory!, source.path, args.recursive);
     } finally { release(); }
     return { success: true };

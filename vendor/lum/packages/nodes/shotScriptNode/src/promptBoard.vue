@@ -2,7 +2,7 @@
   <div class="promptBoard">
     <header class="boardHeader">
       <el-checkbox :modelValue="allChecked" :indeterminate="checked.length > 0 && !allChecked" @change="toggleAll">全选</el-checkbox>
-      <span class="count">{{ document.shots.filter(shot => shot.imagePrompt && shot.videoPrompt).length }}/{{ document.shots.length }} 已合成</span>
+      <span class="count">{{ document.shots.filter(shot => shot.imagePrompt && shot.videoPrompt && !stale(shot)).length }}/{{ document.shots.length }} 已合成</span>
       <span class="spacer" />
       <el-radio-group v-model="mode" size="small">
         <el-radio-button value="smart">智能合成</el-radio-button>
@@ -31,16 +31,17 @@
         <strong>第 {{ index + 1 }} 镜</strong>
         <small>{{ shot.duration }}s · {{ shot.shotSize }}</small>
         <span class="summary">{{ shot.description }}</span>
-        <el-button size="small" :loading="busy.has(shot.id)" @click="emit('synthesize', [shot.id], mode)">重新合成提示词</el-button>
+        <el-button v-if="stale(shot)" size="small" type="warning" plain :disabled="running" @click="emit('confirm', shot)">已改稿 · 核对后沿用</el-button>
+        <el-button size="small" :disabled="running" :loading="busy.has(shot.id)" @click="emit('synthesize', [shot.id], mode)">重新合成提示词</el-button>
       </header>
       <div class="promptColumns">
         <label>
           <span>分镜提示词 <em v-if="shot.imagePrompt">已生成 · 自动保存</em></span>
-          <el-input v-model="shot.imagePrompt" type="textarea" :autosize="{ minRows: 4, maxRows: 12 }" placeholder="用于生成这一镜的分镜图" @input="emit('change')" />
+          <el-input v-model="shot.imagePrompt" :disabled="busy.has(shot.id)" type="textarea" :autosize="{ minRows: 4, maxRows: 12 }" placeholder="用于生成这一镜的分镜图" @input="emit('change')" />
         </label>
         <label>
           <span>视频运动提示词 <em v-if="shot.videoPrompt">已生成 · 自动保存</em></span>
-          <el-input v-model="shot.videoPrompt" type="textarea" :autosize="{ minRows: 4, maxRows: 12 }" placeholder="用于图生视频：出场角色、背景场景、动作、运镜、对白、参考图规则" @input="emit('change')" />
+          <el-input v-model="shot.videoPrompt" :disabled="busy.has(shot.id)" type="textarea" :autosize="{ minRows: 4, maxRows: 12 }" placeholder="用于图生视频：出场角色、背景场景、动作、运镜、对白、参考图规则" @input="emit('change')" />
         </label>
       </div>
     </article>
@@ -51,13 +52,13 @@
 import { computed, nextTick, ref, watch } from "vue";
 import { ElButton, ElCheckbox, ElInput, ElOption, ElOptionGroup, ElRadioButton, ElRadioGroup, ElSelect } from "element-plus";
 import { thinkingLevelLabels, type useTextModel } from "@lum/node-shared/useTextModel";
-import type { ShotDocument } from "./shotData";
+import type { Shot, ShotDocument } from "./shotData";
 
-const props = defineProps<{ document: ShotDocument; busy: Set<string>; running: boolean; focusShot?: string; textModel: ReturnType<typeof useTextModel> }>();
+const props = defineProps<{ document: ShotDocument; stale: (shot: Shot) => boolean; busy: Set<string>; running: boolean; focusShot?: string; textModel: ReturnType<typeof useTextModel> }>();
 const selectedKey = computed(() => { const model = props.textModel.selected.value; return model ? JSON.stringify([model.providerId, model.modelId]) : ""; });
-const emit = defineEmits<{ change: []; synthesize: [shotIds: string[], mode: "smart" | "concat"] }>();
+const emit = defineEmits<{ change: []; confirm: [shot: Shot]; synthesize: [shotIds: string[], mode: "smart" | "concat"] }>();
 const mode = ref<"smart" | "concat">("smart");
-const checked = ref<string[]>(props.document.shots.filter(shot => !shot.imagePrompt || !shot.videoPrompt).map(shot => shot.id));
+const checked = ref<string[]>(props.document.shots.filter(shot => props.stale(shot) || !shot.imagePrompt || !shot.videoPrompt).map(shot => shot.id));
 const allChecked = computed(() => props.document.shots.length > 0 && checked.value.length === props.document.shots.length);
 function toggle(id: string) { checked.value = checked.value.includes(id) ? checked.value.filter(item => item !== id) : [...checked.value, id]; }
 function toggleAll() { checked.value = allChecked.value ? [] : props.document.shots.map(shot => shot.id); }

@@ -6,6 +6,7 @@
           <h3 v-if="item.groupLabel" class="settingsGroupLabel">{{ item.groupLabel }}</h3>
           <button
             class="settingsItem"
+            :title="item.label"
             type="button"
             :aria-label="item.id === 'about' && hasDesktopUpdate ? `${item.label}，有新版本可用` : item.label"
             :aria-pressed="activePanel.id === item.id"
@@ -19,14 +20,15 @@
       </aside>
       <section class="content" :aria-label="activePanel.label" tabindex="0">
         <h2 class="panelTitle">{{ activePanel.label }}</h2>
-        <div class="panelContent">
+        <select v-model="activePanel" class="panelSelector" aria-label="设置分类">
+          <option v-for="item in settingsPanels" :key="item.id" :value="item">
+            {{ item.label }}{{ item.id === 'about' && hasDesktopUpdate ? ' · 有新版本可用' : '' }}
+          </option>
+        </select>
+        <div ref="panelContent" class="panelContent">
           <transition name="el-fade-in" mode="out-in">
             <keep-alive include="personalization">
-              <component
-                :is="activePanel.component"
-                v-bind="
-                  ['chineseClip', 'pluginMarket', 'languageModel', 'mediaModel', 'personalization', 'deviceLink', 'about'].includes(activePanel.id) ? { visible } : {}
-                " />
+              <component :is="activePanel.component" v-bind="panelProps" />
             </keep-alive>
           </transition>
         </div>
@@ -36,7 +38,7 @@
 </template>
 
 <script setup lang="ts">
-import { defineAsyncComponent, shallowRef } from "vue";
+import { computed, defineAsyncComponent, shallowRef, watch } from "vue";
 import { hasDesktopUpdate } from "@/stores/desktopUpdate";
 import { isLocalWorkspacePage, isMobile } from "@/lib/platform";
 import {
@@ -88,7 +90,24 @@ const settingsPanels = [
   { id: "about", label: "关于", icon: IconInfoCircle, component: defineAsyncComponent(() => import("./panels/about/index.vue")) },
 ];
 const activePanel = shallowRef(settingsPanels[0]!);
+const panelContent = shallowRef<HTMLElement>();
 const visible = defineModel<boolean>({ default: false });
+const startOnInstalledSkills = shallowRef(false);
+const panelProps = computed(() => {
+  const id = activePanel.value.id;
+  if (id === "general") return { onOpenSkills: openSkills };
+  if (id === "pluginMarket") return { visible: visible.value, startOnInstalledSkills: startOnInstalledSkills.value };
+  return ["chineseClip", "languageModel", "mediaModel", "personalization", "deviceLink", "about"].includes(id) ? { visible: visible.value } : {};
+});
+watch(activePanel, panel => {
+  if (panel.id !== "pluginMarket") startOnInstalledSkills.value = false;
+  panelContent.value?.scrollTo({ top: 0, behavior: "instant" });
+});
+
+function openSkills() {
+  startOnInstalledSkills.value = true;
+  openPanel("pluginMarket");
+}
 
 function openPanel(id: string) {
   const panel = settingsPanels.find(item => item.id === id);
@@ -104,18 +123,24 @@ defineExpose({ openPanel });
 <style lang="scss" scoped>
 .settings {
   display: grid;
-  grid-template-columns: 160px minmax(0, 1fr);
-  height: min(72vh, calc(100dvh - 140px));
+  grid-template-columns: clamp(156px, 19%, 192px) minmax(0, 1fr);
+  height: min(780px, 80dvh, calc(100dvh - 112px));
+  border-top: 1px solid var(--lum-line);
+  color: var(--lum-text);
+  --settingsSecondary: color-mix(in srgb, var(--lum-text) 22%, var(--lum-muted));
   overflow: hidden;
 
   .sidebar {
     min-height: 0;
     overflow-y: auto;
-    padding: 2px;
+    padding: 15px 12px 12px 0;
+    border-inline-end: 1px solid var(--lum-line);
+    scrollbar-width: thin;
+    overscroll-behavior: contain;
 
     .settingsGroupLabel {
-      margin: 14px 12px 6px;
-      color: var(--el-text-color-secondary);
+      margin: 16px 12px 5px;
+      color: var(--settingsSecondary);
       font-size: 12px;
       font-weight: 400;
       line-height: 1.5;
@@ -126,8 +151,10 @@ defineExpose({ openPanel });
       align-items: center;
       gap: 10px;
       width: 100%;
-      padding: 10px 12px;
-      margin-bottom: 4px;
+      padding: 9px 12px;
+      margin-bottom: 2px;
+      min-height: 37px;
+      transition: background var(--lum-motion-duration) var(--lum-ease);
       border: 0;
       border-radius: var(--el-border-radius-base);
       background: transparent;
@@ -139,6 +166,7 @@ defineExpose({ openPanel });
       .panelIcon {
         display: inline-flex;
         flex-shrink: 0;
+        color: var(--settingsSecondary);
       }
 
       > span {
@@ -151,12 +179,15 @@ defineExpose({ openPanel });
       }
 
       &[aria-pressed="true"] {
-        background: var(--el-color-primary-light-9);
-        color: var(--el-color-primary);
+        font-weight: 600;
+        background: var(--lum-accent-soft);
+        color: var(--lum-text);
+        .panelIcon { color: var(--lum-link); }
       }
 
       &:focus-visible {
-        outline: 2px solid var(--el-color-primary);
+        outline: 2px solid var(--lum-link);
+        outline-offset: -2px;
       }
     }
   }
@@ -166,14 +197,19 @@ defineExpose({ openPanel });
     flex-direction: column;
     min-height: 0;
     min-width: 0;
-    padding: 0 20px;
+    padding: 0 0 0 clamp(12px, 2vw, 24px);
     overflow: hidden;
 
     .panelTitle {
       flex-shrink: 0;
-      margin: 0 0 20px;
-      font-size: 18px;
+      margin: 0;
+      padding: 18px 4px;
+      font-size: 19px;
+      font-weight: 600;
+      line-height: 1.4;
     }
+
+    .panelSelector { display: none; }
 
     .panelContent {
       flex: 1;
@@ -181,9 +217,10 @@ defineExpose({ openPanel });
       overflow-x: hidden;
       overflow-y: auto;
       overscroll-behavior: contain;
-      padding-left: 5px;
-      padding-right: 5px;
-      padding-bottom: 50px;
+      padding: 3px 12px 24px 4px;
+      scrollbar-width: thin;
+      scrollbar-gutter: stable;
+      --el-text-color-secondary: var(--settingsSecondary);
 
       overflow-wrap: anywhere;
 
@@ -200,25 +237,26 @@ defineExpose({ openPanel });
   }
 
   @media (max-width: 700px) {
-    grid-template-columns: 44px minmax(0, 1fr);
-
-    .sidebar {
-      .settingsGroupLabel {
-        margin: 12px 0 6px;
-        text-align: center;
-      }
-
-      .settingsItem {
-        justify-content: center;
-        padding: 12px;
-        span {
-          display: none;
-        }
-      }
-    }
-
+    grid-template-columns: minmax(0, 1fr);
+    height: calc(100dvh - 116px);
+    .sidebar { display: none; }
     .content {
-      padding: 0 8px 0 16px;
+      padding: 0;
+      .panelTitle { display: none; }
+      .panelSelector {
+        flex: none;
+        display: inline-flex;
+        align-items: center;
+        margin: 12px 2px;
+        padding: 8px 12px;
+        color: var(--lum-text);
+        background: var(--lum-panel);
+        font: inherit;
+        font-weight: 600;
+        border: 1px solid var(--lum-line);
+        border-radius: var(--lum-control-radius);
+      }
+      .panelContent { padding-inline: 4px; scrollbar-gutter: auto; }
     }
   }
 }

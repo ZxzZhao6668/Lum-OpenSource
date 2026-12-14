@@ -18,8 +18,10 @@ import { getReadableFileMimeType } from "@/lib/documentFormats";
 import { readDocument } from "@/utils/documents";
 import { getMcpModelBinding, listMcpModelBindings, type McpModelBinding } from "@/utils/mcp/modelBindings";
 import { mcpChatApi, mcpChatProvider, streamMcpChat } from "@/utils/ai/mcpChat";
+import { codexTextProvider, listCodexTextModels } from "@/utils/ai/codexChat";
 
 export { fetchProviderModels } from "@/utils/ai/models";
+export { codexTextProvider, generateCodexMessage } from "@/utils/ai/codexChat";
 
 export const reasoningEffortsSchema = z.union([
   z.literal(false),
@@ -120,10 +122,11 @@ export function getConfiguredModel(providerId: string, modelId: string) {
   return { provider, model: { ...model, ...getModelReasoning(providerId, model, provider.protocol), contextWindow: limits.contextWindow, maxOutputTokens: limits.maxTokens }, baseUrl: baseUrl.href.replace(/\/+$/, "") };
 }
 
-export function listAiModels() {
+export async function listAiModels(includeCodex = false) {
+  const codex = includeCodex ? await listCodexTextModels() : [];
   const native = getConfiguredProviders().flatMap(item => {
     const parsed = providerSchema.extend({ id: z.string().min(1), label: z.string() }).safeParse(item);
-    if (!parsed.success) return [];
+    if (!parsed.success || parsed.data.id === codexTextProvider) return [];
     const provider = parsed.data;
     return provider.models.filter(model => model.id.trim()).map(model => {
       const limits = getModelLimits(provider.id, model);
@@ -139,7 +142,7 @@ export function listAiModels() {
     return { providerId: mcpChatProvider, providerLabel: "MCP", protocol: mcpChatApi, modelId: binding.id, label: binding.label,
       contextWindow: limits.contextWindow, maxOutputTokens: limits.maxTokens, reasoningLevels: [], family: binding.family, supportsTools: !!binding.inputs.tools };
   });
-  return withDefaultModels([...native, ...mcp], "language");
+  return withDefaultModels([...native, ...mcp, ...codex], "language");
 }
 
 const aiApis = {

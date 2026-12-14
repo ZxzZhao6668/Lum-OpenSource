@@ -1,5 +1,5 @@
 <template>
-  <el-dialog v-model="visible" title="工作区全文搜索" width="min(900px, calc(100vw - 32px))" alignCenter appendToBody
+  <el-dialog v-model="visible" class="documentDialog" title="工作区全文搜索" width="min(900px, calc(100vw - 32px))" alignCenter appendToBody
     :closeOnClickModal="false" :closeOnPressEscape="!replacing" :showClose="!replacing" @closed="onClosed">
     <div class="workspaceSearch">
       <form class="searchControls" @submit.prevent="search">
@@ -300,32 +300,39 @@ defineExpose({ open });
 
 <style scoped lang="scss">
 .workspaceSearch {
-  .searchControls, .replaceControls { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
-  .searchControls { .el-input { flex: 1; } }
-  .replaceControls { .el-input { flex: 1; } }
-  .searchScope, .searchCounts, .replaceNotice { color: var(--el-text-color-secondary); font-size: 12px; line-height: 1.6; margin: 8px 0; }
-  .searchStatus { margin: 10px 0; font-size: 13px; }
-  .previewHeader { display: flex; align-items: center; justify-content: space-between; margin-top: 14px; }
+  .searchControls, .replaceControls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 12px;
+    .el-input { flex: 1 1 200px; min-width: 0; }
+    .el-button { margin-left: 0; }
+  }
+  .searchScope, .searchCounts, .replaceNotice { color: var(--studio-muted); font-size: 12px; line-height: 1.65; margin: 8px 0; }
+  .searchStatus { margin: 10px 0; font-size: 13px; color: var(--studio-ink); }
+  .previewHeader { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; justify-content: space-between; margin-top: 14px; }
   .searchResults {
-    max-height: min(52vh, 560px); overflow: auto; margin-top: 12px; border-top: 1px solid var(--el-border-color-lighter);
+    max-height: min(52vh, 560px); overflow: auto; margin-top: 12px; overscroll-behavior: contain;
     .fileResult {
-      padding: 10px 0; border-bottom: 1px solid var(--el-border-color-lighter);
-      .fileHeader { display: flex; align-items: center; gap: 10px; padding: 0 8px; font-size: 12px;
-        .filePath { flex: 1; min-width: 0; overflow-wrap: anywhere; font-weight: 600; }
+      padding-bottom: 8px;
+      .fileHeader { display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 0 10px; font-size: 12px;
+        background: var(--studio-soft); color: var(--studio-muted); border-radius: 8px; border: 1px solid var(--studio-line);
+        .filePath { flex: 1; min-width: 0; overflow-wrap: anywhere; font-weight: 600; font-size: 13px; color: var(--studio-ink); }
         .savedStatus { color: var(--el-color-success); }
       }
       .fileNotice, .fileError { margin: 6px 8px; font-size: 12px; color: var(--el-color-warning); overflow-wrap: anywhere; }
       .fileError { color: var(--el-color-danger); }
       .matchResult {
-        .matchButton, .matchPreview { display: flex; width: 100%; gap: 10px; padding: 5px 8px; box-sizing: border-box; text-align: left; font: 12px/1.7 Consolas, monospace; }
-        .matchButton { border: 0; background: transparent; color: var(--el-text-color-primary); cursor: pointer;
-          &:hover { background: var(--el-fill-color-light); }
-          &:focus-visible { outline: 1px solid var(--el-color-primary); }
+        .matchButton, .matchPreview { display: flex; width: 100%; gap: 10px; padding: 7px 10px; box-sizing: border-box; text-align: left; font: 13px/1.7 Consolas, monospace; }
+        .matchButton { border: 0; border-radius: 6px; background: transparent; color: var(--studio-ink); cursor: pointer;
+          &:hover { background: var(--studio-hover); }
+          &:focus-visible { outline: 2px solid var(--studio-accent); outline-offset: -2px; }
           &:disabled { cursor: default; opacity: .6; }
         }
         .matchPosition { flex-shrink: 0; min-width: 48px; color: var(--el-text-color-secondary); }
         .matchSnippet, .previewLines { min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
-        mark { background: var(--el-color-warning-light-5); color: inherit; }
+        mark { background: var(--studio-tint); color: var(--studio-accent); font-weight: 600; border-radius: 3px; }
         .previewLines { flex: 1;
           .beforeLine { background: var(--el-color-danger-light-9); }
           .afterLine { background: var(--el-color-success-light-9); }

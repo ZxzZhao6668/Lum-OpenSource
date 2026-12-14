@@ -1,13 +1,27 @@
 import useWorkspaceFiles from "@/lib/workspaceFiles";
+import type { NodeImageRequest } from "@lum/nodes-scaffold/nodeAi";
+import { drawCameraGuide, type CameraDirection } from "./boardCameraDirection";
 import type { AssetMedia, AssetRecord, CameraCapture } from "./boardAssetCatalog";
+
+export type PickedReference = { label: string; sourceKey: string; image: AssetMedia | File };
 
 type Files = ReturnType<typeof useWorkspaceFiles>;
 export type CameraDraft = Omit<CameraCapture, "source" | "marked" | "crop" | "composite">;
-export async function storeAssetBlob(files: Files, blob: Blob, extension: string) {
+async function newAssetPath(files: Files, extension: string) {
   for (const folder of ["assets", "assets/storyboardRefs"]) {
     await files.mkdir(folder).catch(cause => { if (cause.response?.data?.data?.code !== "EEXIST") throw cause; });
   }
-  const path = "assets/storyboardRefs/" + crypto.randomUUID() + "." + extension;
+  return "assets/storyboardRefs/" + crypto.randomUUID() + "." + extension;
+}
+export async function copyAssetImage(files: Files, media: AssetMedia) {
+  const extension = /\.([a-z0-9]{1,10})$/i.exec(media.path)?.[1];
+  if (!extension) throw new Error("所选图片缺少文件扩展名");
+  const path = await newAssetPath(files, extension);
+  await files.copy(media.path, path);
+  return { path, mimeType: media.mimeType };
+}
+export async function storeAssetBlob(files: Files, blob: Blob, extension: string) {
+  const path = await newAssetPath(files, extension);
   await files.write(path, blob, true);
   return { path, mimeType: blob.type };
 }
@@ -25,6 +39,12 @@ function surface(width: number, height: number) {
 function saveCanvas(files: Files, canvas: HTMLCanvasElement) {
   return new Promise<Blob>((resolve, reject) => canvas.toBlob(blob => blob ? resolve(blob) : reject(new Error("无法保存图片")), "image/png"))
     .then(blob => storeAssetBlob(files, blob, "png"));
+}
+export async function attachCameraGuide(request: NodeImageRequest, direction: CameraDirection) {
+  const canvas = document.createElement("canvas");
+  drawCameraGuide(canvas, direction, request.ratio ?? "16:9");
+  const guide = await saveCanvas(useWorkspaceFiles(request.directory), canvas);
+  request.images = [...request.images ?? [], guide];
 }
 function validateStudioSheet(image: ImageBitmap, count: number) {
   const size = 96;
@@ -126,15 +146,6 @@ export function markCameraImage(files: Files, media: AssetMedia, view: CameraDra
     ctx.beginPath(); ctx.moveTo(tx*w,ty*h); ctx.lineTo(tx*w-head*Math.cos(angle-.5),ty*h-head*Math.sin(angle-.5));
     ctx.lineTo(tx*w-head*Math.cos(angle+.5),ty*h-head*Math.sin(angle+.5)); ctx.closePath(); ctx.fill();
     ctx.beginPath(); ctx.arc(px*w,py*h,head*.55,0,2*Math.PI); ctx.fill();
-    const cropW=Math.max(1,Math.round(bw*image.width)),cropH=Math.max(1,Math.round(bh*image.height));
-    const cropScale=Math.min(1,1800/Math.max(cropW,cropH));
-    const crop=surface(cropW*cropScale,cropH*cropScale);
-    crop.ctx.drawImage(image,x*image.width,y*image.height,cropW,cropH,0,0,crop.canvas.width,crop.canvas.height);
-    const rightWidth=Math.max(1,Math.min(w,Math.round(h*cropW/cropH)));
-    const sheet=surface(w+rightWidth,Math.max(h,Math.round(rightWidth*cropH/cropW)));
-    sheet.ctx.fillRect(0,0,sheet.canvas.width,sheet.canvas.height);
-    sheet.ctx.drawImage(canvas,0,0);
-    sheet.ctx.drawImage(crop.canvas,w,0,rightWidth,rightWidth*cropH/cropW);
-    return {marked:await saveCanvas(files,canvas),crop:await saveCanvas(files,crop.canvas),composite:await saveCanvas(files,sheet.canvas)};
+    return { marked: await saveCanvas(files, canvas) };
   });
 }

@@ -1,10 +1,11 @@
 import { computed, inject, provide, ref, shallowReactive, watch, onScopeDispose, type Ref, type InjectionKey } from "vue";
+import { useFilmMemory } from "@lum/node-shared/useFilmMemory";
 import { useNodeAi, type NodeImageRequest, type NodeMediaModel } from "@lum/nodes-scaffold/nodeAi";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 import { isBoardAssetPath, type BoardProject } from "./boardProject";
 import { adoptedRecord, assetReferenceName, newAssetEntry, type AssetEntry, type AssetRecord, type AssetMedia, type CameraCapture } from "./boardAssetCatalog";
-import { splitCharacterSheet, validateLookSheet } from "./boardAssetImages";
-import { createAssetImageRequest, newAssetGenerationRecord, type AssetImageSettings } from "./boardAssetRequest";
+import { attachCameraGuide, splitCharacterSheet, validateLookSheet } from "./boardAssetImages";
+import { createAssetImageRequest, newAssetGenerationRecord, prepareDirectedImage, type AssetImageSettings } from "./boardAssetRequest";
 
 export async function finishAssetRecord(directory:string,project:BoardProject,e:AssetEntry,record:AssetRecord,image:AssetMedia,imported=false) {
   const present = () => project.assetCatalog?.some(entry => entry.id === e.id && (imported || entry.records.some(item => item.id === record.id)));
@@ -43,6 +44,7 @@ const cameraBatchConcurrency = 2;
 
 type AssetJobs = {
   run: RunJob;
+  prepare: (entry: AssetEntry, model: NodeMediaModel, settings: AssetImageSettings) => ReturnType<typeof prepareDirectedImage>;
   generateImages: (entry: AssetEntry, model: NodeMediaModel, settings: AssetImageSettings) => Promise<AssetRecord[]>;
   isCameraQueued: (entryId: string) => boolean;
   startCameraBatch: (entries: AssetEntry[], model: NodeMediaModel, settings: AssetImageSettings, pendingSave: Promise<void>) => Promise<AssetBatchResult>;
@@ -60,6 +62,7 @@ export function useAssetJobs() {
 export function useAssetBatch() { return useAssetJobs().batch; }
 
 export function provideAssetJobs(directory:string,project:Ref<BoardProject|null>,persist:()=>Promise<void>){
+  const film = useFilmMemory();
   const ai=useNodeAi(),running=shallowReactive(new Map<string,Promise<void>>());
   const generatingEntries = shallowReactive(new Set<string>());
   const reservedCameras = shallowReactive(new Set<string>());
@@ -78,6 +81,14 @@ export function provideAssetJobs(directory:string,project:Ref<BoardProject|null>
     running.set(record.id,promise);
     return promise;
   };
+  function prepare(entry: AssetEntry, model: NodeMediaModel, settings: AssetImageSettings) {
+    const work = project.value;
+    if (!work) throw new Error("分镜作品尚未打开");
+    const target = "asset:" + entry.id;
+    const request = createAssetImageRequest(work, entry, model, directory, settings, film.art(target));
+    return prepareDirectedImage(request, model, entry.kind === "camera" ? entry.capture?.direction : undefined,
+      film.append, entry.name + "\n" + entry.prompt, target);
+  }
   async function generateImages(entry: AssetEntry, model: NodeMediaModel, settings: AssetImageSettings, ownsCameraReservation = false) {
     const work = project.value;
     const current = work?.assetCatalog?.find(item => item.id === entry.id);
@@ -88,13 +99,18 @@ export function provideAssetJobs(directory:string,project:Ref<BoardProject|null>
     }
     const count = settings.count ?? 1;
     if (!Number.isInteger(count) || count < 1 || count > 4) throw new Error("生图数量应为 1 到 4 张");
-    const request = createAssetImageRequest(work, current, model, directory, settings);
-    // ACT: 每张图独立提交及恢复，后续图片仅在即将提交时进入生成记录。
-    const planned = Array.from({ length: count }, () => newAssetGenerationRecord(current, request.prompt));
+    const { request, guide } = prepare(current, model, settings);
+    const capture = current.capture;
     const submitted: AssetRecord[] = [];
     const failures: string[] = [];
     generatingEntries.add(current.id);
     try {
+      if (guide) {
+        await attachCameraGuide(request, guide);
+        if (!live || project.value !== work || current.capture !== capture || current.capture?.direction !== guide) throw new Error("片场取景已变化，请重新确认");
+      }
+      // ACT: 每张图独立提交及恢复，后续图片仅在即将提交时进入生成记录。
+      const planned = Array.from({ length: count }, () => newAssetGenerationRecord(current, request.prompt));
       for (const next of planned) {
         if (!live || project.value !== work || !work.assetCatalog?.includes(current)) {
           throw new Error("资产已移除或分镜作品已切换");
@@ -241,6 +257,6 @@ export function provideAssetJobs(directory:string,project:Ref<BoardProject|null>
     if(work)for(const entry of work.assetCatalog??[])for(const r of entry.records)
       if(r.state==="pending")void run(entry,r).catch(()=>{});
   },{immediate:true});
-  provide(assetJobsKey,{run,generateImages,isCameraQueued,startCameraBatch,batch:{running:batchRunning,start}});
+  provide(assetJobsKey,{run,prepare,generateImages,isCameraQueued,startCameraBatch,batch:{running:batchRunning,start}});
   return computed(() => batchRunning.value || reservedCameras.size > 0 || generatingEntries.size > 0 || running.size > 0);
 }

@@ -1,13 +1,12 @@
 import { useEffect, useId, useImperativeHandle, useRef, useState, type Ref } from 'react';
 import { currentProjectId } from '../projects/projectIdentity';
-import { createProject, listWritingProjectChoices, loadProjectCover, openProject, requireOpenableProject, trashProject, type Project, type ProjectKind } from '../projects/projectStore';
+import { createProject, openProject, requireOpenableProject, trashProject, type Project } from '../projects/projectStore';
+import { listCanvasProjects, localCanvasId, localCanvasOpenedKey, type CanvasProject } from '../projects/canvasProjects';
+import { ProjectCover } from '../projects/projectCover';
 import { checkProjectCanvas, prepareWorkspaceNavigation } from './productionBridge';
 import './canvasProjectSwitcher.css';
 
-const localCanvasId = 'localProject';
 const legacyCanvasId = 'legacy';
-const localCanvasOpenedKey = 'lum:localCanvasOpenedAt';
-type CanvasProject = Pick<Project, 'id' | 'name' | 'openedAt'>;
 
 function isCurrentCanvas(id: string) {
   return id === currentProjectId || (!currentProjectId && (id === localCanvasId || id === legacyCanvasId));
@@ -15,21 +14,6 @@ function isCurrentCanvas(id: string) {
 
 function isTrashableCanvas(id: string) {
   return id !== localCanvasId && id !== legacyCanvasId;
-}
-
-function ProjectCover({ id }: { id: string }) {
-  const [cover, setCover] = useState<string>();
-  useEffect(() => {
-    if (id === localCanvasId) return;
-    let active = true;
-    void loadProjectCover(id).then(image => { if (active) setCover(image); }).catch(() => {});
-    return () => { active = false; };
-  }, [id]);
-  return <span className="canvasProjectCover">
-    {cover
-      ? <img src={cover} alt="" loading="lazy" decoding="async" onError={() => setCover(undefined)} />
-      : <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /></svg>}
-  </span>;
 }
 
 export type CoordinateProjectSwitch = (work: (saveWriting: () => Promise<void>) => Promise<void>) => Promise<void>;
@@ -58,7 +42,6 @@ export function CanvasProjectSwitcher({ projectName, ready, prepareSwitch, contr
   const [mode, setMode] = useState<'recent' | 'open' | 'create'>('recent');
   const [search, setSearch] = useState('');
   const [name, setName] = useState('');
-  const [kind, setKind] = useState<ProjectKind>('script');
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -72,18 +55,8 @@ export function CanvasProjectSwitcher({ projectName, ready, prepareSwitch, contr
     const request = ++refreshRequest.current;
     setLoading(true);
     try {
-      const writingProjects = await listWritingProjectChoices();
-      let localOpenedAt = 0;
-      try { localOpenedAt = Number(localStorage.getItem(localCanvasOpenedKey)) || 0; } catch { /* The canvas remains available. */ }
-      const choices = writingProjects.map(project => ({
-        id: project.id,
-        name: project.name,
-        openedAt: Math.max(project.openedAt || project.createdAt, project.id === legacyCanvasId ? localOpenedAt : 0),
-      }));
-      if (!choices.some(project => project.id === legacyCanvasId)) {
-        choices.push({ id: localCanvasId, name: '本地画布', openedAt: localOpenedAt });
-      }
-      if (request === refreshRequest.current) setProjects(choices.sort((a, b) => b.openedAt - a.openedAt));
+      const choices = await listCanvasProjects();
+      if (request === refreshRequest.current) setProjects(choices);
     } catch (error) {
       if (request === refreshRequest.current) setError(error instanceof Error ? error.message : String(error));
     } finally {
@@ -186,7 +159,7 @@ export function CanvasProjectSwitcher({ projectName, ready, prepareSwitch, contr
         if (target?.id === localCanvasId) location.assign('/?view=canvas');
         else if (target) await openProject(target.id, 'canvas');
         else {
-          const created = await createProject(name, kind);
+          const created = await createProject(name, 'script');
           setNewProject(created);
           await checkProjectCanvas(created.id);
           await openProject(created.id, 'canvas');
@@ -223,16 +196,13 @@ export function CanvasProjectSwitcher({ projectName, ready, prepareSwitch, contr
       </header>
       {trashTarget ? <form onSubmit={event => { event.preventDefault(); void confirmTrash(); }}>
         <p id={id + '-trash-description'}>
-          将「<strong>{trashTarget.name}</strong>」移入回收站？项目文件和内容会保留，可以从写作首页的回收站恢复。
+          将「<strong>{trashTarget.name}</strong>」移入回收站？项目文件和内容会保留，可以在「画布项目」的回收站中恢复。
         </p>
         <footer>
           <button ref={trashCancel} type="button" disabled={busy} onClick={cancelTrash}>取消</button>
           <button className="canvasProjectTrashConfirm" type="submit" disabled={busy}>移入回收站</button>
         </footer>
       </form> : mode === 'create' ? <form onSubmit={event => { event.preventDefault(); void switchProject(); }}>
-        <label>项目类型<select disabled={busy || !!newProject} value={kind} onChange={event => setKind(event.target.value as ProjectKind)}>
-          <option value="script">剧本</option><option value="novel">小说</option>
-        </select></label>
         <label>项目名称<input ref={nameInput} disabled={busy || !!newProject} value={name} onChange={event => setName(event.target.value)} required maxLength={120} /></label>
         <footer>
           <button type="button" disabled={busy} onClick={() => { setNewProject(undefined); setMode('recent'); setError(''); void refresh(); }}>取消</button>
@@ -248,9 +218,9 @@ export function CanvasProjectSwitcher({ projectName, ready, prepareSwitch, contr
             return <div className="canvasProjectRow" key={project.id}>
               <button type="button" className="canvasProjectCard" aria-current={current || undefined}
                 disabled={busy || current} onClick={() => void switchProject(project)}>
-                <ProjectCover id={project.id} />
+                <ProjectCover id={project.id} className="canvasProjectCover" />
                 <span><strong title={displayName}>{displayName}</strong>
-                  <small>{opened ? <>最近打开 <time dateTime={opened.toISOString()}>{opened.toLocaleString('zh-CN', { hour12: false })}</time></> : '尚未打开'}</small>
+                  <small>{opened ? <time dateTime={opened.toISOString()} title={'最近打开 ' + opened.toLocaleString('zh-CN')}>{opened.toLocaleString('zh-CN', { year:'numeric', month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit', hour12:false })}</time> : '尚未打开'}</small>
                 </span>
                 {current && <span className="canvasProjectCurrent">当前项目</span>}
               </button>
@@ -265,7 +235,7 @@ export function CanvasProjectSwitcher({ projectName, ready, prepareSwitch, contr
           {loading ? <p role="status">正在读取项目…</p> : !visible.length && <p>没有找到项目</p>}
         </div>
         <footer>
-          <button type="button" disabled={busy} onClick={() => { setName(''); setKind('script'); setNewProject(undefined); setError(''); setMode('create'); }}>新建项目</button>
+          <button type="button" disabled={busy} onClick={() => { setName(''); setNewProject(undefined); setError(''); setMode('create'); }}>新建项目</button>
           {mode === 'recent' && <button type="button" disabled={busy} onClick={() => setMode('open')}>打开已有项目</button>}
         </footer>
       </>}

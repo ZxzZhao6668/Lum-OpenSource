@@ -1,7 +1,7 @@
 import { linkAsset } from '../entities/assetLinkStore';
 export { parseScene } from "./sceneIdentity";
 import { db, ensureSeed, listEntities, type EntityRow } from "../data/db";
-import { createEpisodeDocument, readDocument, saveDocument } from "../writing/documentStore";
+import { createEpisodeDocument, DocumentStoreError, readDocument, saveDocument } from "../writing/documentStore";
 import { openScriptMenu } from "./scriptMenu";
 import { decodeText } from "./fileText";
 import { showToast } from "../ui/toast";
@@ -243,8 +243,9 @@ export function upgradeScript(root: HTMLElement, episodeId = "ep_001") {
   const reportFailure = (error: unknown) => {
     saveFailure = error;
     if (!alive()) return;
-    const message = error instanceof Error ? error.message : String(error);
-    status.textContent = `保存失败，草稿仍保留在编辑器中；请先导出备份，不会自动覆盖新版本。${message}`;
+    status.textContent = error instanceof DocumentStoreError && error.code === "CONFLICT"
+      ? "其他窗口已修改正文。当前草稿已保留，请导出本次编辑后刷新。"
+      : `保存失败，草稿仍保留在编辑器中。请先导出备份。${error instanceof Error ? error.message : String(error)}`;
     status.dataset.error = "";
     showToast("剧本保存失败：草稿已保留，请勿离开页面");
   };
@@ -988,6 +989,8 @@ export function upgradeScript(root: HTMLElement, episodeId = "ep_001") {
       const next = await readDocument(episodeId);
       assertAlive();
       if (composing || JSON.stringify(serialize()) !== before) throw new Error("读取期间发生编辑，保留当前草稿");
+      // A title or outline-only change must not disturb the script caret or undo stack.
+      if (snapshot?.revision === next.revision && JSON.stringify(snapshot.blocks) === JSON.stringify(next.blocks)) return;
       renderSnapshot(next);
     }),
     selectedBlockIds: () => {

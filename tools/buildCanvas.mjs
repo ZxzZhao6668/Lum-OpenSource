@@ -8,7 +8,11 @@ const env = { ...process.env, NODE_ENV: 'production', RAYON_NUM_THREADS: process
 
 function build(folder) {
   console.log('Building', folder);
-  const result = spawnSync(process.env.LUM_BUN_PATH || 'bun', ['run', 'build'], {
+  // Use the desktop build's Node runtime for the large TrumanMap and web bundles.
+  const useNode = folder === join(workspace, 'packages', 'nodes', 'trumanMap') || folder === join(workspace, 'apps', 'web');
+  const command = useNode ? process.execPath : process.env.LUM_BUN_PATH || 'bun';
+  const args = useNode ? ['--max-old-space-size=4096', 'node_modules/vite/bin/vite.js', 'build'] : ['run', 'build'];
+  const result = spawnSync(command, args, {
     cwd: folder, stdio: 'inherit', env,
   });
   if (result.error) throw result.error;

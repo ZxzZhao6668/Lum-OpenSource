@@ -352,6 +352,19 @@ watch(senderElement, (element, _previous, onCleanup) => {
     const copied = event.clipboardData?.getData("application/chat-nodes");
     if (copied) event.clipboardData?.setData("text/plain", getPromptText(JSON.parse(copied)));
   };
+  // ACT: 桌面端的多行直接输入会让浏览器自行拆行，XSender 1.4.6 无法同步行号。
+  // 用编辑器已有的纯文本粘贴路径处理换行和选区。只传本次输入，不读写系统剪贴板。
+  const insertLines = (event: InputEvent) => {
+    if (event.inputType !== "insertText" || event.isComposing || instance.chatEditor.isComposition ||
+      !event.cancelable || !event.data || !/[\r\n]/.test(event.data) || sender !== instance) return;
+    const content = new DataTransfer();
+    content.setData("text/plain", event.data);
+    const paste = new ClipboardEvent("paste", { clipboardData: content, cancelable: true });
+    if (!paste.clipboardData) return;
+    event.preventDefault();
+    editor.dispatchEvent(paste);
+  };
+  editor.addEventListener("beforeinput", insertLines, true);
   editor.addEventListener("copy", copyText);
   editor.addEventListener("cut", copyText);
   const updateMentionCursor = (event: KeyboardEvent | MouseEvent) => {
@@ -383,6 +396,7 @@ watch(senderElement, (element, _previous, onCleanup) => {
     releaseNodeFocus(instance);
     sender = undefined;
     closeMentionMenu();
+    editor.removeEventListener("beforeinput", insertLines, true);
     editor.removeEventListener("copy", copyText);
     editor.removeEventListener("cut", copyText);
     editor.removeEventListener("keyup", updateMentionCursor);

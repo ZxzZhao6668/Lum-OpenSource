@@ -7,6 +7,7 @@
         <el-select id="authorModel" v-model="modelKey" filterable :loading="loadingModels" :disabled="busy" aria-label="文本模型">
           <el-option v-for="model in models" :key="keyOf(model)" :value="keyOf(model)" :label="model.providerLabel + ' · ' + (model.label || model.modelId)" />
         </el-select>
+        <codexThinking v-model="thinkingLevel" :model="selectedModel" :disabled="busy || loadingModels" />
         <el-button :disabled="busy || loadingModels" @click="loadModels(true)">刷新模型</el-button>
       </div>
       <el-alert v-if="!loadingModels && !models.length && !error" type="info" title="请先在模型设置中配置文本模型，再刷新列表。" :closable="false" />
@@ -48,6 +49,9 @@ import { computed, defineAsyncComponent, onMounted, ref, shallowRef } from "vue"
 import axios from "axios";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { invalidateNodeModels, useNodeAi, type NodeAiModel } from "@lum/nodes-scaffold/nodeAi";
+import { defaultTextModel } from "@lum/node-shared/groupNodeModels";
+import { codexThinkingLevel } from "@lum/node-shared/useTextModel";
+import codexThinking from "@lum/node-shared/codexThinking";
 import { toolMetadataSchema } from "@lum/tools-scaffold/runtime";
 import saveFile from "@/lib/saveFile";
 import { installPluginFile } from "../../installPluginFile";
@@ -77,6 +81,7 @@ const hasSelection = ref(false);
 const error = ref("");
 const keyOf = (model: NodeAiModel) => JSON.stringify([model.providerId, model.modelId]);
 const selectedModel = computed(() => models.value.find(model => keyOf(model) === modelKey.value));
+const thinkingLevel = ref<string>();
 
 const skillPrompt = `制作一个可直接安装的 Lum 单文件 SKILL.md。第一行是 ---，YAML 前言必须有 name（不超过64字符的小写短横线英文标识）和 description（1至1024字符，说明何时使用），建议在 metadata 中提供 displayName 和字符串 version "1.0.0"。以 --- 结束前言，Markdown 正文包含可操作步骤和输出约定。不要依赖未提供的附件。`;
 const toolPrompt = `编写可直接安装的 Lum 服务端单文件 ESM JavaScript 工具插件。首行必须严格为 /*! lumTool:<单行 JSON 对象> */。元数据示例：
@@ -109,7 +114,7 @@ async function loadModels(refresh = false) {
   try {
     if (refresh) invalidateNodeModels("language");
     models.value = await ai.getModels();
-    const model = selectedModel.value ?? models.value.find(item => item.isDefault) ?? models.value[0];
+    const model = selectedModel.value ?? defaultTextModel(models.value);
     modelKey.value = model ? keyOf(model) : "";
   } catch (reason) {
     models.value = [];
@@ -141,6 +146,7 @@ async function generate() {
     const instruction = partial ? "只返回选区的替换文本，保留所需缩进及换行。" : "返回完整文件，不要外层代码围栏或解释。";
     const result = await ai.generate({
       providerId: model.providerId, modelId: model.modelId, signal: request.signal, requireComplete: true,
+      thinkingLevel: codexThinkingLevel(model, thinkingLevel.value),
       systemPrompt: [isSkill.value ? skillPrompt : toolPrompt, instruction].join("\n"),
       prompt: JSON.stringify({ request: prompt.value.trim(), ...(current ? { currentFile: current } : {}),
         ...(partial ? { selection: current.slice(start, end), start, end } : {}) }),

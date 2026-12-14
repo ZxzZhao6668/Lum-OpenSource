@@ -1,26 +1,8 @@
 import { IntlMessageFormat } from "intl-messageformat";
 import { escapeMessageText } from "./messageText.ts";
 export { escapeMessageText } from "./messageText.ts";
-import zhTw from "./locales/zhTw.json";
+import { catalogs } from "#catalogs";
 import en from "./locales/en.json";
-import ja from "./locales/ja.json";
-import ru from "./locales/ru.json";
-import vi from "./locales/vi.json";
-import th from "./locales/th.json";
-import ko from "./locales/ko.json";
-import hi from "./locales/hi.json";
-import id from "./locales/id.json";
-import ms from "./locales/ms.json";
-import fil from "./locales/fil.json";
-import bn from "./locales/bn.json";
-import ur from "./locales/ur.json";
-import ta from "./locales/ta.json";
-import te from "./locales/te.json";
-import mr from "./locales/mr.json";
-import pa from "./locales/pa.json";
-import ar from "./locales/ar.json";
-import fa from "./locales/fa.json";
-import tr from "./locales/tr.json";
 
 export type Locale = "zh-CN" | "zh-TW" | "en" | "ja" | "ru" | "vi" | "th" | "ko" | "hi"
   | "id" | "ms" | "fil" | "bn" | "ur" | "ta" | "te" | "mr" | "pa" | "ar" | "fa" | "tr";
@@ -35,7 +17,14 @@ export const supportedLocales: { code: Locale; name: string }[] = [
   { code: "te", name: "తెలుగు" }, { code: "mr", name: "मराठी" }, { code: "pa", name: "ਪੰਜਾਬੀ" },
   { code: "ar", name: "العربية" }, { code: "fa", name: "فارسی" }, { code: "tr", name: "Türkçe" },
 ];
-const catalogs: Record<string, Record<string, string>> = { "zh-TW": zhTw, en, ja, ru, vi, th, ko, hi, id, ms, fil, bn, ur, ta, te, mr, pa, ar, fa, tr };
+type Catalog = Record<string, string>;
+export type CatalogSources = Record<Exclude<Locale, "zh-CN">, Catalog | (() => Promise<{ default: Catalog }>)>;
+
+export async function prepareLocale(language: Locale) {
+  if (language === "zh-CN") return;
+  const source = catalogs[language];
+  if (typeof source === "function") catalogs[language] = (await source()).default;
+}
 let activeLocale: Locale = "zh-CN";
 const listeners = new Set<(locale: Locale) => void>();
 const formatters = new Map<string, IntlMessageFormat>();
@@ -92,8 +81,8 @@ export function translate(message: string | MessageDescriptor, values?: Record<s
   const renamed = source.includes("Toonflow") ? source.replaceAll("Toonflow", "Lum") : source;
   const id = renamed !== source && Object.hasOwn(en, renamed) ? renamed : source;
   const parameters = values ?? (typeof message === "string" ? undefined : message.values);
-  const catalog = Object.hasOwn(catalogs, language) ? catalogs[language] : undefined;
-  const translated = catalog && Object.hasOwn(catalog, id) && typeof catalog[id] === "string" ? catalog[id] : id;
+  const catalog = language !== "zh-CN" && Object.hasOwn(catalogs, language) ? catalogs[language] : undefined;
+  const translated = catalog && typeof catalog !== "function" && Object.hasOwn(catalog, id) && typeof catalog[id] === "string" ? catalog[id] : id;
   if (!parameters || !Object.keys(parameters).length) return translated;
   const format = (text: string) => {
     const cacheKey = `${language}\0${text}`;

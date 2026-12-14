@@ -37,6 +37,7 @@
         <option v-for="item in languageModels" :key="modelKey(item)" :value="modelKey(item)">{{ item.label }} · {{ item.providerLabel }}</option>
       </select>
       <p v-if="plan.languageModel.followDefaultModel">{{ languageModel?.label ?? "暂无可用语言模型" }}</p>
+      <codexThinking v-model="thinkingLevel" :model="languageModel" :disabled="disabled || modelsLoading" />
     </fieldset>
     <fieldset :disabled="disabled || modelsLoading">
       <legend>普通图片生成模型</legend>
@@ -79,6 +80,7 @@ import { computed } from "vue";
 import { ElButton, ElInputNumber } from "element-plus";
 import type { NodeAiModel, NodeMediaModel } from "@lum/nodes-scaffold/nodeAi";
 import type { MediaPromptSkill } from "@lum/node-shared/mediaPromptEditing";
+import codexThinking from "@lum/node-shared/codexThinking";
 import { imageWorkbenchLimits, type ImageWorkbenchState, type ImageWorkbenchModel, type ImageWorkbenchSkill } from "../imageWorkbench";
 import type { ImageWorkbenchTemplate } from "../imageWorkbenchTemplates";
 
@@ -97,6 +99,7 @@ const props = defineProps<{
   skillError: string;
 }>();
 const emit = defineEmits<{ loadSkills: []; loadModels: [] }>();
+const thinkingLevel = defineModel<string>("thinkingLevel");
 const skillLabel = computed(() => props.skills.find(item => item.id === props.plan.skill.id)?.name ?? props.plan.skill.id ?? "未采用 Skill");
 const modelKey = (item: { providerId: string; modelId: string }) => JSON.stringify([item.providerId, item.modelId]);
 const valueOf = (event: Event) => (event.target as HTMLSelectElement).value;

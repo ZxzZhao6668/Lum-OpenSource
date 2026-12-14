@@ -1,7 +1,7 @@
 import { bindShotAssets, shotAssetOptions } from "./boardAssetCatalog";
 import { createBoardShot, type BoardAsset, type BoardProject, type BoardScene, type BoardShot } from "./boardProject";
 import { mentionedBoardAssetIds } from "./boardScriptSources";
-import { fixedBoardSegments, parseBoardReply, readBoardSegments, type BoardFrame } from "./boardTimelineModel";
+import { fixedBoardSegments, hasFrameDirection, refillFrame, suspendForPromptChange, parseBoardReply, readBoardSegments, type BoardFrame } from "./boardTimelineModel";
 
 type StoryboardMode = "compose" | "script";
 export type StoryboardDirection = "story" | "action" | "fantasyAction" | "realisticAction";
@@ -75,14 +75,14 @@ function timingKeys(frames:BoardFrame[]) {
 }
 
 export function agentShotBoundaries(shot:BoardShot) {
-  if (shot.segments.some(hasPreview)) return timingKeys(shot.segments);
+  if (shot.segments.some(frame => hasPreview(frame) || hasFrameDirection(frame))) return timingKeys(shot.segments);
   if (shot.pace && shot.pace!=="ai") return timingKeys(fixedBoardSegments(shot.duration,shot.pace,shot.segments));
   return undefined;
 }
 
 export function agentShotBaseline(shot:BoardShot) {
   return JSON.stringify([shot.name,shot.prompt,shot.imagePrompt,shot.duration,shot.pace,shot.refs,shot.frames,
-    shot.segments.map(({id,from,to,scene,shotSize,camera,dialogue,cut,note})=>({id,from,to,scene,shotSize,camera,dialogue,cut,note}))]);
+    shot.segments]);
 }
 
 export function storyboardAgentAssets(project:BoardProject,shot?:BoardShot) {
@@ -137,12 +137,13 @@ function prepareShot(project:BoardProject,shot:BoardShot,draft:ReturnType<typeof
   merged.prompt=draft.prompt+(tags.length ? "\n参考资产："+tags.join("、") : "");
   const boundaries=agentShotBoundaries(shot);
   if (boundaries && (boundaries.length!==draft.rows.length || boundaries.some((row,i)=>row.from!==draft.rows[i]?.from || row.to!==draft.rows[i]?.to))) {
-    throw new Error("模型改变了已有时间边界，请重试。原有分镜预览仍然保留。");
+    throw new Error("模型改变了已有时间边界，请重试。原有分镜仍然保留。");
   }
   merged.segments=draft.rows.map(row=>{
     const old=shot.segments.find(frame=>frame.from===row.from && frame.to===row.to);
-    return old ? {...old,...row,id:old.id} : row;
+    return old ? refillFrame(old, row) : row;
   });
+  suspendForPromptChange(shot, merged);
   merged.pace=shot.pace ?? "ai";
   return {shot:merged,added:merged.refs.filter(id=>!shot.refs.includes(id)).length,
     unknown:wanted.filter(id=>!assetById.has(id)).length};

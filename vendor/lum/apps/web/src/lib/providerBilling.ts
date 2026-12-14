@@ -78,8 +78,10 @@ export function useProviderBalances() {
 
   function syncProviders() {
     const configs = settings.value.mediaProviderConfigs as Record<string, Record<string, unknown>> | undefined;
+    const a7wKey = configs?.a7w?.apiKey;
+    const a7wBound = typeof a7wKey === "string" && a7wKey.trim().length > 0;
     const previousEntries = new Map(providerBalances.value.map(entry => [entry.id, entry]));
-    providerBalances.value = providers.filter(item => item.supportsBalance).map(provider => {
+    providerBalances.value = providers.filter(item => item.supportsBalance && (item.id !== "a7w" || a7wBound)).map(provider => {
       const configKey = JSON.stringify(configs?.[provider.id] ?? {});
       const previous = previousEntries.get(provider.id);
       if (previous?.configKey === configKey) {

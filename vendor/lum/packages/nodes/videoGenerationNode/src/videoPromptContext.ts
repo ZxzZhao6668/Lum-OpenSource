@@ -1,6 +1,7 @@
 import { applyWritingSetupStyle } from "@lum/node-shared/writingSetup";
 import { getPromptText } from "@lum/node-shared/promptText";
-import { parseVideoContinuity } from "@lum/node-shared/videoContinuity";
+import { parseVideoContinuity, type VideoContinuity } from "@lum/node-shared/videoContinuity";
+import { normalizePerformance, type PreviousPerformance } from "@lum/node-shared/performance";
 import type { ReferenceMention } from "@lum/node-shared/useNodeReferences";
 import type { NodeInputValue } from "@lum/nodes-scaffold/runtime";
 import type { GraphNode } from "@vue-flow/core";
@@ -33,6 +34,53 @@ export function selectVideoReferences(prompt: string, inputs: NodeInputValue[], 
   });
   return {references: indexes.map(index => inputs[index]), prompt: prompt.replace(/\{\{ref\s+(\d+)\}\}/g, (_token, number: string) => `{{ref ${indexes.indexOf(Number(number) - 1) + 1}}}`)};
 }
+function adjacentVideo(node: GraphNode, nodes: GraphNode[], episodeId: string, shotId: string) {
+  const candidates = nodes.filter(candidate => candidate.id !== node.id && candidate.type === "remote-videoGenerationNode"
+    && candidate.data.writingProduction?.continuity?.episodeId === episodeId
+    && Array.isArray(candidate.data.writingProduction?.continuity?.shotIds)
+    && candidate.data.writingProduction.continuity.shotIds.includes(shotId));
+  const sameBatch = candidates.filter(candidate => node.data.writingProduction?.batchId && candidate.data.writingProduction?.batchId === node.data.writingProduction.batchId);
+  return sameBatch.length === 1 ? sameBatch[0] : candidates.length === 1 ? candidates[0] : undefined;
+}
+
+function adjacentPrompt(sibling: GraphNode | undefined, nodes: GraphNode[]) {
+  const prompt = sibling?.data.promptModel?.length ? getPromptText(sibling.data.promptModel, id => {
+    try { const [sourceId] = JSON.parse(decodeURIComponent(id)); return `[${nodes.find(source => source.id === sourceId)?.data.label ?? "失效引用"}]`; }
+    catch { return "[失效引用]"; }
+  }) : String(sibling?.data.prompt ?? "");
+  return prompt.replace(/\{\{ref\s+\d+\}\}/g, "[相邻镜头参考]");
+}
+
+export function readPreviousPerformance(node: GraphNode, nodes: GraphNode[]): (PreviousPerformance & {sourceId?: string}) | undefined {
+  const link = node.data.continuation;
+  const shot = node.data.shotSource;
+  let source: GraphNode | undefined;
+  let neighbor: VideoContinuity["previous"];
+  if (link) {
+    source = nodes.find(item => item.id !== node.id && item.id === link.sourceNodeId);
+    // 续写使用绑定时的原片。节点换片后不把新片的表演记录套到旧素材上。
+    if (!source || source.data.outputs?.[link.sourceHandleId]?.value?.url !== link.sourcePath) return;
+  } else if (shot) {
+    if (!node.parentNode || node.id !== shot.nodeId || !shot.previousShotId || !shot.previousNodeId || !shot.ownerId) return;
+    source = nodes.find(item => item.id === shot.previousNodeId && item.id !== node.id && item.parentNode === node.parentNode
+      && item.type === "remote-videoGenerationNode" && item.data.shotSource?.ownerId === shot.ownerId
+      && item.data.shotSource.nodeId === item.id && item.data.shotSource.shotId === shot.previousShotId);
+    if (!source) return;
+  } else {
+    const continuity = parseVideoContinuity(node.data.writingProduction?.continuity);
+    neighbor = continuity?.previous;
+    if (!continuity || !neighbor) return;
+    source = adjacentVideo(node, nodes, continuity.episodeId, neighbor.shotId);
+  }
+  return {
+    sourceId: source?.id,
+    id: JSON.stringify([source?.id, neighbor?.shotId, link?.previousShot?.referencePath ?? link?.sourcePath ?? source?.data.outputs?.video?.value?.url]),
+    label: String(source?.data.label || neighbor?.label || "上一镜"),
+    text: [neighbor?.text, adjacentPrompt(source, nodes).slice(0, 8000)].filter(Boolean).join("\n"),
+    direction: normalizePerformance(source?.data.performance),
+  };
+}
+
 export function readVideoPromptContext(node: GraphNode, nodes: GraphNode[], inputs: NodeInputValue[], mentions: ReferenceMention[], identityIds: string[]): VideoPromptContext {
   const prompt = readVideoPrompt(node, mentions);
   const continuity = parseVideoContinuity(node.data.writingProduction?.continuity);
@@ -57,15 +105,8 @@ export function readVideoPromptContext(node: GraphNode, nodes: GraphNode[], inpu
   }
   const neighbor = (item: NonNullable<typeof continuity>["previous"]) => {
     if (!item || !continuity) return;
-    const candidates = nodes.filter(candidate => candidate.id !== node.id && candidate.type === "remote-videoGenerationNode"
-      && candidate.data.writingProduction?.continuity?.episodeId === continuity.episodeId
-      && candidate.data.writingProduction?.continuity?.shotIds?.includes(item.shotId));
-    const sameBatch = candidates.filter(candidate => node.data.writingProduction?.batchId && candidate.data.writingProduction?.batchId === node.data.writingProduction.batchId);
-    const sibling = sameBatch.length === 1 ? sameBatch[0] : candidates.length === 1 ? candidates[0] : undefined;
-    const live = sibling?.data.promptModel?.length ? getPromptText(sibling.data.promptModel, id => {
-      try { const [sourceId] = JSON.parse(decodeURIComponent(id)); return `[${nodes.find(source => source.id === sourceId)?.data.label ?? "失效引用"}]`; }
-      catch { return "[失效引用]"; }
-    }) : String(sibling?.data.prompt ?? "").replace(/\{\{ref \d+\}\}/g, "[相邻镜头参考]");
+    const sibling = adjacentVideo(node, nodes, continuity.episodeId, item.shotId);
+    const live = adjacentPrompt(sibling, nodes);
     return {label: item.label, sameScene: item.sceneId === continuity.sceneId, text: `${item.text}${live ? `\n画布中的镜头提示词：\n${live.slice(0, 8000)}` : ""}`};
   };
   if (!continuity) warnings.push("没有相邻分镜资料，可在提示词中补充上一镜结束状态与下一镜起始要求");

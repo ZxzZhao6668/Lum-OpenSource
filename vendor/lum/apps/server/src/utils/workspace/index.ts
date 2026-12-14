@@ -15,6 +15,10 @@ export function isLocalWorkspaceRequest(req: Request) {
   return localAddress && localHost && sameOrigin && (req.get("x-lum-workspace") ?? req.get("x-toonflow-workspace")) === "1";
 }
 
+export function isLocalCodexRequest(req: Request) {
+  return getRuntimePlatform().local && isLocalWorkspaceRequest(req);
+}
+
 export async function resolveWorkspace(req: Request, path: string) {
   if (!isAbsolute(path)) throw Object.assign(new Error("工作目录必须是绝对路径"), { status: 400 });
   const directory = await realpath(path).catch((err: NodeJS.ErrnoException) => {

@@ -1,21 +1,29 @@
 <template>
-  <span ref="element" class="mentionThumbnail" aria-hidden="true" :aria-busy="preparingPreview" :title="preparingPreview ? '正在生成兼容预览…' : previewError || undefined">
+  <span ref="element" class="mentionThumbnail" :class="{ zoomable: zoomLabel }" :aria-hidden="zoomLabel ? undefined : true" :aria-busy="preparingPreview" :title="preparingPreview ? '正在生成兼容预览…' : previewError || undefined">
     <template v-if="mediaSrc && !failed && !preparingPreview && !previewError">
       <video v-if="thumbnail?.mimeType.startsWith('video/')" :src="mediaSrc" preload="auto" muted playsinline @loadeddata="handleLoaded" @error="handleError" />
       <img v-else :src="mediaSrc" alt="" draggable="false" @load="handleLoaded" @error="handleError" />
     </template>
     <slot v-else />
+    <template v-if="zoomLabel && thumbnail?.mimeType.startsWith('image/')">
+      <button type="button" class="zoomButton" :title="zoomLabel" :aria-label="zoomLabel" :disabled="!mediaSrc || failed || preparingPreview || !!previewError" @click.stop="zoomOpen = true">
+        <IconZoomIn :size="17" aria-hidden="true" />
+      </button>
+      <el-image-viewer v-if="zoomOpen && mediaSrc" :urlList="[mediaSrc]" teleported hideOnClickModal @close="zoomOpen = false" />
+    </template>
   </span>
 </template>
 
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { IconZoomIn } from "@tabler/icons-vue";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 import { useMediaPreview } from "@lum/node-shared/mediaPreview";
 
-const props = defineProps<{ thumbnail?: { url: string; mimeType: string }; directory?: string; globalAsset?: boolean }>();
+const props = defineProps<{ thumbnail?: { url: string; mimeType: string }; directory?: string; globalAsset?: boolean; zoomLabel?: string }>();
 const element = ref<HTMLElement>();
 const inView = ref(false);
+const zoomOpen = ref(false);
 const previewUrl = ref("");
 const { src: mediaSrc, preparing: preparingPreview, error: previewError, handleError, handleLoaded } = useMediaPreview(previewUrl, () => props.thumbnail?.mimeType.startsWith("video/") ? "video" : "image");
 const failed = ref(false);
@@ -27,7 +35,8 @@ onMounted(() => {
 });
 onBeforeUnmount(() => observer?.disconnect());
 
-watch([inView, () => props.thumbnail?.url, () => props.thumbnail?.mimeType, () => props.directory, () => props.globalAsset], async ([visible, path, mimeType, directory, globalAsset], _old, onCleanup) => {
+watch([() => inView.value || zoomOpen.value, () => props.thumbnail?.url, () => props.thumbnail?.mimeType, () => props.directory, () => props.globalAsset], async ([visible, path, mimeType, directory, globalAsset], _old, onCleanup) => {
+  zoomOpen.value = false;
   previewUrl.value = "";
   failed.value = false;
   if (!visible || !path) return;
@@ -63,5 +72,14 @@ watch([inView, () => props.thumbnail?.url, () => props.thumbnail?.mimeType, () =
   color: var(--el-text-color-secondary);
 
   img, video { width: 100%; height: 100%; object-fit: cover; pointer-events: none; }
+  &.zoomable { position: relative; }
+  .zoomButton {
+    position: absolute; top: 6px; left: 6px;
+    display: grid; place-items: center; width: 30px; height: 30px; padding: 0;
+    color: white; background: rgb(0 0 0 / 65%); border: 1px solid rgb(255 255 255 / 30%); border-radius: 6px; cursor: zoom-in;
+    &:hover:enabled { background: rgb(0 0 0 / 85%); }
+    &:focus-visible { outline: 2px solid white; outline-offset: 1px; }
+    &:disabled { opacity: .5; cursor: default; }
+  }
 }
 </style>

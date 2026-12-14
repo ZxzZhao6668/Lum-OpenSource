@@ -69,6 +69,8 @@ type TaskRecord = Omit<z.infer<typeof recordSchema>, "blobs" | "checkpoint"> & {
 type BlobReference = z.infer<typeof blobSchema>;
 type MediaTask = {
   key: string;
+  // 本机授权只在提交时传递，不保存到任务记录，也不从历史任务恢复。
+  allowCodexImage?: boolean;
   record: TaskRecord;
   blobs: BlobReference[];
   prepared?: { source: ProviderTaskData; data: ProviderTaskData; blobs: BlobReference[] };
@@ -338,7 +340,7 @@ async function execute(task: MediaTask, resume: boolean) {
         if (!input) return;
         if (input.sourceTaskId && record.canvasPath) return enhancementSourceAddress(record.cwd, { taskId: input.sourceTaskId, nodeId: input.sourceNodeId, canvasPath: record.canvasPath }, record.enhancement!.source);
       })
-      : await generateMedia(record.cwd, record.mediaType!, record.request!, task.controller!.signal, execution);
+      : await generateMedia(record.cwd, record.mediaType!, record.request!, task.controller!.signal, execution, !resume && task.allowCodexImage);
     await locked(task.key, async () => {
       if (record.state !== "running") return;
       record.state = "succeeded";
@@ -398,7 +400,7 @@ async function launch(task: MediaTask, resume: boolean, exclusive = false) {
   void execute(task, resume);
 }
 
-export async function start(cwd: string, taskId: string, mediaType: "image" | "video" | "audio", request: MediaGenerationRequest, owner: TaskOwner = {}) {
+export async function start(cwd: string, taskId: string, mediaType: "image" | "video" | "audio", request: MediaGenerationRequest, owner: TaskOwner = {}, allowCodexImage = false) {
   cwd = await realpath(cwd);
   const key = taskPath(cwd, taskId);
   const parsed = requestSchemas[mediaType].parse(request);
@@ -418,7 +420,7 @@ export async function start(cwd: string, taskId: string, mediaType: "image" | "v
       return snapshot(current);
     }
     const now = Date.now();
-    const task: MediaTask = { key, blobs: [], active: false, record: {
+    const task: MediaTask = { key, blobs: [], active: false, allowCodexImage, record: {
       version: 1, taskId, cwd, mediaType, request: parsed, ...owner, state: "running", createdAt: now, updatedAt: now, checkpoint: {},
     } };
     tasks.set(key, task);

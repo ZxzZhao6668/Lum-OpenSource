@@ -31,7 +31,7 @@ export type CanvasExportBundle = {
   sheet?: { file: File; label: string };
   script?: string;
   previs?: { file: File; label: string };
-  shots: { frame?: { file: File; label: string }; views?: { file: File; label: string }; clip?: { file: File; label: string } }[];
+  shots: { frame?: { file: File; label: string }; views?: { file: File; label: string }; clip?: { file: File; label: string }; cast?: import("./castExport").ShotCast }[];
 };
 
 const crcTable = (() => {

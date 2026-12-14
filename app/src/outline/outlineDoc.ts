@@ -88,7 +88,9 @@ export async function upgradeOutline(root: HTMLElement, episodeId = "ep_001", na
   let timer: ReturnType<typeof setTimeout> | null = null;
   let queue: Promise<void> = Promise.resolve();
   let saved = storedSerialized;
-  const initialState = JSON.stringify(state);
+  // The browser may normalize imported HTML. Compare local edits against the
+  // rendered baseline, but compare database writes against the untouched row.
+  let clean = "";
   let reloading = false;
   let isActive = () => false;
   const assertActive = () => {
@@ -104,17 +106,25 @@ export async function upgradeOutline(root: HTMLElement, episodeId = "ep_001", na
     const serialized = JSON.stringify(snapshot);
     const operation = queue.catch(() => {}).then(async () => {
       assertActive();
-      if (serialized === saved) return;
-      await saveDoc(KEY, snapshot);
-      saved = serialized;
+      if (serialized === saved) { clean = serialized; return; }
+      await db.transaction("rw", db.docs, async () => {
+        const latest = await loadDoc<State>(KEY);
+        assertActive();
+        if ((latest ? JSON.stringify(latest) : "") !== saved) {
+          throw new Error("其他窗口已修改大纲。当前草稿未被覆盖，请先导出备份，再刷新页面。");
+        }
+        await saveDoc(KEY, snapshot);
+      });
+      saved = clean = serialized;
       if(documentDate)documentDate.textContent=dateText(Date.now());
     });
     queue = operation;
     return operation;
   };
-  const saveInBackground = () => {
-    void save().catch(() => { if (isActive()) showToast("大纲保存失败，草稿已保留，请重试"); });
+  const reportFailure = (error: unknown) => {
+    if (isActive()) showToast(error instanceof Error ? error.message : "大纲保存失败，草稿已保留，请重试");
   };
+  const saveInBackground = () => { void save().catch(reportFailure); };
 
   const syncChrome = () => {
     const doc = state.docs[state.active];
@@ -186,12 +196,14 @@ export async function upgradeOutline(root: HTMLElement, episodeId = "ep_001", na
 
   saveBtn?.addEventListener("click", () => {
     void save().then(() => { if (isActive()) showToast("大纲已保存"); })
-      .catch(() => { if (isActive()) showToast("大纲保存失败，草稿已保留，请重试"); });
+      .catch(reportFailure);
   });
 
-  render();
+  const renderSaved = () => { render(); capture(); clean = JSON.stringify(state); };
+  const hasUnsavedChanges = () => { capture(); return JSON.stringify(state) !== clean; };
+  renderSaved();
   isActive = registerContentEditor(editor, {
-    hasUnsavedChanges() { capture(); return JSON.stringify(state) !== (saved || initialState); },
+    hasUnsavedChanges,
     async flush() {
       assertActive();
       do { await save(); capture(); } while (JSON.stringify(state) !== saved);
@@ -199,24 +211,28 @@ export async function upgradeOutline(root: HTMLElement, episodeId = "ep_001", na
     },
     async reload() {
       assertActive();
-      capture();
-      if (JSON.stringify(state) !== saved) throw new Error("大纲仍有未保存草稿，请先保存再刷新");
+      if (hasUnsavedChanges()) throw new Error("大纲仍有未保存草稿，请先保存再刷新");
       cancelTimer();
       reloading = true;
       try {
         await queue;
         const latest = await loadDoc<State>(KEY);
         assertActive();
-        capture();
-        if (JSON.stringify(state) !== saved) throw new Error("刷新期间大纲发生编辑，已保留草稿");
+        if (hasUnsavedChanges()) throw new Error("刷新期间大纲发生编辑，已保留草稿");
+        if ((latest ? JSON.stringify(latest) : "") === saved) return;
         if (!latest?.docs?.length) throw new Error("大纲数据不存在或无效，已保留当前内容");
+        saved = JSON.stringify(latest);
         state = latest;
         state.active = Math.max(0, Math.min(state.docs.length - 1, state.active | 0));
-        saved = JSON.stringify(state);
-        render();
+        renderSaved();
       } finally { reloading = false; }
     },
   });
-  const exportButton=action('导出大纲 TXT',async()=>{await save();const text=state.docs.map(doc=>`${doc.title}\n\n${new DOMParser().parseFromString(doc.html,'text/html').body.textContent}`).join('\n\n');downloadText('大纲.txt',text);});
+  const exportButton=action('导出大纲 TXT',()=>{
+    capture();
+    const text=state.docs.map(doc=>`${doc.title}\n\n${new DOMParser().parseFromString(doc.html,'text/html').body.textContent}`).join('\n\n');
+    downloadText('大纲.txt',text);
+    saveInBackground();
+  });
   actions?.append(exportButton);
 }

@@ -4,7 +4,7 @@ import { createAiSceneDraft, defaultHumanInstruction, heightFromPosition, localE
 import { treeBrushAssets } from "./sceneBrushAssets";
 import { readTerrain } from "./aiTerrain";
 import { getObjectBrushCapabilities } from "./aiPlacement";
-import { createSceneObject, getObjectGravityEnabled, type SceneAnchor, type SceneAsset, type SceneDocument, type SceneObject } from "./sceneDocument";
+import { createSceneObject, getObjectGravityEnabled, isPerson, type SceneAnchor, type SceneAsset, type SceneDocument, type SceneObject } from "./sceneDocument";
 import { parseSceneDocument } from "./sceneValidation";
 import { modelSchema } from "./modelGeometry";
 import { getTerrainHeight, getTerrainWaterLevel, resizeTerrainWaterColors, terrainWaterColor } from "./terrainModel";
@@ -447,6 +447,11 @@ export function createHolodeckDraft(options: DraftOptions) {
         if (object.height === undefined && previous.height !== undefined) object.height = previous.height;
         if (object.gravityEnabled === undefined && previous.gravityEnabled !== undefined) object.gravityEnabled = previous.gravityEnabled;
       }
+      // 角色图和定位色由用户确认，AI 快照只能沿用同一个人物已有的绑定。
+      if (previous?.actorBinding && isPerson(object.asset)) {
+        object.actorBinding = { ...previous.actorBinding };
+        object.color = previous.color;
+      } else delete object.actorBinding;
       const known = catalog.get(object.asset.id);
       if (!known || assetIdentity(known) !== assetIdentity(object.asset)) throw new Error(`资产 ${object.asset.id} 未登记或已被替换，请先使用真实资产库或 worldImportAsset`);
       object.asset = clone(known);

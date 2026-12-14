@@ -23,7 +23,7 @@ const router = createRouter({
       component: () => import("@/pages/home/index.vue"),
       beforeEnter: async (to) => {
         useWorkspaceStore().activateEmbeddedProject(await prepareEmbeddedWorkspace(embeddedProjectId()));
-        return { path: "/workspace", query: { linkedProject: "1", ...(to.query.panel === "storyboard" ? { panel: "storyboard" } : {}) }, replace: true };
+        return { path: "/workspace", query: { linkedProject: "1", ...(to.query.panel === "storyboard" || to.query.panel === "writing" ? { panel: to.query.panel } : {}) }, replace: true };
       },
     },
     {

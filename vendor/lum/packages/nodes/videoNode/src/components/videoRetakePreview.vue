@@ -1,6 +1,6 @@
 <template>
   <div class="previewPane" @keydown.stop>
-    <div class="previewGrid" :class="{ paired: !!candidateSrc }">
+    <div class="previewGrid" :class="{ paired: !!candidateSrc, expanded }">
       <figure>
         <figcaption>原片</figcaption>
         <video v-if="sourceSrc" :key="sourceSrc" ref="original" :src="sourceSrc" preload="metadata" playsinline :muted="!!candidateSrc && audioSide !== 'original'" aria-label="原片预览" @loadedmetadata="sync" @timeupdate="readTime" @waiting="hold" @ended="pause" @error="mediaError = '当前浏览器无法解码原片'" />
@@ -24,6 +24,20 @@
         </select>
       </label>
     </div>
+    <div v-if="candidateSrc" class="previewControls">
+      <el-button size="small" :aria-pressed="expanded" @click="expanded = !expanded">{{ expanded ? "收起对比" : "放大对比" }}</el-button>
+      <el-button size="small" :disabled="!ready" @click="jump(0)">入点</el-button>
+      <template v-if="frameStep">
+        <el-button size="small" :disabled="!ready || offset <= 0" title="按原片平均帧率近似步进" @click="jump(offset-frameStep)">上一帧</el-button>
+        <el-button size="small" :disabled="!ready || offset >= lastFrame" title="按原片平均帧率近似步进" @click="jump(Math.min(offset+frameStep,lastFrame))">下一帧</el-button>
+        <el-button size="small" :disabled="!ready" title="按原片平均帧率估算末帧" @click="jump(lastFrame)">末帧</el-button>
+      </template>
+      <label>速度
+        <select v-model.number="speed" aria-label="对比播放速度">
+          <option v-for="rate in [0.25, 0.5, 1]" :key="rate" :value="rate">{{ rate }}×</option>
+        </select>
+      </label>
+    </div>
     <div v-if="sourceSrc && !playbackRange" class="thumbnailRail" aria-label="原片时间轴">
       <button v-for="frame in frames" :key="frame.time" type="button" :title="`${frame.time.toFixed(3)} 秒`" :aria-label="`预览原片 ${frame.time.toFixed(3)} 秒`" @click="jump(frame.time)">
         <img :src="frame.url" alt="" />
@@ -44,12 +58,15 @@ import type { VideoRetakeTimes } from "../videoRetake";
 const props = defineProps<{
   sourceSrc: string;
   sourceDuration: number;
+  frameRate: number;
   selection?: VideoRetakeTimes;
   candidateSrc?: string;
   candidateStart?: number;
   playbackRange?: VideoRetakeTimes;
 }>();
 const original = ref<HTMLVideoElement>();
+const expanded = defineModel<boolean>("expanded", {default: false});
+const speed = ref(1);
 const alternative = ref<HTMLVideoElement>();
 const offset = ref(0);
 const playing = ref(false);
@@ -61,6 +78,17 @@ const frames = ref<{ time: number; url: string }[]>([]);
 const sampling = ref(false);
 const thumbnailError = ref("");
 const duration = computed(() => Math.max(0, props.playbackRange ? props.playbackRange.end - props.playbackRange.start : props.sourceDuration));
+const frameStep = computed(() => props.frameRate > 0 ? 1 / props.frameRate : 0);
+const lastFrame = computed(() => Math.max(0, duration.value-frameStep.value));
+function syncSpeed() {
+  if (original.value) original.value.playbackRate = speed.value;
+  if (alternative.value) alternative.value.playbackRate = speed.value;
+}
+watch(speed, syncSpeed);
+watch(() => props.candidateSrc, () => {
+  expanded.value = false;
+  speed.value = 1;
+});
 const ready = computed(() => sourceReady.value && (!props.candidateSrc || candidateReady.value) && duration.value > 0 && !mediaError.value);
 let playRevision = 0;
 
@@ -78,6 +106,7 @@ function seek(element: HTMLVideoElement | undefined, time: number) {
 }
 
 function sync() {
+  syncSpeed();
   sourceReady.value = !!original.value?.videoWidth;
   candidateReady.value = !!alternative.value?.videoWidth;
   seek(original.value, (props.playbackRange?.start ?? 0) + offset.value);
@@ -194,7 +223,7 @@ onBeforeUnmount(() => {
   release(original.value);
   release(alternative.value);
 });
-defineExpose({ jump, pause });
+defineExpose({ jump, pause, ready });
 </script>
 
 <style scoped>
@@ -205,6 +234,8 @@ defineExpose({ jump, pause });
 figcaption { font-size: 12px; margin-bottom: 4px; }
 video { display: block; width: 100%; height: clamp(112px, 28vh, 270px); background: #14171b; border-radius: 6px; object-fit: contain; }
 .paired video { height: clamp(100px, 23vh, 220px); }
+.paired.expanded video { height: clamp(180px, 48vh, 490px); }
+.previewControls .el-button + .el-button { margin-left: 0; }
 .previewControls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 12px; }
 .previewControls input { flex: 1 0 100px; min-width: 0; }
 .previewControls select { color: var(--el-text-color-primary); background: var(--el-bg-color); }

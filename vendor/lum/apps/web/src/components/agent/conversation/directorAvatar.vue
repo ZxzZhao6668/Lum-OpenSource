@@ -12,18 +12,25 @@ import narrativePortraitsUrl from "./directorPortraits/narrative.png";
 import genrePortraitsUrl from "./directorPortraits/genre.png";
 import productionPortraitsUrl from "./directorPortraits/production.png";
 import deliveryPortraitsUrl from "./directorPortraits/delivery.png";
+import crewIconsUrl from "./directorPortraits/crew.webp";
 
-// Each portrait sheet has three columns and two rows, with the last cell unused.
+// 每张图集固定三列。岗位图标有三行，原有导演肖像有两行。
 const portraitSheets = [
+  { url: crewIconsUrl, ids: ["filmCrew", "screenwriter", "scriptDoctor", "cameraDirector", "characterDirector", "artDirector", "continuitySupervisor", "filmEditor", "filmReviewer"] },
   { url: narrativePortraitsUrl, ids: ["realistDrama", "verticalDrama", "dialoguePerformance", "documentaryInterview", "mysteryThriller"] },
   { url: genrePortraitsUrl, ids: ["atmosphericHorror", "lightComedy", "romanticDrama", "historicalDrama", "easternFantasy"] },
   { url: productionPortraitsUrl, ids: ["scienceFiction", "actionSpectacle", "animationStoryboard", "largeScaleScenes", "virtualSetCoverage"] },
   { url: deliveryPortraitsUrl, ids: ["longTakeBlocking", "productCommercial", "musicVideoRhythm", "continuityReview", "videoPromptDirection"] },
 ];
-const directorPortraits = new Map<string, CSSProperties>(portraitSheets.flatMap(({ url, ids }) => ids.map((id, index) => [
-  id,
-  { backgroundImage: `url("${url}")`, backgroundPosition: `${(index % 3) * 50}% ${Math.floor(index / 3) * 100}%` },
-] as const)));
+const directorPortraits = new Map<string, CSSProperties>();
+for (const { url, ids } of portraitSheets) {
+  const rows = Math.ceil(ids.length / 3);
+  ids.forEach((id, index) => directorPortraits.set(id, {
+    backgroundImage: `url("${url}")`,
+    backgroundSize: `300% ${rows * 100}%`,
+    backgroundPosition: `${(index % 3) * 50}% ${Math.floor(index / 3) * 100 / Math.max(rows - 1, 1)}%`,
+  }));
+}
 </script>
 
 <script setup lang="ts">
@@ -52,7 +59,6 @@ const portrait = computed(() => directorPortraits.get(props.directorId));
     width: 100%;
     height: 100%;
     background-repeat: no-repeat;
-    background-size: 300% 200%;
   }
 
   .directorLogo { width: 84%; height: 84%; object-fit: contain; pointer-events: none; }

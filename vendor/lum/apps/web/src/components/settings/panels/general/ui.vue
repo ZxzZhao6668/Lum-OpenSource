@@ -1,6 +1,5 @@
 <template>
   <div class="ui">
-    <p class="intro">让创作空间更合你的习惯，修改会自动保存。</p>
     <lumAppearance />
 
     <section v-if="isMobile" class="settingSection" aria-labelledby="mobileScaleTitle">
@@ -206,7 +205,6 @@ function changeTheme(value: string) {
   flex-direction: column;
   gap: 24px;
 
-  .intro,
   .description {
     margin: 0;
     color: var(--el-text-color-secondary);

@@ -93,7 +93,7 @@
         <div ref="monitorDock" class="monitorDock" :class="{stageMonitorDock:virtualStage && stageView!=='camera'}" :style="virtualStage && stageView!=='camera' && monitorPosition ? {left:monitorPosition.x+'px',top:monitorPosition.y+'px',bottom:'auto'} : undefined">
           <div v-if="virtualStage && stageView!=='camera'" class="monitorDragBar"><button class="monitorDragHandle" aria-label="拖动监看窗口" title="拖动移动，方向键微调，双击复位" @pointerdown="beginMonitorDrag" @pointermove="moveMonitorDrag" @pointerup="endMonitorDrag" @pointercancel="cancelMonitorDrag" @lostpointercapture="cancelMonitorDrag" @keydown.stop="moveMonitorWithKeys" @dblclick="monitorPosition=undefined">⠿ 取景监看</button><button aria-label="隐藏监看窗口" @click="monitorFolded=true">×</button></div>
           <div class="monitorWrap" :style="{ aspectRatio: `${renderWidth} / ${renderHeight}` }"><canvas ref="monitorCanvas" tabindex="0" aria-label="镜头实际取景监看" @contextmenu.prevent @wheel.prevent="stageView==='camera' && observerWheel($event)" @pointerdown="stageView==='camera' && pointerDown($event)" @pointermove="stageView==='camera' && pointerMove($event)" @pointerup="stageView==='camera' && pointerUp($event)" @pointercancel="pointerCancel" @lostpointercapture="lostPointer" /><div v-if="virtualStage && monitorGrid" ref="monitorGridElement" class="monitorGrid" aria-hidden="true"></div><span class="canvasLabel">{{ monitorName }} · {{ renderWidth }}×{{ renderHeight }} · {{ currentTime.toFixed(2) }} 秒</span></div>
-          <div v-if="virtualStage" v-show="!monitorFolded" class="monitorTools" aria-label="取景与导出"><label>画幅<select aria-label="监看画幅" @change="setAspect(($event.target as HTMLSelectElement).value)"><option value="16:9">16:9 横屏</option><option value="9:16">9:16 竖屏</option><option value="1:1">1:1 方形</option><option value="4:3">4:3</option><option value="2.39:1">2.39:1 宽银幕</option></select></label><button :aria-pressed="monitorGrid" @click="monitorGrid=!monitorGrid">构图网格</button><button :disabled="busy" aria-label="下载当前帧 PNG" @click="captureFrame(false)">下载 PNG</button><button :disabled="busy" aria-label="当前帧加入画布" @click="captureFrame(true)">加入画布</button><button aria-label="隐藏取景工具" @click="monitorFolded=true">⌄ 收起监看</button></div>
+          <div v-if="virtualStage" v-show="!monitorFolded" class="monitorTools" aria-label="取景与导出"><label>画幅<select aria-label="监看画幅" :value="monitorAspect" @change="setAspect(($event.target as HTMLSelectElement).value)"><option value="" disabled>自定义</option><option value="16:9">16:9 横屏</option><option value="9:16">9:16 竖屏</option><option value="1:1">1:1 方形</option><option value="4:3">4:3</option><option value="2.39:1">2.39:1 宽银幕</option></select></label><button :aria-pressed="monitorGrid" @click="monitorGrid=!monitorGrid">构图网格</button><button :disabled="busy" aria-label="下载当前帧 PNG" @click="captureFrame(false)">下载 PNG</button><button :disabled="busy" aria-label="当前帧加入画布" @click="captureFrame(true)">加入画布</button><button aria-label="隐藏取景工具" @click="monitorFolded=true">⌄ 收起监看</button></div>
         </div>
       </main>
       <aside v-show="!virtualStage || (['properties','output'].includes(stagePane) && !aiOpen && !terrainOpen)" class="propertyPanel"><div v-if="virtualStage" class="panelTitle"><strong>{{ stagePane==='output' ? '拍摄与导出' : '对象与机位' }}</strong><button aria-label="收起属性面板" @click="rightFolded=true">›</button></div><div v-show="!virtualStage || stagePane==='properties'">
@@ -104,6 +104,23 @@
           <label v-for="axis in axes" :key="axis">位置 {{ axis }}<input type="number" step="0.1" :disabled="!!selectedObject.attachment" :value="selectedObject.position[axis]" @change="setObjectPosition(axis, Number(($event.target as HTMLInputElement).value))" /></label>
           <label>朝向（度）<input type="number" step="5" :disabled="!!selectedObject.attachment" :value="Math.round((selectedObject.rotation?.rotationY ?? 0) * 180 / Math.PI)" @change="rotateObject(Number(($event.target as HTMLInputElement).value))" /></label>
           <label>主色<input type="color" :value="selectedObject.material.color" @change="setObjectColor(($event.target as HTMLInputElement).value)" /></label>
+          <details class="surfaceEditor">
+            <summary>替换材质</summary>
+            <p v-if="usesCustomRig">已使用 GLB。切换「电影彩模」可使用模型自带材质，切回「精细白模」可转为粘土材质。更换 GLB 请展开「角色绑定」。</p>
+            <template v-else>
+              <p v-if="selectedObject.stageRole === 'environment'">场景材质对全部布景生效，主色仍按物体设置。</p>
+              <p v-else-if="selectedObject.objType === 'mannequin'">内置人物的主色、粗糙度和金属度作用于服装，电影彩模可显示配色。</p>
+              <div class="buttonRow">
+                <button v-for="finish in materialFinishes" :key="finish.name" type="button" :disabled="busy || selectedObject.locked" @click="replaceSurface(finish)">{{ finish.name }}</button>
+              </div>
+              <label v-for="part in materialFields" :key="part.id">{{ part.name }}
+                <input type="number" min="0" max="1" step=".05" :disabled="busy || selectedObject.locked" :value="surfaceValue(part.id)" @change="replaceSurface({[part.id]:Number(($event.target as HTMLInputElement).value)})" />
+              </label>
+            </template>
+            <div class="buttonRow" v-if="settings.profile !== 'cinema'">
+              <button :disabled="busy" type="button" @click="settings.profile='cinema'">切换到电影彩模</button>
+            </div>
+          </details>
           <template v-if="virtualStage && selectedObject.objType !== 'mannequin'">
             <label>人物持物<select :value="selectedObject.attachment?.objectId || ''" @change="attachProp(($event.target as HTMLSelectElement).value)"><option value="">独立摆放</option><option v-for="actor in draft.scene.objectList.filter(item => item.objType === 'mannequin')" :key="actor.threeJsonId" :value="actor.threeJsonId">{{ actor.name }}</option></select></label>
             <template v-if="selectedObject.attachment"><label>手部<select :value="selectedObject.attachment.joint" @change="setPropHand(($event.target as HTMLSelectElement).value)"><option value="rightWrist">右手</option><option value="leftWrist">左手</option></select></label><label v-for="axis in axes" :key="axis">手部偏移 {{ axis }}<input type="number" step=".02" :value="selectedObject.attachment.offset[axis]" @change="setPropOffset(axis,Number(($event.target as HTMLInputElement).value))" /></label><p>道具随手部动作运动。持物人物使用整场编辑；暂不模拟抓握或布料碰撞。</p></template>
@@ -112,10 +129,19 @@
           <div class="buttonRow"><button :disabled="busy" @click="toggleObjectLock">{{ selectedObject.locked ? '解锁' : '锁定' }}</button><button :disabled="busy" @click="duplicateObject">复制</button><button :disabled="busy || selectedObject.locked" @click="deleteObject">删除</button></div>
           <label>整体大小<input type="number" min=".1" max="20" step=".1" :value="selectedObject.scale?.scaleY ?? 1" @change="scaleObject(Number(($event.target as HTMLInputElement).value))" /></label><button :disabled="terrainOpen || busy" @click="selectedObject.objType==='mannequin' && virtualStage ? openCharacterChat() : (scenarioMode=false, aiOpen=true)">{{ selectedObject.objType==='mannequin' && virtualStage ? 'AI 路线与动作' : '用 AI 修改所选对象' }}</button>
           <template v-if="selectedObject.objType === 'mannequin'">
-            <label>造型<select :value="selectedObject.appearance?.style || 'none'" @change="setCostume(($event.target as HTMLSelectElement).value)"><option value="none">素色人偶</option><option value="robe">古装长袍</option><option value="modern">现代便装</option></select></label><h3>动作库</h3>
+            <stageCasting :key="selectedObject.threeJsonId" :actorId="selectedObject.threeJsonId" :cast="actorBindings.get(selectedObject.threeJsonId)" :disabled="busy" :readImage="readCastImage" :uploadRig="uploadRig" @update="saveCast" @pending="bindingBusy = $event" />
+            <label>造型<select :value="selectedObject.appearance?.style || 'none'" @change="setCostume(($event.target as HTMLSelectElement).value)"><option value="none">素色人偶</option><option value="robe">古装长袍</option><option value="modern">现代便装</option></select></label>
+            <template v-if="selectedObject.appearance && !usesCustomRig">
+              <label v-for="part in costumeParts" :key="part.id">{{ part.name }}
+                <input type="color" :value="selectedObject.appearance[part.id]" :disabled="busy || selectedObject.locked" @change="setCostumeColor(part.id, ($event.target as HTMLInputElement).value)" />
+              </label>
+              <p v-if="settings.profile !== 'cinema'">请在电影彩模中查看角色材质和配色。</p>
+            </template>
+            <h3>动作库</h3>
             <select v-model="actionKind" aria-label="动作库"><optgroup label="基础动作"><option v-for="kind in actionKinds.filter(kind=>!isMocapKind(kind))" :key="kind" :value="kind">{{ actionLabels[kind] }}</option></optgroup><optgroup label="CMU真实动作捕捉"><option v-for="motion in mocapMotions" :key="motion.id" :value="motion.id">{{ motion.name }} · {{ motion.duration.toFixed(1) }}s</option></optgroup></select>
             <p v-if="isMocapKind(actionKind)">CMU / cgspeed 动作捕捉，已转换到白模人偶。肢体动作原地播放，水平位移请画人物路线；时长可调整。</p>
             <label>持续秒数<input v-model.number="actionDuration" type="number" min="0.2" :max="draft.plan.duration" step="0.2" /></label>
+            <label>新动作衔接<select v-model="transition" aria-label="新动作衔接"><option value="smooth">自然过渡</option><option value="cut">直接切换</option></select></label>
             <button @click="addAction">从播放头添加动作</button>
           </template>
         </template>
@@ -135,10 +161,16 @@
           <label>持续<input type="number" step="0.1" min="0.2" :value="selectedPath.duration" @change="editPathTiming('duration', Number(($event.target as HTMLInputElement).value))" /></label>
           <button @click="removePath">删除路线</button>
         </template>
-        </div><div v-show="!virtualStage || stagePane==='output'"><p v-for="warning in spatialWarnings" :key="warning" role="status">{{ warning }}</p><h3>Blender 输出</h3><p role="status">{{ renderStatus }}</p><button v-if="frameUrl" aria-label="放大Blender校验帧" @click="expandedFrame = true"><img :src="frameUrl" alt="Blender 校验帧（点击放大）" style="width:100%" /></button><button :disabled="busy" @click="render(true)">查看当前帧（Blender）</button><div class="buttonRow"><label>宽<input v-model.number="renderWidth" type="number" min="64" max="1920" step="2" /></label><label>高<input v-model.number="renderHeight" type="number" min="64" max="1920" step="2" /></label></div>
+        </div><div v-show="!virtualStage || stagePane==='output'"><p v-for="warning in spatialWarnings" :key="warning" role="status">{{ warning }}</p><h3>Blender 输出</h3>
+          <stageQuality v-model="settings" :duration="draft.plan.duration" :disabled="busy || !!renderPending" />
+          <p role="status">{{ renderStatus }}</p>
+          <p v-if="videoUrl && outputRevision">{{ outputRevision }}</p>
+          <button v-if="frameUrl" aria-label="放大Blender校验帧" @click="expandedFrame = true"><img :src="frameUrl" alt="上次 Blender 校验帧（点击放大）" style="width:100%" /></button>
+          <p v-if="bindingBusy" role="status">正在读取角色图或模型，请完成绑定后渲染。</p>
+          <button :disabled="busy || bindingBusy || !!renderPending" @click="render(true)">查看当前帧（Blender）</button>
         <div v-if="videoUrl" class="stageOutput"><video :src="videoUrl" controls preload="metadata" aria-label="渲染完成的预演视频" /><a :href="videoUrl" download="虚拟片场预演.mp4">下载预演视频</a><button v-if="virtualStage" :disabled="busy" @click="sendVideoToCanvas">视频加入画布</button></div>
-        <div v-if="virtualStage" class="buttonRow"><button @click="downloadScene">下载 Blender 场景</button><button @click="exportHandoff">导出 AI 视频制作说明</button></div>
-        <label>帧率<input v-model.number="renderFps" type="number" min="1" max="60" /></label><button :disabled="busy" @click="render(false)">{{ rendering ? '后台渲染中…' : '提交后台渲染' }}</button><button @click="cancelRender">取消渲染</button></div>
+        <div class="buttonRow"><button @click="downloadScene">下载 Blender 场景</button><button @click="exportHandoff">导出 AI 视频制作说明</button></div>
+        <button :disabled="busy || bindingBusy || !!renderPending" @click="render(false)">{{ renderPending ? '后台渲染中…' : '提交后台渲染' }}</button><button v-if="renderPending && canRecover" :disabled="busy" @click="recoverRender">恢复渲染任务</button><button v-if="renderPending" @click="cancelRender">取消渲染</button></div>
       </aside>
     <div v-if="aiOpen" v-show="!virtualStage || chatDetails" class="aiPanel" role="dialog" :aria-label="scenarioMode ? 'AI文案编排' : '修改所选对象'" @keydown.stop>
       <div class="buttonRow"><strong>{{ scenarioMode ? 'AI 文案编排' : '修改 ' + (selectedObject?.name || selectedCamera?.name || '所选对象') }}</strong><button v-if="virtualStage" @click="chatDetails=false;rightFolded=true">收起</button><button @click="cancelAi">关闭任务</button></div>
@@ -179,6 +211,9 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { IconBox, IconLibrary, IconSun, IconAdjustments, IconMovie, IconPhoto, IconSparkles } from "@tabler/icons-vue";
+import stageQuality from "./stageQuality.vue";
+import stageCasting from "./stageCasting.vue";
+import { loadStageOutput, fitsOutput, stageOutputSchema, type StageOutput, type StageCast } from "./stageOutput";
 import stageLibraryPanel from "./stageLibraryPanel.vue";
 import { stageLibraryObject } from "./stageLibrary";
 import type { StageLibraryModel } from "@lum/node-shared/stageLibrary";
@@ -213,7 +248,7 @@ import previsBakePanel from "./previsBakePanel.vue";
 import { canBakeObject, isStageBake, stageBakeSignature, stageBakeMotionSignature, type StageBake, type StageBakeOptions } from "@lum/node-shared/stageBake";
 import previsSettings from "./previsSettings.vue";
 
-const props = defineProps<{ virtualStage?: boolean; aiProgress?: string; snapshot: PrevisSnapshot; baseline?: PrevisSnapshot; renderStatus?: string; frameUrl?: string; videoUrl?: string; exportScene: () => Promise<void>; publishFrame?: (image:Blob)=>Promise<string>; publishVideo?: ()=>Promise<string>; assetKinds?: Record<string, string | undefined>; assetSources?: { sourceKey: string; label: string; kind?: string; entityKind?: string; text?: string; image?: { path: string; mimeType: string } }[]; scriptSources: PrevisScriptSource[]; promptDraft?: PrevisPromptDraft; savePromptDraft: (draft: PrevisPromptDraft) => void; terrainReferences: TerrainReference[]; readTerrainReference: (reference: TerrainReference) => Promise<Blob>; uploadTerrainReference: (file: File) => Promise<TerrainReference>; save: (snapshot: PrevisSnapshot) => Promise<void>; requestAi: (request: PrevisAiRequest) => Promise<PrevisSnapshot>; agentModels: {value:string;label:string}[]; agentModel: string; agentPreparing: boolean; prepareAgent: (model?: string) => Promise<void>; bakeScene: (snapshot: PrevisSnapshot, options: StageBakeOptions, signal: AbortSignal, progress: (value: string) => void) => Promise<StageBake>; renderBlender: (snapshot: PrevisSnapshot, options: { width: number; height: number; fps: number; frameTime?: number; cancel?: boolean }) => Promise<unknown> }>();
+const props = defineProps<{ output?: StageOutput; saveOutput: (output: StageOutput) => void; uploadRig: (file: File) => Promise<string>; renderPending?: boolean; canRecover?: boolean; recoverRender: () => Promise<void>; virtualStage?: boolean; aiProgress?: string; snapshot: PrevisSnapshot; baseline?: PrevisSnapshot; renderStatus?: string; outputRevision?:string; frameUrl?: string; videoUrl?: string; exportScene: () => Promise<void>; publishFrame?: (image:Blob)=>Promise<string>; publishVideo?: ()=>Promise<string>; assetKinds?: Record<string, string | undefined>; assetSources?: { sourceKey: string; label: string; kind?: string; entityKind?: string; text?: string; image?: { path: string; mimeType: string } }[]; scriptSources: PrevisScriptSource[]; promptDraft?: PrevisPromptDraft; savePromptDraft: (draft: PrevisPromptDraft) => void; terrainReferences: TerrainReference[]; readTerrainReference: (reference: TerrainReference) => Promise<Blob>; uploadTerrainReference: (file: File) => Promise<TerrainReference>; save: (snapshot: PrevisSnapshot) => Promise<void>; requestAi: (request: PrevisAiRequest) => Promise<PrevisSnapshot>; agentModels: {value:string;label:string}[]; agentModel: string; agentPreparing: boolean; prepareAgent: (model?: string) => Promise<void>; bakeScene: (snapshot: PrevisSnapshot, options: StageBakeOptions, signal: AbortSignal, progress: (value: string) => void) => Promise<StageBake>; renderBlender: (snapshot: PrevisSnapshot, options: { width: number; height: number; fps: number; output?: StageOutput; frameTime?: number; cancel?: boolean }) => Promise<unknown> }>();
 const emit = defineEmits<{ close: []; discard: [] }>();
 // 场景由 JSON schema 限定；嵌套 Vue 代理也必须解除，toRaw 只处理最外层。
 const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value));
@@ -320,10 +355,39 @@ const monitorName = ref("");
 const thumbnails = ref<Record<string,string>>({});
 const spatialWarnings = ref<string[]>([]);
 const actionLabels:Record<string,string> = { stand: "站立", walk: "行走", turn: "转身", lookBack: "回头", gesture: "抬手示意", ...mocapLabels };
+const transition = ref<"smooth" | "cut">("smooth");
 const actionKind = ref<typeof actionKinds[number]>("walk");
 const actionDuration = ref(3);
 watch(actionKind,kind=>{const motion=mocapMotions.find(motion=>motion.id===kind);if(motion)actionDuration.value=Math.min(Math.round(motion.duration*10)/10,draft.value.plan.duration-currentTime.value);});
-const renderWidth = ref(1280), renderHeight = ref(720), renderFps = ref(24);
+const settings = ref(loadStageOutput(props.output));
+const bindingBusy = ref(false);
+const renderWidth = computed({ get: () => settings.value.width, set: (width: number) => { settings.value.width = width; } });
+const renderHeight = computed({ get: () => settings.value.height, set: (height: number) => { settings.value.height = height; } });
+const renderFps = computed(() => settings.value.fps);
+const monitorAspect = computed(() => ["16:9", "9:16", "1:1", "4:3", "2.39:1"].find(label => {
+  const [w,h] = label.split(":").map(Number);
+  return Math.abs(w! / h! - renderWidth.value / renderHeight.value) < .005;
+}) ?? "");
+const actorBindings = computed(() => new Map(settings.value.cast.map(item => [item.id,item])));
+function saveCast(entry: StageCast) {
+  if (!draft.value.scene.objectList.some(item => item.threeJsonId === entry.id && item.objType === "mannequin")) return;
+  const entries = settings.value.cast.filter(row => row.id !== entry.id && draft.value.scene.objectList.some(item => item.threeJsonId === row.id));
+  if (entry.reference || entry.rig) entries.push(entry);
+  settings.value.cast = entries;
+}
+function readCastImage(image: NonNullable<StageCast["reference"]>) {
+  return props.readTerrainReference({ path: image.path, mimeType: image.mimeType, label: image.name.slice(0,150) });
+}
+watch(settings, changes => {
+  const saved = stageOutputSchema.safeParse(changes);
+  if (saved.success) props.saveOutput(saved.data);
+  else {
+    const previous = loadStageOutput(props.output);
+    const safe = stageOutputSchema.safeParse({ ...previous, cast: changes.cast });
+    if (safe.success) props.saveOutput(safe.data);
+    else error.value = "角色绑定信息无效，请核对名称和图片路径";
+  }
+}, { deep: true });
 const undoStack = shallowRef<PrevisSnapshot[]>([]), redoStack = shallowRef<PrevisSnapshot[]>([]);
 const error = ref(""), status = ref("就绪"), saving = ref(false), aiBusy = ref(false), rendering = ref(false);
 const readOnly = ref(false), expandedFrame = ref(false);
@@ -514,13 +578,45 @@ function attachProp(actorId: string) {
 function setPropHand(hand: string) { if (hand === 'leftWrist' || hand === 'rightWrist') editObject(object => { if (object.attachment) object.attachment.joint=hand; }); }
 function setPropOffset(axis: typeof axes[number], value: number) { editObject(object => { if (object.attachment) object.attachment.offset[axis]=value; }); }
 function setObjectColor(color: string) { editObject(object => object.material.color = color); }
+const usesCustomRig = computed(() => !!selectedObject.value && !!actorBindings.value.get(selectedObject.value.threeJsonId)?.rig && settings.value.profile !== "basic");
+const costumeParts = [{ id: "skin", name: "肤色" }, { id: "hair", name: "发色" }, { id: "accent", name: "饰边" }] as const;
+const materialFields = [{ id: "roughness", name: "粗糙度" }, { id: "metalness", name: "金属度" }] as const;
+const materialFinishes = [
+  { name: "亚麻", roughness: .9, metalness: 0 },
+  { name: "绸缎", roughness: .35, metalness: 0 },
+  { name: "陶瓷", roughness: .15, metalness: 0 },
+  { name: "拉丝金属", roughness: .4, metalness: .95 },
+];
+function surfaceValue(field: "roughness" | "metalness") {
+  const object = selectedObject.value;
+  if (object?.stageRole === "environment") {
+    const studio = draft.value.scene.studio;
+    return field === "roughness" ? studio?.pbrRoughness ?? .45 : studio?.pbrMetalness ?? 0;
+  }
+  return object?.material[field] ?? (field === "roughness" ? .85 : 0);
+}
+function replaceSurface(finish: { roughness?: number; metalness?: number }) {
+  if (!selectedObject.value || selectedObject.value.locked) return;
+  const roughness = finish.roughness ?? surfaceValue("roughness");
+  const metalness = finish.metalness ?? surfaceValue("metalness");
+  if (selectedObject.value.stageRole === "environment") {
+    change(value => {
+      value.scene.studio = { lighting: "daylight", renderer: "eevee", ...value.scene.studio, clayEnvironment: false, materialMode: "pbr", pbrRoughness: roughness, pbrMetalness: metalness };
+    });
+  } else editObject(object => {
+    object.material = { ...object.material, type: "standard", roughness, metalness };
+  });
+}
+function setCostumeColor(field: "skin" | "hair" | "accent", color: string) {
+  editObject(object => { if (object.appearance) object.appearance[field] = color; });
+}
 function setObjectRole(role: string) {
   if (role === "environment" || role === "character" || role === "prop") editObject(object => object.stageRole = role);
 }
 function setCostume(style: string) {
   editObject(object => {
     if (style === "none") delete object.appearance;
-    else if (style === "robe" || style === "modern") object.appearance = { style, skin: "#c4a68b", hair: "#20252b", accent: "#9b916e" };
+    else if (style === "robe" || style === "modern") object.appearance = { skin: "#c4a68b", hair: "#20252b", accent: "#9b916e", ...object.appearance, style };
   });
 }
 function toggleObjectLock() { editObject(object => object.locked = !object.locked); }
@@ -791,7 +887,7 @@ function createTimelineAction(input:{objectId:string;kind:string;start:number;du
   if(!Number.isFinite(input.start)||!Number.isFinite(input.duration)||input.start<0||input.duration<.2||input.start+input.duration>draft.value.plan.duration){report(new Error("动作开始时间和持续时间需位于时间线内，时长至少0.2秒"));return;}
   if(!actionKinds.includes(input.kind as typeof actionKinds[number])||!draft.value.scene.objectList.some(object=>object.threeJsonId===input.objectId&&object.objType==="mannequin")){report(new Error("请选择人物和有效动作"));return;}
   seek(input.start);selectObject(input.objectId);const id=crypto.randomUUID();
-  change(value=>{value.state.actions.push({...input,id,kind:input.kind as typeof actionKinds[number]});},true);
+  change(value=>{value.state.actions.push({...input,id,transition:transition.value,kind:input.kind as typeof actionKinds[number]});},true);
   if(visibleActions.value.some(action=>action.id===id))timelineSelection.value={kind:"action",id,shotId:currentShot.value.id};
 }
 function createTimelineShot(input:{cameraId:string;start:number}){
@@ -811,7 +907,7 @@ function editTimelineShots(shots:PrevisState["shots"]){change(value=>{value.stat
 function editTimelineAction(id:string,start:number,duration:number){const action=visibleActions.value.find(action=>action.id===id);if(!action)return;selectObject(action.objectId);change(value=>{const item=value.state.actions.find(action=>action.id===id);if(!item)throw new Error("所选动作已变化，请重新选择");item.start=start;item.duration=duration;},true);}
 function changeShot(id: string, field: "cameraId" | "start", entry: string | number) { change(value => { const shot = value.state.shots.find(shot => shot.id === id)!; if (field === "cameraId") shot.cameraId = String(entry); else shot.start = Number(entry); value.state.cameraEdited = true; }); }
 function removeShot(id: string) { change(value => { deleteShot(value,id); }); }
-function addAction() { change(value => { if (!objectId.value) return; const start = Math.round(currentTime.value * 100) / 100; value.state.actions.push({ id: crypto.randomUUID(), objectId: objectId.value, kind: actionKind.value, start, duration: Math.min(actionDuration.value, value.plan.duration - start) }); }, true); }
+function addAction() { change(value => { if (!objectId.value) return; const start = Math.round(currentTime.value * 100) / 100; value.state.actions.push({ id: crypto.randomUUID(), objectId: objectId.value, kind: actionKind.value, transition: transition.value, start, duration: Math.min(actionDuration.value, value.plan.duration - start) }); }, true); }
 function changeAction(id: string, field: "start" | "duration", entry: number) { const action = visibleActions.value.find(action => action.id === id); if (action) selectObject(action.objectId); change(value => { value.state.actions.find(action => action.id === id)![field] = entry; }, true); }
 function removeAction(id: string) { const action = visibleActions.value.find(action => action.id === id); if (action) selectObject(action.objectId); change(value => { value.state.actions = value.state.actions.filter(action => action.id !== id); }, true); }
 function editPathTiming(field: "start" | "duration", entry: number) { const id = selectedPath.value?.id; change(value => { value.state.paths.find(path => path.id === id)![field] = entry; value.state.cameraEdited ||= !!selectedPath.value?.cameraId; }, true); }
@@ -1187,7 +1283,22 @@ function discardAi() { aiPreview.value = undefined; void rebuild(); }
 function applyAi() { if (!aiPreview.value) return; undoStack.value = [...undoStack.value.slice(-49), clone(draft.value)]; redoStack.value = []; draft.value = clone(aiPreview.value); aiPreview.value = undefined; aiOpen.value = false; void rebuild(); void persist(); }
 function applyExternal() { if (!externalPreview.value) return; undoStack.value = [...undoStack.value.slice(-49), clone(externalPreview.value)]; externalPreview.value = undefined; void persist(); }
 function cancelExternal() { if (!externalPreview.value) return; draft.value = clone(externalPreview.value); externalPreview.value = undefined; emit("discard"); void rebuild(); }
-async function render(still = false) { rendering.value = true; error.value = ""; try { const snapshot = clone(draft.value); snapshot.plan = compilePrevisPlan(snapshot); if (![renderWidth.value, renderHeight.value].every(value => Number.isInteger(value) && value >= 64 && value <= 1920 && value % 2 === 0)) throw new Error("宽和高必须是64到1920之间的偶数"); if (!Number.isInteger(renderFps.value) || renderFps.value < 1 || renderFps.value > 60) throw new Error("帧率必须是1到60之间的整数"); if (renderWidth.value * renderHeight.value > 2073600) throw new Error("输出最多2073600像素"); const result = await props.renderBlender(snapshot, { width: renderWidth.value, height: renderHeight.value, fps: renderFps.value, frameTime: still ? currentTime.value : undefined }); status.value = `已提交 Blender 渲染${result && typeof result === 'object' && 'jobId' in result ? ` · ${result.jobId}` : ''}`; } catch (reason) { report(reason); } finally { rendering.value = false; } }
+async function render(still = false) {
+  if (busy.value || bindingBusy.value || props.renderPending) return;
+  rendering.value = true;
+  error.value = "";
+  try {
+    const parsed = stageOutputSchema.safeParse(settings.value);
+    if (!parsed.success) throw new Error("请核对输出尺寸、帧率及角色绑定");
+    const output = parsed.data;
+    if (!fitsOutput(output.width, output.height, output.profile === "basic")) throw new Error("当前分辨率超过所选渲染档位的上限，请降低尺寸");
+    const snapshot = clone(draft.value);
+    snapshot.plan = compilePrevisPlan(snapshot);
+    await props.renderBlender(snapshot, { width: output.width, height: output.height, fps: output.fps, output, frameTime: still ? currentTime.value : undefined });
+    status.value = "已提交 Blender 渲染";
+  } catch (reason) { report(reason); }
+  finally { rendering.value = false; }
+}
 async function cancelRender() { try { await props.renderBlender(clone(draft.value), { width: renderWidth.value, height: renderHeight.value, fps: renderFps.value, cancel: true }); status.value = "已请求取消渲染"; } catch (reason) { report(reason); } }
 function setAspect(value:string) {
   const size=({"16:9":[1280,720],"9:16":[720,1280],"1:1":[1024,1024],"4:3":[1280,960],"2.39:1":[1720,720]} as Record<string,number[]>)[value];
@@ -1198,7 +1309,7 @@ async function captureFrame(publish:boolean) {
   exportBusy.value=true;playing.value=false;error.value="";
   try {
     const width=renderWidth.value,height=renderHeight.value;
-    if(![width,height].every(size=>Number.isInteger(size)&&size>=64&&size<=1920&&size%2===0)||width*height>2073600)throw new Error("请设置有效输出尺寸（64～1920 偶数，总像素不超过 2073600）");
+    if (!fitsOutput(width, height, settings.value.profile === "basic")) throw new Error("请检查当前档位的输出宽高与像素上限");
     const target=document.createElement("canvas");target.width=width;target.height=height;
     const context=target.getContext("2d");if(!context)throw new Error("当前设备不能创建截图");
     const hidden=runtime.scene.children.filter(child=>child===helpers || child.type==="GridHelper" || child===transform?.getHelper()).map(child=>({child,visible:child.visible}));
@@ -1213,8 +1324,8 @@ async function captureFrame(publish:boolean) {
 async function sendVideoToCanvas(){if(busy.value)return;exportBusy.value=true;try{if(!props.publishVideo)throw new Error("当前入口未连接普通画布");const canvas=await props.publishVideo();status.value=`视频已加入画布：${canvas}`;}catch(reason){report(reason);}finally{exportBusy.value=false;}}
 async function downloadScene() { try { await props.exportScene(); } catch (reason) { report(reason); } }
 function exportHandoff() {
-  const packageData = { format:'Lum Virtual Stage',version:1,name:draft.value.plan.name,duration:draft.value.plan.duration,
-    purpose:'使用预演视频作为构图、人物走位、摄影机运动与剪辑节奏参考。场景白模只约束空间结构；人物和道具的彩色简模用于身份区分，最终外观以原资产图片为准。按所选视频模型支持的参考输入使用，不能假定所有模型支持视频控制。',
+  const packageData = { format:'Lum Virtual Stage',version:2,renderProfile:settings.value.profile,actors:settings.value.cast.filter(actor=>draft.value.scene.objectList.some(item=>item.threeJsonId===actor.id)),name:draft.value.plan.name,duration:draft.value.plan.duration,
+    purpose:'使用预演视频作为构图、人物走位、摄影机运动与剪辑节奏参考。演员按 actors 的 id 与 objects 对应，动作和机位以预演为准，脸型与造型以各自的 reference 角色图为准。按所选视频模型支持的参考输入使用，不能假定所有模型支持视频控制。',
     script:props.scriptSources, references:props.assetSources ?? [], referenceNote:'图片路径相对于当前项目。请随项目备份保留原资产图片；该说明文件不内嵌图片。', objects:draft.value.scene.objectList.map(object=>({id:object.threeJsonId,name:object.name,role:objectKind(object),color:object.material.color,appearance:object.appearance,attachment:object.attachment})),
     cameras:draft.value.state.cameras,shots:draft.value.state.shots,paths:draft.value.state.paths,actions:draft.value.state.actions };
   const url=URL.createObjectURL(new Blob([JSON.stringify(packageData,null,2)],{type:'application/json'}));const link=document.createElement('a');link.href=url;link.download='虚拟片场-AI视频制作说明.json';link.click();setTimeout(()=>URL.revokeObjectURL(url),30000);
@@ -1273,6 +1384,12 @@ async function finishAndClose(apply: boolean) {
   await close();
 }
 async function tryClose() {
+  if (bindingBusy.value) { status.value = "正在绑定角色，请稍候"; return false; }
+  if (!stageOutputSchema.safeParse(settings.value).success || !fitsOutput(renderWidth.value, renderHeight.value, settings.value.profile === "basic")) {
+    error.value = "请先在 Blender 输出中修正尺寸、帧率或角色绑定信息";
+    if (props.virtualStage) { stagePane.value = "output"; rightFolded.value = false; }
+    return false;
+  }
   if (aiBusy.value || baking.value || aiPreview.value || externalPreview.value) { exitPrompt.value = true; return false; }
   if (rendering.value || exportBusy.value) { status.value = "正在提交或导出视频，完成后即可退出"; return false; }
   if (transform?.dragging) { transform.reset(); transformStart=undefined; }

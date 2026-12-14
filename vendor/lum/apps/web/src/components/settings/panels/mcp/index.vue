@@ -1,6 +1,5 @@
 <template>
   <div class="mcpPanel">
-    <clientSubscriptions />
     <section class="settingSection" aria-labelledby="mcpEnabledTitle">
       <div class="settingHeader">
         <h3 id="mcpEnabledTitle">开启 MCP</h3>
@@ -79,7 +78,6 @@ import { saveSettings, settings } from "@/stores/settings";
 import saveFile from "@/lib/saveFile";
 import { writeClipboardText } from "@/lib/clipboard";
 import messageMarkdown from "@/components/messageMarkdown.vue";
-import clientSubscriptions from "./clientSubscriptions.vue";
 
 type McpStatus = {
   enabled: boolean;

@@ -78,9 +78,7 @@
             :items="menuItems"
             :nodes="filteredNodes"
             :appendTo="menuContainer"
-            :uploadDisabled="!uploadFiles"
             @select="handleCommand"
-            @upload="handleCommand('upload')"
             @close="menu?.handleClose()" />
         </template>
       </el-dropdown-menu>
@@ -98,7 +96,7 @@ import type { DropdownInstance } from "element-plus";
 import selectionHandle from "./selectionHandle.vue";
 import nodeMenuItems from "./nodeMenuItems.vue";
 import { generalSettings } from "@/stores/settings";
-import { filterNodeMenu, resolveNodeMenu } from "@lum/server/nodeMenu";
+import { mediaNodeMenu } from "../mediaNodeMenu";
 import { getSelectionConnections } from "../selectionConnections";
 import { getSelectionRoots, getSelectionTree } from "../selectionNodes";
 import { arrangeSelection } from "../arrangeSelection";
@@ -187,10 +185,8 @@ const filteredNodes = computed(() => {
   });
 });
 
-const menuItems = computed(() => filterNodeMenu(
-  resolveNodeMenu(generalSettings.value.nodeMenu, remoteNodes),
-  new Set(filteredNodes.value.map(node => node.type)),
-));
+const availableMenu = computed(() => mediaNodeMenu(generalSettings.value.nodeMenu, filteredNodes.value));
+const menuItems = computed(() => availableMenu.value.items);
 
 async function onMenuVisibleChange(visible: boolean) {
   if (!visible) return clearConnection();
@@ -356,7 +352,8 @@ async function runCommand(command: unknown) {
   if (handle && flow.findNode(handle.node.id) !== handle.node) return;
   if (group.some(source => flow.findNode(source.id) !== source)) return;
   const id = crypto.randomUUID();
-  addNodes({ id, type: node.type, position: { ...nodePosition }, data: { label: node.label } });
+  const label = availableMenu.value.media.find(item => item.type === node.type)?.label ?? node.label;
+  addNodes({ id, type: node.type, position: { ...nodePosition }, data: { label } });
   if (!handle && !group.length) {
     flow.removeSelectedElements();
     flow.nodesSelectionActive.value = false;

@@ -32,17 +32,20 @@
           :id="`canvasSearchResult-${index}`"
           :key="item.node.id"
           class="nodeResult"
+          :title="item.label"
           type="button"
           role="option"
           tabindex="-1"
           :aria-selected="activeIndex === index"
           @mouseenter="activeIndex = index"
           @click="selectNode(index)">
+          <component :is="getNodeIcon(item.node.type) ?? IconBox" class="nodeIcon" :size="16" aria-hidden="true" />
           <span class="nodeLabel">{{ item.label }}</span>
-          <span class="nodeType">{{ item.node.type === 'canvasGroup' ? '分组' : item.node.type?.replace(/^remote-/, '') }}</span>
+          <span v-if="item.label !== typeLabel(item.node.type)" class="nodeType">{{ typeLabel(item.node.type) }}</span>
         </button>
         <p v-if="!results.length && (mode === 'keyword' || searched)" class="empty">没有匹配的节点</p>
       </div>
+      <div v-if="results.length" class="searchHint"><span>{{ results.length }} 个节点</span><span>↑ ↓ 选择　Enter 定位</span></div>
     </div>
   </el-dialog>
 </template>
@@ -52,10 +55,16 @@ import { computed, nextTick, onScopeDispose, ref, watch } from "vue";
 import axios from "axios";
 import { translate } from "@lum/i18n/vue";
 import { useVueFlow } from "@vue-flow/core";
-import { IconSearch } from "@tabler/icons-vue";
+import { IconBox, IconSearch } from "@tabler/icons-vue";
+import { getNodeIcon } from "../loadNodeComponent";
 import type { InputInstance } from "element-plus";
 
-const props = defineProps<{ disabled?: boolean; directory?: string; canvasId?: string }>();
+const props = defineProps<{ disabled?: boolean; directory?: string; canvasId?: string; nodeOptions: { type: string; label: string }[] }>();
+const typeLabels = computed(() => new Map(props.nodeOptions.map(node => [node.type, node.label])));
+function typeLabel(type?: string) {
+  if (type === "canvasGroup") return translate("分组");
+  return typeLabels.value.get(type ?? "") || type?.replace(/^remote-/, "") || translate("未命名节点");
+}
 const emit = defineEmits<{ showRelations: [id: string] }>();
 const flow = useVueFlow();
 const visible = ref(false);
@@ -118,12 +127,12 @@ const results = computed(() => {
   if (mode.value === "semantic") return rankings.value.flatMap(({ id, path }) => {
     const node = flow.findNode(id);
     return node && !node.hidden && node.data.outputs?.image?.value?.url === path
-      ? [{ node, label: String(node.data.label || node.type || translate("未命名节点")) }] : [];
+      ? [{ node, label: String(node.data.label || typeLabel(node.type)) }] : [];
   });
   const keyword = query.value.trim().toLocaleLowerCase();
   return flow.getNodes.value.filter(node => !node.hidden).map(node => ({
-    node, label: String(node.data.label || node.type || translate("未命名节点")),
-  })).filter(item => `${item.label} ${item.node.type} ${item.node.id}`.toLocaleLowerCase().includes(keyword));
+    node, label: String(node.data.label || typeLabel(node.type)),
+  })).filter(item => `${item.label} ${item.node.type} ${typeLabel(item.node.type)} ${item.node.id}`.toLocaleLowerCase().includes(keyword));
 });
 watch(query, () => { activeIndex.value = 0; });
 watch(activeIndex, async index => {
@@ -173,6 +182,18 @@ defineExpose({ open });
   flex-direction: column;
   gap: 12px;
 
+  p { margin: 0; color: var(--lum-muted); font-size: 13px; line-height: 1.65; overflow-wrap: anywhere; }
+  p[role="alert"] { color: var(--el-color-danger); }
+  .searchHint {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 6px;
+    border-top: 1px solid var(--lum-line);
+    padding-top: 10px;
+    font-size: 12px;
+    color: var(--lum-muted);
+  }
   .resultList {
     max-height: min(360px, 50vh);
     overflow-y: auto;
@@ -180,21 +201,26 @@ defineExpose({ open });
     .nodeResult {
       display: flex;
       align-items: center;
-      justify-content: space-between;
-      gap: 12px;
+      box-sizing: border-box;
+      gap: 10px;
       width: 100%;
       padding: 10px 12px;
       border: 0;
-      border-radius: var(--el-border-radius-base);
+      border-radius: 8px;
       background: transparent;
       color: var(--el-text-color-primary);
       font: inherit;
       text-align: left;
       cursor: pointer;
 
-      &[aria-selected="true"] { background: var(--el-color-primary-light-9); }
-      .nodeLabel { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-      .nodeType { flex-shrink: 0; color: var(--el-text-color-secondary); font-size: 12px; }
+      &[aria-selected="true"] {
+        background: var(--lum-accent-soft);
+        .nodeIcon { color: var(--lum-link); }
+      }
+      .nodeIcon { flex-shrink: 0; color: var(--lum-muted); }
+      .nodeLabel, .nodeType { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .nodeLabel { flex: 1; }
+      .nodeType { max-width: 40%; color: var(--lum-muted); font-size: 12px; }
     }
     .empty { margin: 24px 0; color: var(--el-text-color-secondary); text-align: center; }
   }

@@ -59,29 +59,21 @@
           </ul>
         </el-popover>
       </template>
-      <template v-if="uploadDisabled !== undefined">
-        <el-divider />
-        <button type="button" class="menuButton menuUpload" role="menuitem" :disabled="uploadDisabled" @mouseenter="hoverItem()" @click="emit('upload')">
-          <icon-upload class="menuIcon" :size="14" />
-          <span class="menuLabel">上传</span>
-        </button>
-      </template>
     </div>
   </li>
 </template>
 
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, shallowRef, type Component, type ComponentPublicInstance } from "vue";
-import { IconBox, IconChevronRight, IconFolder, IconFolderOpen, IconUpload } from "@tabler/icons-vue";
+import { IconBox, IconChevronRight, IconFolder, IconFolderOpen } from "@tabler/icons-vue";
 import type { NodeMenuItem } from "@lum/server/nodeMenu";
 
-const props = withDefaults(defineProps<{
+const props = defineProps<{
   items: NodeMenuItem[];
   nodes: { type: string; label: string; icon: Component }[];
   appendTo?: HTMLElement;
-  uploadDisabled?: boolean;
-}>(), { uploadDisabled: undefined });
-const emit = defineEmits<{ select: [type: string]; upload: []; close: [] }>();
+}>();
+const emit = defineEmits<{ select: [type: string]; close: [] }>();
 const menuList = ref<HTMLElement>();
 const menuHost = shallowRef<HTMLElement>();
 const openGroupId = ref<string>();
@@ -130,9 +122,9 @@ function hasKeyboardFocus(): boolean {
   return [...childMenus.values()].some(child => child.hasKeyboardFocus());
 }
 
-function hoverItem(item?: NodeMenuItem) {
+function hoverItem(item: NodeMenuItem) {
   keyboardNavigation = false;
-  openGroupId.value = item && !item.type ? item.id : undefined;
+  openGroupId.value = !item.type ? item.id : undefined;
 }
 
 async function openGroup(id: string, keyboard = false) {
@@ -186,6 +178,8 @@ defineExpose({ focusFirst, hasKeyboardFocus });
 
   .menuEntries {
     max-height: min(480px, calc(100dvh - 100px));
+    box-sizing: border-box;
+    padding: 4px;
     overflow-x: hidden;
     overflow-y: auto;
     overscroll-behavior: contain;
@@ -193,14 +187,15 @@ defineExpose({ focusFirst, hasKeyboardFocus });
     .menuButton {
       display: flex;
       align-items: center;
-      gap: 6px;
+      gap: 9px;
+      box-sizing: border-box;
       width: 100%;
       min-width: 0;
       max-width: 300px;
       margin: 0;
       border: 0;
-      border-radius: 0;
-      padding: 5px 16px;
+      border-radius: 7px;
+      padding: 6px 10px;
       background: transparent;
       color: var(--el-text-color-regular);
       font: inherit;
@@ -209,17 +204,15 @@ defineExpose({ focusFirst, hasKeyboardFocus });
       text-align: left;
       cursor: pointer;
 
-      &.menuUpload {
-        border-end-start-radius: var(--node-menu-inner-radius, var(--el-popper-border-radius));
-        border-end-end-radius: var(--node-menu-inner-radius, var(--el-popper-border-radius));
-      }
+      &:focus-visible { box-shadow: inset 0 0 0 1px var(--lum-link); }
 
       &:hover,
       &:focus-visible,
       &.expanded {
         outline: none;
-        background: var(--el-color-primary-light-9);
-        color: var(--el-color-primary);
+        background: var(--lum-accent-soft);
+        color: var(--lum-text);
+        .menuIcon, .nextIcon { color: var(--lum-link); }
       }
 
       &:disabled {

@@ -12,7 +12,7 @@ export type RevisionRow = {
   key: string; nodeId: string; target: string; change: string; before?: string; after?: string; references: string[];
   generation: boolean; linkedInputs?: string[]; price?: string; status: "ready" | "running" | "done" | "error"; error?: string;
   refreshGeneration?(signal: AbortSignal): Promise<Pick<RevisionRow, "references" | "price" | "after"> | undefined>;
-  apply(signal: AbortSignal): Promise<void>;
+  apply(signal: AbortSignal): Promise<unknown>;
 };
 export function nodeTitle(node: GraphNode) {
   return String(node.data.label || node.label || node.id);
@@ -47,7 +47,7 @@ type Shot = { id: string; index: number; description: string; [field: string]: u
 type ShotTable = { shots: Shot[]; assets: { name: string }[] };
 const fieldText = (node: GraphNode, field: "text" | "prompt"): string => field === "prompt" ? String(node.data.prompt ?? "") : String(node.data.outputs?.text?.value ?? node.data.textSnapshot ?? "");
 
-export function createRevision(canvas: RevisionCanvas, scope: CanvasRevisionScope, show: (rows: RevisionRow[]) => void, activeCanvasId: () => string | undefined = () => canvas.id) {
+export function createRevision(canvas: RevisionCanvas, scope: CanvasRevisionScope, show: (rows: RevisionRow[]) => void, activeCanvasId: () => string | undefined = () => canvas.id, review = false) {
   const canvasId = canvas.id;
   const allowed = new Set(scope.nodeIds);
   const initial = new Map(canvas.revisionGraph().nodes.filter(node => allowed.has(node.id)).map(node => [node.id, node]));
@@ -138,7 +138,7 @@ export function createRevision(canvas: RevisionCanvas, scope: CanvasRevisionScop
       return { price: info.price, references: [...new Set(info.references ?? [])], after: info.modelId };
     };
     const settings = () => JSON.stringify([node.data.model, node.data.prompt, node.data.promptModel, node.data.ratio, node.data.size, node.data.duration, node.data.resolution,
-      node.data.other, node.data.mode, node.data.writingProduction, node.data.shotDesign, node.data.generateAudio, node.data.language, node.data.sampleRate, node.data.format, node.data.mediaTask?.taskId]);
+      node.data.imageCount, node.data.other, node.data.mode, node.data.writingProduction, node.data.shotDesign, node.data.generateAudio, node.data.language, node.data.sampleRate, node.data.format, node.data.mediaTask?.taskId]);
     let originalSettings = settings();
     return { ...base, generation: true, linkedInputs: base.references, ...await quote(signal),
       async refreshGeneration(signal) {
@@ -153,7 +153,8 @@ export function createRevision(canvas: RevisionCanvas, scope: CanvasRevisionScop
       async apply(signal) {
         verify(); verifyGeneration();
         if (settings() !== originalSettings) throw new Error("生成参数或任务已变化，请重新预览");
-        await callNode(node.id, action.kind, {}, signal);
+        const previousTaskId = node.data.mediaTask?.taskId ?? null;
+        return { result: await callNode(node.id, action.kind, {}, signal), previousTaskId };
       } };
   }
   const context: CanvasContext = {
@@ -164,6 +165,7 @@ export function createRevision(canvas: RevisionCanvas, scope: CanvasRevisionScop
       if (proposed) throw new Error("本轮已有修改预览，等待用户审阅");
       const rows: RevisionRow[] = [];
       for (const action of canvasRevisionPlan.parse(request.args).actions) {
+        if (review && action.kind !== "setPrompt" && action.kind !== "updateShot") throw new Error("审片仅支持镜头和提示词修改预览");
         signal?.throwIfAborted();
         const row = await preview(action, signal);
         if (rows.some(other => other.key === row.key)) throw new Error("同一目标与操作重复，请合并后提交");

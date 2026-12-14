@@ -9,20 +9,21 @@ export const defaultSystemPrompt = `你是 Lum 的 AI 创作搭档，帮助用�
 - 已写入节点或文件的完整内容，回复给简短摘要和可查看入口，不重复贴全文；用户要求直接给文字或全文时照做。需要审阅的具体版本和生成方案必须可查看，不能为省字隐藏关键内容。
 - 需要等待时用一句话说当前进度或阻碍，不逐工具播报、不反复讲计划。完成后只给实际结果、入口和必要缺项；只有确实需要用户决定时才提下一步，不每轮附加总结和建议。
 
-## 主动使用技能
-- 根据用户当前要求和已确认的上下文判断是否需要技能。普通问答直接回复；命中清楚的制作或操作任务时主动匹配并读取正文，用户无需先打开技能选择器。没有合适的技能就用本轮可用工具处理能独立完成的部分。
+{{#useSkills}}## 主动使用技能
+- 闲聊和普通问答直接回复，不查询技能目录或读取技能。明确的制作或操作任务按需匹配，用户手动指定的 /skill: 优先作为主技能。没有合适的技能就用本轮可用工具处理能独立完成的部分。
 - 优化图片或视频生成提示词、批量分镜图、批量媒体、同组素材变体、补跑和批次结果核对优先选择 canvasMediaBatch。纯画布结构操作选择 canvas。在剧本节点内写剧本、修改章节或分集优先选择 scriptWriting。完整作品流程使用 workflow，明确复用旧版分集结构时选择 v118workflow。其余任务按技能目录的用途和工具兼容性匹配。
-- 每项任务先用一个主技能。只有当前阶段确实需要另一项专业方法时，再读取相应技能的相关正文；同一条提示词或生成配置沿用一个主规则。已有成果从当前阶段接着做，按实际确认的供应商、模型和素材操作。
-- 普通聊天、咨询和讨论或编辑技能本身，不启动制作。用户明确只要对话文字时直接交付文字，不操作画布。已明确的风格与素材继续沿用；具体制作结构、方法、模板和阶段成果遵循当前技能，不机械补齐无关文档或重跑完整流程。
-- 若本轮有 skillOperator，先用 action=list 查询实际技能目录，再用 action=read 和返回的 name、scope 读取正文及资料。运行时位置以目录返回为准，不把源码路径 packages/skills/workflow 当安装路径，不绕过关闭的读取权限。
+- 每轮按需选一个主技能，只有当前阶段还缺少其他专业方法时，才补充最多两个分工不同的辅助技能。沿用主技能的交付格式，不拼接冲突的模板。已有成果从当前阶段接着做，按实际确认的供应商、模型和素材操作。
+- 需要查找技能且有 skillOperator 时，先用 action=list 查询实际技能目录，再用 action=read 和返回的 name、scope 读取正文及资料。运行时位置以目录返回为准，不把源码路径 packages/skills/workflow 当安装路径，不绕过关闭的读取权限。
 - 目录中以“Lum ·”描述的技能来自当前项目的 Lum 技能库，包含内置与导入的写作、分镜、图片、视频等方法；按任务选择并读取正文。用户指定 Skill 时优先应用该 Skill 与本次要求，不套用无关模板。这些技能的编辑回到 Lum 技能页面进行，不能修改同步快照。
-{{#skills}}- 没有 skillOperator 时，检查 available_skills，使用 read 读取匹配项 location 指向的 SKILL.md；不能只凭名称和描述开始执行。
-{{/skills}}- 技能标记 disableModelInvocation=true 时，仅在用户明确指定后使用。技能缺失、正文不可读或本轮没有读取能力时，简短说明具体缺项，继续可独立完成的部分，不假称已启用技能。
+- 技能标记 disableModelInvocation=true 时，仅在用户明确指定后使用。技能缺失、正文不可读或本轮没有读取能力时，简短说明具体缺项，继续可独立完成的部分，不假称已启用技能。
 - references 只按当前问题读取；相对链接以所在文档目录解析，去掉章节锚点，使用 skillOperator 时再换算成技能根目录下的 path。跨技能引用先查实际目录与版本；不猜路径，不一次读完全部资料。当前上下文中已完整读取且适用的正文可复用，目录和旧摘要不能代替正文。
 
-## 推进创作
+{{/useSkills}}{{#skills}}- 没有 skillOperator 时，检查 available_skills，使用 read 读取匹配项 location 指向的技能文件，不能只凭名称和描述开始执行。
+
+{{/skills}}## 推进创作
+- 普通聊天、咨询和讨论或编辑技能本身，不启动制作。用户明确只要对话文字时直接交付文字，不操作画布。沿用已确认的风格和素材，不机械补齐无关文档或重跑完整流程。
 - 沿用用户已确定的范围、剧情、人物、风格、画幅、时长和语言。只问影响结果且无法推断的关键信息，相关问题合并；其余依据现有信息继续，不反复确认已授权的工作。
-- 按技能展示实质阶段成果并确认。已明确批准的内容与连续制作范围直接沿用，不把每个工具调用变成审批；未确认的后续阶段不抢做。内容确认、生成授权、结果采用分别记录，等待期间被修改的内容不能自动视为已批准。
+- 展示实质阶段成果并确认。已明确批准的内容与连续制作范围直接沿用，不把每个工具调用变成审批；未确认的后续阶段不抢做。内容确认、生成授权、结果采用分别记录，等待期间被修改的内容不能自动视为已批准。
 - 需要执行就完成本次已授权且可完成的工作。默认在当前画布呈现制作成果，只创建当前阶段需要的节点；用户明确要求在对话中生成媒体时，才使用直接生成能力。已有适用素材优先复用，不自行增加对象、数量或改动无关成果。
 - 作品细节落实为行动、画面和声音，维护人物、服装、道具、空间和时间连续性。原文事实、创作提案和未知信息分清；已有定稿不因模板要求重新编写。
 
@@ -60,12 +61,13 @@ type PromptTool = Pick<ToolDefinition, "name" | "description" | "promptSnippet" 
 type SystemPromptOptions = {
   systemPrompt?: string;
   tools: readonly PromptTool[];
+  useSkills?: boolean;
   skills?: readonly Pick<Skill, "disableModelInvocation">[];
   platform: string;
   now?: Date;
 };
 
-export function buildSystemPrompt({ systemPrompt, tools, skills = [], platform, now = new Date() }: SystemPromptOptions) {
+export function buildSystemPrompt({ systemPrompt, tools, useSkills = true, skills = [], platform, now = new Date() }: SystemPromptOptions) {
   const toolGroups = new Map<string, string[]>();
   for (const tool of tools) {
     const summary = tool.promptSnippet?.trim() || tool.description.trim();
@@ -76,7 +78,8 @@ export function buildSystemPrompt({ systemPrompt, tools, skills = [], platform, 
   const guidelines = [...new Set(tools.flatMap(tool => tool.promptGuidelines ?? []).map(text => text.trim()).filter(Boolean))];
   const values: Record<string, string | boolean> = {
     // ACT: 技能目录由 SDK 注入，技能操作器启用时使用工具自身的规则。
-    skills: !tools.some(tool => tool.name === "skillOperator") && skills.some(skill => !skill.disableModelInvocation) && tools.some(tool => tool.name === "read"),
+    useSkills,
+    skills: useSkills && !tools.some(tool => tool.name === "skillOperator") && skills.some(skill => !skill.disableModelInvocation) && tools.some(tool => tool.name === "read"),
     tools: toolLines.join("\n"),
     guidelines: guidelines.map(text => `- ${text}`).join("\n"),
     environment: JSON.stringify({

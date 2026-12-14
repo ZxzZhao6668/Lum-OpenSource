@@ -140,6 +140,7 @@
         </main>
         <div v-if="state && template" class="workbenchOptions" :class="{ mobileVisible: visibleSection === 'settings' }">
           <imageWorkbenchSettings
+            v-model:thinkingLevel="thinkingLevel"
             :plan="state" :template="template" :disabled="editDisabled"
             :modelsLoading="modelsLoading" :modelError="modelError" :languageModels="languageModels" :imageModels="imageModels"
             :languageModel="languageModel" :imageModel="selectedImageModel"
@@ -191,6 +192,8 @@ import { useNodeAi, type NodeAiModel } from "@lum/nodes-scaffold/nodeAi";
 import { useNodePersistence } from "@lum/nodes-scaffold/nodeDocument";
 import { useNodeFiles } from "@lum/nodes-scaffold/workspaceFiles";
 import { useDefaultModel } from "@lum/node-shared/useDefaultModel";
+import { defaultTextModel } from "@lum/node-shared/groupNodeModels";
+import { codexThinkingLevel } from "@lum/node-shared/useTextModel";
 import type { MediaPromptSkill } from "@lum/node-shared/mediaPromptEditing";
 import type { StoryGridAsset, StoryGridShot } from "@lum/node-shared/storyGridSources";
 import imageWorkbenchAdopt from "./imageWorkbenchAdopt.vue";
@@ -290,13 +293,13 @@ watch(() => [getPersistence?.()?.directory, getPersistence?.()?.canvasPath], ([d
 onScopeDispose(() => lifetime.abort());
 
 const languageModels = shallowRef<NodeAiModel[]>([]);
+const thinkingLevel = ref<string>();
 const modelsLoading = ref(false);
 const modelError = ref("");
 const languageSettings = computed(() => state.value?.languageModel ?? { model: "", followDefaultModel: false });
 useDefaultModel(languageSettings, languageModels, busy);
 const languageModel = computed(() => languageSettings.value.followDefaultModel
-  ? languageModels.value.find(model => model.isDefault)
-    ?? languageModels.value[0]
+  ? defaultTextModel(languageModels.value)
   : languageModels.value.find(model => modelKey(model) === languageSettings.value.model));
 const skills = shallowRef<MediaPromptSkill[]>([]);
 const skillsLoading = ref(false);
@@ -465,6 +468,7 @@ async function planWithAi() {
       : catalog).map(item => [item.id, item]));
     const result = await planImageWorkbench({
       ai, model, state: plan, directory: live.directory,
+      thinkingLevel: codexThinkingLevel(model, thinkingLevel.value),
       sourceReferenceId: sourceReferenceId.value && actualReferences.has(sourceReferenceId.value) ? sourceReferenceId.value : undefined,
       sourceImage: { url: plan.source.path, mimeType: source.mimeType },
       references: prepared ? prepared.story.attachments.flatMap(({ id, name, category }) => id ? [{ id, name, role: category }] : [])

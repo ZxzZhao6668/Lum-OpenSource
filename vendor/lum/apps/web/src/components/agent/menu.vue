@@ -3,7 +3,7 @@
     <el-button v-if="parentFile" class="backButton" text circle :icon="IconArrowLeft" aria-label="返回父 Agent" title="返回父 Agent" @click="emit('back')" />
     <div class="conversationHeading">
       <el-input
-        v-if="editingName && !parentFile"
+        v-if="editingName && !parentFile && !codexChat"
         ref="nameInput"
         v-model="nameDraft"
         class="conversationName"
@@ -13,7 +13,7 @@
         @keydown.enter="saveName"
         @keydown.esc.prevent="editingName = false"
         @blur="saveName" />
-      <span v-else class="conversationTitle" :class="{ editable: sessionFile && !parentFile }" :title="name" :tabindex="sessionFile && !parentFile ? 0 : undefined" @dblclick="editName" @keydown.enter.prevent="editName">{{ name }}</span>
+      <span v-else class="conversationTitle" :class="{ editable: sessionFile && !parentFile && !codexChat }" :title="displayName" :tabindex="sessionFile && !parentFile && !codexChat ? 0 : undefined" @dblclick="editName" @keydown.enter.prevent="editName">{{ displayName }}</span>
       <el-popover v-if="!parentFile" v-model:visible="historyVisible" trigger="click" placement="bottom-start" :width="280" :showArrow="false" @show="emit('history')">
         <template #reference>
           <el-button class="historyTrigger" text :loading="loading" :icon="IconChevronDown" :aria-expanded="historyVisible" aria-label="历史对话" title="历史对话" />
@@ -21,13 +21,14 @@
         <div class="historyList" role="group" aria-label="历史对话">
           <p v-if="!history.length" class="historyTips" role="status">{{ loading ? "正在加载对话…" : "暂无历史对话，点击“新建对话”开始。" }}</p>
           <div
-            v-for="item in history"
+            v-for="item in displayHistory"
             :key="item.file"
             class="historyItem"
             :class="{ selected: item.file === sessionFile }">
             <button
               class="historySelect"
               type="button"
+              :disabled="loading"
               :aria-current="item.file === sessionFile ? 'true' : undefined"
               :title="item.name"
               @click="selectConversation(item.file)">
@@ -35,10 +36,10 @@
               <span class="historyName">{{ item.name }}</span>
               <icon-check v-if="item.file === sessionFile" :size="15" />
             </button>
-            <el-button class="historyAction" text circle :aria-label="`重命名对话 ${item.name}`" title="重命名对话" @click.stop="renameHistory(item)">
+            <el-button v-if="!codexChat" class="historyAction" text circle :aria-label="`重命名对话 ${item.name}`" title="重命名对话" @click.stop="renameHistory(item)">
               <icon-pencil :size="14" />
             </el-button>
-            <el-button v-if="history.length > 1" class="historyAction" text circle :aria-label="`移除历史对话 ${item.name}`" title="移除历史对话" @click.stop="emit('remove', item.file)">
+            <el-button v-if="!codexChat && history.length > 1" class="historyAction" text circle :aria-label="`移除历史对话 ${item.name}`" title="移除历史对话" @click.stop="emit('remove', item.file)">
               <icon-trash :size="14" />
             </el-button>
           </div>
@@ -46,7 +47,7 @@
       </el-popover>
     </div>
     <div class="menuActions" role="group" aria-label="对话操作">
-      <el-button v-if="!parentFile" text circle aria-label="新建对话" title="新建对话" @click="emit('newChat')"><icon-message-plus :size="16" /></el-button>
+      <el-button v-if="!parentFile" text circle :disabled="loading" aria-label="新建对话" title="新建对话" @click="emit('newChat')"><icon-message-plus :size="16" /></el-button>
       <el-popover v-if="subAgents?.length" v-model:visible="subAgentsVisible" trigger="click" placement="bottom-end" :width="340" :showArrow="false" :popperStyle="{ maxWidth: 'calc(100vw - 24px)' }">
         <template #reference>
           <el-button class="subAgentTrigger" text circle :aria-label="`子 Agent，共 ${subAgents.length} 个`" :aria-expanded="subAgentsVisible" title="子 Agent">
@@ -84,7 +85,8 @@
 </template>
 
 <script setup lang="ts">
-import { nextTick, ref, watch } from "vue";
+import { computed, nextTick, ref, watch } from "vue";
+import { locale, translate } from "@lum/i18n/vue";
 import { ElMessageBox, type InputInstance } from "element-plus";
 import type { AgentHistory } from "./types";
 import type { AgentSubAgent } from "@lum/server/agent/types";
@@ -99,6 +101,7 @@ import {
 const props = defineProps<{
   name: string;
   history: AgentHistory[];
+  codexChat?: boolean;
   sessionFile?: string;
   loading: boolean;
   subAgents?: AgentSubAgent[];
@@ -111,6 +114,14 @@ const editingName = ref(false);
 const nameDraft = ref("");
 const nameInput = ref<InputInstance>();
 const configVisible = ref(false);
+const displayHistory = computed(() => props.codexChat ? props.history.map(item => {
+  if (item.messageCount || item.name !== "Codex" || !item.modified) return item;
+  const time = new Date(item.modified).toLocaleString(locale.value, { hour12: false });
+  return { ...item, name: `${translate("新对话")} · ${time}` };
+}) : props.history);
+const displayName = computed(() => props.codexChat
+  ? displayHistory.value.find(item => item.file === props.sessionFile)?.name ?? props.name
+  : props.name);
 const subAgentStatusLabels: Record<string, string> = {
   pending: "准备中", running: "执行中", completed: "已完成", error: "失败",
   limited: "达到限制", cancelled: "已取消", inputRequired: "等待补充", unknown: "状态待确认",
@@ -133,7 +144,7 @@ function selectSubAgent(file: string) {
 }
 
 async function editName() {
-  if (!props.sessionFile || props.parentFile) return;
+  if (props.codexChat || !props.sessionFile || props.parentFile) return;
   nameDraft.value = props.name;
   editingName.value = true;
   await nextTick();
@@ -165,11 +176,12 @@ async function renameHistory(item: AgentHistory) {
   gap: 8px;
   flex-shrink: 0;
   min-width: 0;
-  padding: 8px 12px;
+  padding: 9px 12px;
+  container: agentMenu / inline-size;
   border-bottom: 1px solid var(--el-border-color-lighter);
 
   :deep(.el-button:focus-visible) {
-    outline: 2px solid var(--el-color-primary);
+    outline: 2px solid var(--lum-link);
     outline-offset: 0;
   }
 
@@ -207,7 +219,7 @@ async function renameHistory(item: AgentHistory) {
       }
 
       &:focus-visible {
-        outline: 2px solid var(--el-color-primary);
+        outline: 2px solid var(--lum-link);
         outline-offset: 2px;
       }
     }
@@ -244,8 +256,8 @@ async function renameHistory(item: AgentHistory) {
         padding: 0 3px;
         border: 1px solid var(--el-bg-color);
         border-radius: 7px;
-        background: var(--el-color-primary);
-        color: var(--el-color-white);
+        background: var(--lum-accent);
+        color: var(--lum-on-accent);
         font-size: 10px;
         line-height: 12px;
         font-variant-numeric: tabular-nums;
@@ -259,7 +271,8 @@ async function renameHistory(item: AgentHistory) {
       padding: 0;
       color: var(--el-text-color-secondary);
 
-      &:hover, &[aria-expanded="true"] { color: var(--el-text-color-primary); }
+      &:hover, &[aria-expanded="true"] { color: var(--lum-link); background: var(--lum-accent-soft); }
+      @container agentMenu (max-width: 230px) { width: 24px; }
       .el-icon { font-size: 16px; }
     }
   }
@@ -307,7 +320,7 @@ async function renameHistory(item: AgentHistory) {
         cursor: pointer;
 
         &:hover, &.selected { background: var(--el-fill-color-light); }
-        &:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: -2px; }
+        &:focus-visible { outline: 2px solid var(--lum-link); outline-offset: -2px; }
 
         .statusDot {
           flex-shrink: 0;
@@ -360,8 +373,10 @@ async function renameHistory(item: AgentHistory) {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  max-height: 320px;
+  max-height: min(320px, 55dvh);
   overflow-y: auto;
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
 
   .historyTips {
     margin: 12px 8px;
@@ -378,10 +393,8 @@ async function renameHistory(item: AgentHistory) {
     border-radius: var(--el-border-radius-base);
     color: var(--el-text-color-regular);
 
-    &:hover, &.selected {
-      color: var(--el-color-primary);
-      background: var(--el-fill-color-light);
-    }
+    &:hover { background: var(--lum-hover); }
+    &.selected { color: var(--lum-link); background: var(--lum-accent-soft); }
 
     .historySelect {
       display: flex;
@@ -398,7 +411,7 @@ async function renameHistory(item: AgentHistory) {
       text-align: left;
       cursor: pointer;
 
-      &:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: -2px; }
+      &:focus-visible { outline: 2px solid var(--lum-link); outline-offset: -2px; }
 
       .historyName {
         flex: 1;

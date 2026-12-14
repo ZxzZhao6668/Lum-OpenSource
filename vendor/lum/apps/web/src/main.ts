@@ -10,6 +10,7 @@ import "@/assets/lumSkin.scss";
 import "@/assets/lumTypography.css";
 import "@/assets/lumMotion.scss";
 import "@/assets/canvasButtonFeedback.css";
+import "@/assets/directorStudio.scss";
 import "@/assets/startupCover.css";
 import { installLumStartup } from "@/lib/startupCover";
 import "element-plus/es/components/message-box/style/css";
@@ -29,7 +30,8 @@ import { registerLanguage } from "@/lib/i18n";
 import { locale, translate } from "@lum/i18n/vue";
 
 const app = createApp(App);
-app.onUnmount(registerLanguage());
+const language = registerLanguage();
+app.onUnmount(language.stop);
 const requiresWebView2Update = actualPlatform.isDesktop && actualPlatform.isWindows
   && [Map.groupBy, URL.canParse, Promise.withResolvers].some(method => typeof method !== "function");
 const requiresMobileWebViewUpdate = actualPlatform.isMobile && getMissingBrowserFeatures().length > 0;
@@ -51,6 +53,7 @@ async function notifyDesktopReady(failed = false) {
   : requiresMobileWebViewUpdate
   ? Promise.reject(new Error("当前移动端浏览器内核缺少 Lum 所需能力。请更新 Lum 和系统浏览器内核；部分系统需要通过系统更新升级。更新完成后，请完全退出并重新打开 Lum。"))
   : loadSettings()).then(async () => {
+  await language.ready();
   app.use(createPinia().use(createPersistedState({ storage: settingsStorage })));
   app.use(router);
   await router.isReady();

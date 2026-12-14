@@ -63,7 +63,14 @@ const inputSchema = z.object({
 
 export default Router().post("/", validateFields(inputSchema.shape), async (req, res) => {
   const input = inputSchema.parse(req.body, validationOptions());
-  const configured = u.ai.getConfiguredModel(input.providerId, input.modelId);
+  const codex = input.providerId === u.ai.codexTextProvider;
+  if (codex) {
+    if (!u.workspace.isLocalCodexRequest(req)) throw Object.assign(new Error("请在本机 Lum 中使用 Codex"), { status: 403 });
+    if (input.references?.some(item => item.dataType === "VIDEO")) {
+      throw Object.assign(new Error("Codex 文本生成暂不支持视频参考，请改用图片或文档"), { status: 400 });
+    }
+  }
+  const configured = codex ? undefined : u.ai.getConfiguredModel(input.providerId, input.modelId);
   const controller = new AbortController();
   let heartbeat: ReturnType<typeof setInterval> | undefined;
   const close = () => { clearInterval(heartbeat); controller.abort(); };
@@ -74,11 +81,11 @@ export default Router().post("/", validateFields(inputSchema.shape), async (req,
   try {
     const directory = input.references?.some(item => item.dataType !== "STRING")
       ? await u.workspace.resolveWorkspace(req, input.directory ?? "") : undefined;
-    const references = await u.ai.readAiReferences(directory, input.references ?? [], controller.signal, configured.provider);
+    const references = await u.ai.readAiReferences(directory, input.references ?? [], controller.signal, configured?.provider);
     if (input.requireImageReferences && input.references?.some((item, index) => item.dataType === "IMAGE" && references[index]?.dataType !== "IMAGE")) {
       throw Object.assign(new Error("当前文本模型或供应商无法接收所选图片格式，请调整参考图或文本模型"), { status: 400 });
     }
-    const stream = u.ai.streamAi(configured, input.context, controller.signal, references, input.requireImageReferences ? 0 : undefined, input.thinkingLevel);
+    const stream = configured && u.ai.streamAi(configured, input.context, controller.signal, references, input.requireImageReferences ? 0 : undefined, input.thinkingLevel);
     res.set({ "Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no" });
     res.flushHeaders();
     heartbeat = setInterval(() => {
@@ -86,6 +93,12 @@ export default Router().post("/", validateFields(inputSchema.shape), async (req,
     }, 20000);
     const send = (event: object) => { if (!res.destroyed) res.write(`data: ${JSON.stringify(event)}\n\n`); };
     try {
+      if (codex) {
+        const message = await u.ai.generateCodexMessage(input, references, controller.signal, delta => send({ type: "text", delta }));
+        send({ type: "done", message });
+        return;
+      }
+      if (!stream) throw new Error("模型请求失败");
       for await (const event of stream) {
         if (event.type === "text_delta" || event.type === "thinking_delta") {
           send({ type: event.type === "text_delta" ? "text" : "reasoning", delta: event.delta });

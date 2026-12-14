@@ -7,6 +7,7 @@ module.exports = async context => {
     'app.asar', 'payload/revision.txt', 'payload/lumService.exe', 'payload/bun.exe',
     'payload/web/index.html', 'payload/tools/trumanMap.tool.js', 'payload/mcp/stdio.js',
     'payload/providers/media/a7w.ts', 'payload/providers/media/a7wSeedance25.ts', 'payload/providers/media/starcubeTopaz.ts',
+    'payload/providers/media/valeClouds.ts', 'payload/providers/media/lingjing.ts', 'payload/providers/media/yunwenke.ts',
     'payload/nodes/videoNode.umd.js', 'payload/nodes/videoGenerationNode.umd.js',
     'payload/ffmpegWorker.js', 'payload/sandboxProcess.js', 'payload/blender/blender.exe',
     'payload/mediaTools/ffmpeg.exe', 'payload/mediaTools/ffprobe.exe',

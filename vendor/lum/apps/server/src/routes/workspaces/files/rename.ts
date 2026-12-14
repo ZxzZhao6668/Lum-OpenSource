@@ -16,7 +16,7 @@ export default router.post("/", validateFields({ directory: z.string().min(1).ma
   u.workspaceFile.protectStoryboardStorage(target.directory, target.path);
   target.path = resolve(dirname(target.path), basename(resolve(source.directory, req.body.target)));
   const release = u.workspaceFile.lockWorkspaceFiles([source.path, target.path]);
-  try { await u.workspaceFile.renameWorkspaceFile(source.path, target.path); }
+  try { await u.workspaceFile.renameWorkspaceFile(source.path, target.path, source.directory); }
   finally { release(); }
   res.json(success());
 });

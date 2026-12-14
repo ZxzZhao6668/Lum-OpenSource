@@ -5,6 +5,7 @@ import { useNodePersistence, type NodePersistenceContext } from "@lum/nodes-scaf
 import type { NodeAudioRequest, NodeImageRequest, NodeMediaPriceRequest, NodeMediaResult, NodeMediaTaskStatus, NodeVideoRequest, useNodeAi } from "@lum/nodes-scaffold/nodeAi";
 import type { NodeOutputs } from "@lum/nodes-scaffold/values";
 import { showNodeError } from "./showNodeError";
+import { formatMediaBatchPrice } from "./mediaBatchPrice";
 import { readGenerationProgress } from "./generationProgress";
 
 export type NodeGenerationTask = {
@@ -32,11 +33,12 @@ export type NodeSubmissionNotice = {
 type GenerationOptions = {
   ai: ReturnType<typeof useNodeAi>;
   recover?: (results: NodeMediaResult[], task: NodeGenerationTask, signal: AbortSignal) => Promise<NodeMediaResult[]>;
+  restoreOutputs?: (results: NodeMediaResult[], task: NodeGenerationTask) => boolean;
   assertTask?: (task: NodeGenerationTask) => void;
   stageOutput?: (task: NodeGenerationTask) => (() => void) | undefined;
 };
 
-export function registerGenerationPreview(ai: ReturnType<typeof useNodeAi>, request: () => Omit<NodeMediaPriceRequest, "directory"> | undefined, supportsPrice: () => boolean) {
+export function registerGenerationPreview(ai: ReturnType<typeof useNodeAi>, request: () => Omit<NodeMediaPriceRequest, "directory"> | undefined, supportsPrice: () => boolean, getMultiplier = () => 1) {
   const persistence = useNodePersistence();
   nodeTools.register({
     name: "getGenerationPreview", description: "读取当前生成将引用的素材，并按当前参数查询供应商估价。",
@@ -48,9 +50,10 @@ export function registerGenerationPreview(ai: ReturnType<typeof useNodeAi>, requ
       const full = { ...input, directory } as NodeMediaPriceRequest;
       const video = full.mediaType === "video" ? full : undefined;
       const files = [...(full.images ?? []), ...(video?.videos ?? []), ...(full.mediaType === "image" ? [] : full.audios ?? []), video?.firstFrame, video?.lastFrame];
+      const multiplier = getMultiplier();
       let price: string | undefined;
       if (quote && supportsPrice()) {
-        try { price = (await ai.getMediaPrice(full, signal))?.price; }
+        try { const quote = await ai.getMediaPrice(full, signal); if (quote) price = formatMediaBatchPrice(quote.price, multiplier); }
         catch { signal?.throwIfAborted(); }
       }
       return { available: true, modelId: full.modelId, references: files.flatMap(file => file?.path ? [file.path] : []), price };
@@ -181,6 +184,7 @@ export function useNodeGeneration(outputs: Readonly<Ref<NodeOutputs>>, cancel: (
     submission?: { taskId: string; beforeSubmit: () => void },
   ) {
     if (!options) throw new Error("节点未提供媒体生成能力");
+    if (cancelling.value) throw new DOMException("任务正在取消", "AbortError");
     if (needsRecovery()) throw new Error("当前节点仍有未确认的生成任务，请先复查或明确放弃此任务后再生成");
     const context = getPersistence?.();
     if (!context || context.directory !== input.directory) throw new Error("画布尚未就绪，无法保存生成任务");
@@ -198,6 +202,7 @@ export function useNodeGeneration(outputs: Readonly<Ref<NodeOutputs>>, cancel: (
       await context.save(waitingSignal);
       signal.throwIfAborted();
       checkTask(task, context);
+      if (cancelling.value) throw new DOMException("任务正在取消", "AbortError");
       submission?.beforeSubmit();
     }
     catch (error) {
@@ -228,7 +233,7 @@ export function useNodeGeneration(outputs: Readonly<Ref<NodeOutputs>>, cancel: (
 
   async function finish(signal: AbortSignal) {
     const task = savedData.value.mediaTask;
-    if (!options || !task) return;
+    if (!options || !task || task.applied) return;
     const context = getPersistence?.();
     if (!context) throw new Error("画布已关闭，生成结果将在重新打开后恢复");
     checkTask(task, context);
@@ -287,6 +292,7 @@ export function useNodeGeneration(outputs: Readonly<Ref<NodeOutputs>>, cancel: (
       if (options.recover) results = await options.recover(results, task, signal);
       signal.throwIfAborted();
       checkTask(task, context);
+      if (options.restoreOutputs?.(results, task)) return;
       const result = results[0];
       if (!result || result.mediaType !== task.mediaType) throw new Error("生成任务未返回对应的媒体结果");
       if (result.mediaType === "image") outputs.value.image = { dataType: "IMAGE", value: { url: result.path, mimeType: result.mimeType } };
@@ -337,10 +343,11 @@ export function useNodeGeneration(outputs: Readonly<Ref<NodeOutputs>>, cancel: (
     void resume().catch(error => { if (!lifetime.signal.aborted) showNodeError(error, "生成任务恢复失败"); });
   }, { immediate: true, flush: "post" });
   watch(outputs, () => {
+    if (generating.value) delete node.data.mediaImported;
     // 保留用户替换或编辑的输出；未决任务仍须复查完成或明确放弃，不能借此重新提交。
     if (!generating.value && needsRecovery() && savedData.value.mediaTask) savedData.value.mediaTask.applied = true;
   }, { deep: true, flush: "sync" });
   onScopeDispose(() => { clearTimeout(noticeTimer); lifetime.abort(); });
 
-  return { generating, pendingRecovery, cancelling, submissionNotice, run, generate, resume, cancel: cancelGeneration };
+  return { generating, pendingRecovery, cancelling, submissionNotice, run, generate, resume, checkpoint: finish, cancel: cancelGeneration };
 }

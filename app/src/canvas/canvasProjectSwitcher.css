@@ -2,10 +2,9 @@
 .canvasProjectDialog {
   position: fixed;
   --picker-clamped-top: min(var(--picker-top, 54px), 40dvh);
-  inset-block-start: var(--picker-clamped-top);
-  inset-inline-end: 12px;
+  inset: var(--picker-clamped-top) 12px auto auto;
   box-sizing: border-box;
-  width: min(376px, calc(100vw - 24px));
+  width: min(412px, calc(100vw - 24px));
   max-width: none;
   max-height: calc(100dvh - var(--picker-clamped-top) - 12px);
   margin: 0;
@@ -19,6 +18,17 @@
 .canvasProjectDialog::backdrop { background: #0003; }
 .canvasProjectDialog[open],
 .canvasProjectDialog form { display: grid; gap: 10px; }
+.canvasProjectDialog header button,
+.canvasProjectDialog footer button:not(.canvasProjectTrashConfirm) {
+  min-height: 32px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  color: inherit;
+  font-size: 13px;
+}
+.canvasProjectDialog header button { width: 32px; font-size: 18px; }
+.canvasProjectDialog footer button:not(.canvasProjectTrashConfirm) { flex: 1; border: 1px solid var(--lum-line); }
+.canvasProjectDialog :is(header,footer) button:not(.canvasProjectTrashConfirm):hover:enabled { background: var(--lum-hover); }
 .canvasProjectDialog header,
 .canvasProjectDialog footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .canvasProjectDialog h2 { margin: 0; font-size: 15px; }
@@ -56,6 +66,9 @@
 .canvasProjectDialog .canvasProjectCard:hover:not(:disabled) { background: var(--lum-hover, #f3f6f4); }
 .canvasProjectDialog .canvasProjectCard[aria-current="true"] { background: var(--lum-hover, #f3f6f4); }
 .canvasProjectCard strong, .canvasProjectCard small { display: block; }
+.canvasProjectCard strong { font-size: 13px; margin-bottom: 3px; }
+.canvasProjectCard small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.canvasProjectCard > span { min-width: 0; }
 .canvasProjectCard small, .canvasProjectCurrent { color: var(--lum-muted, #59675f); font-size: 11px; }
 .canvasProjectCover {
   width: 54px;

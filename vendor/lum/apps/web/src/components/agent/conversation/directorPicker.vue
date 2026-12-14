@@ -1,5 +1,5 @@
 <template>
-  <div ref="pickerRoot" v-click-outside="() => close()" class="directorPicker" @keydown.esc="escapePicker">
+  <div v-show="modelValue || visible" ref="pickerRoot" v-click-outside="() => close()" class="directorPicker" @keydown.esc="escapePicker">
     <div class="directorChip" :class="{ isSelected: !!modelValue }">
       <button
         ref="trigger"
@@ -11,8 +11,9 @@
         :aria-label="modelValue ? `选择导演，当前 ${chipLabel}` : '导演执行'"
         :title="chipLabel"
         @click="visible ? close(true) : open()">
-        <icon-chair-director :size="15" aria-hidden="true" />
-        <span>{{ chipLabel }}</span>
+        <directorAvatar v-if="modelValue && modelValue !== 'auto'" class="selectedAvatar" :directorId="modelValue" />
+        <icon-chair-director v-else :size="15" aria-hidden="true" />
+        <span class="directorName">{{ chipLabel }}</span>
         <icon-chevron-down :size="13" aria-hidden="true" />
       </button>
       <button v-if="modelValue" class="directorRemove" type="button" aria-label="关闭导演执行" :disabled="disabled" @click="choose(undefined)">
@@ -20,9 +21,9 @@
       </button>
     </div>
 
-    <section v-if="visible" :id="pickerId" class="directorPopup" :aria-labelledby="`${pickerId}-title`" :style="{ maxHeight: popupHeight + 'px' }">
+    <section v-if="visible" :id="pickerId" class="directorPopup" :aria-labelledby="`${pickerId}-title`" :style="popupStyle">
       <div class="directorHeader">
-        <strong :id="`${pickerId}-title`">导演执行</strong>
+        <strong :id="`${pickerId}-title`">导演组与岗位</strong>
         <button class="directorImport" type="button" :disabled="disabled || importing" title="支持 JSON、Markdown 或 TXT" @click="fileInput?.click()">
           <icon-upload :size="14" aria-hidden="true" />
           {{ importing ? "正在导入…" : "导入导演" }}
@@ -36,7 +37,7 @@
         <icon-check v-if="modelValue === 'auto'" :size="16" aria-hidden="true" />
       </button>
 
-      <input ref="searchInput" v-model="query" class="directorSearch" type="search" aria-label="搜索导演" placeholder="搜索导演名称、类型或用途" />
+      <input ref="searchInput" v-model="query" class="directorSearch" type="search" aria-label="搜索导演或岗位" placeholder="搜索岗位、导演名称或用途" />
       <p v-if="error" class="directorError" role="alert">{{ error }}</p>
 
       <div class="directorOptions">
@@ -55,10 +56,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref, useId, watch } from "vue";
+import { computed, ref, useId, watch } from "vue";
 import { IconChairDirector, IconCheck, IconChevronDown, IconUpload, IconX } from "@tabler/icons-vue";
 import { ClickOutside as vClickOutside } from "element-plus";
 import directorAvatar from "./directorAvatar.vue";
+import useComposerPopup from "./useComposerPopup";
 import type { DirectorProfile } from "./directorProfiles";
 
 const props = defineProps<{ profiles: readonly DirectorProfile[]; disabled?: boolean; importing?: boolean; error?: string }>();
@@ -67,8 +69,8 @@ const emit = defineEmits<{ import: [file: File] }>();
 const pickerId = useId();
 const visible = ref(false);
 const query = ref("");
-const popupHeight = ref(260);
 const pickerRoot = ref<HTMLElement>();
+const { height: popupHeight, style: popupStyle } = useComposerPopup(visible, () => pickerRoot.value);
 const trigger = ref<HTMLButtonElement>();
 const searchInput = ref<HTMLInputElement>();
 const fileInput = ref<HTMLInputElement>();
@@ -93,8 +95,11 @@ const profileGroups = computed(() => {
 function open() {
   if (props.disabled) return;
   visible.value = true;
-  void nextTick(() => {
-    if (popupHeight.value >= 150) searchInput.value?.focus({ preventScroll: true });
+  // 等创作工具菜单归还焦点后再聚焦，首次查看岗位也能用 Esc 关闭。
+  requestAnimationFrame(() => {
+    if (!visible.value || props.disabled) return;
+    const target = popupHeight.value >= 150 ? searchInput.value : trigger.value;
+    target?.focus({ preventScroll: true });
   });
 }
 
@@ -123,21 +128,6 @@ function selectFile(event: Event) {
   if (file && !props.disabled && !props.importing) emit("import", file);
 }
 
-watch(visible, (isOpen, _previous, onCleanup) => {
-  const root = pickerRoot.value;
-  const conversation = root?.closest(".agentConversation");
-  const composer = root?.closest(".messageInput");
-  if (!isOpen || !root || !conversation || !composer) return;
-  const fitPopup = () => {
-    const room = root.getBoundingClientRect().top - conversation.getBoundingClientRect().top;
-    popupHeight.value = Math.max(36, Math.floor(room - 16));
-  };
-  fitPopup();
-  const observer = new ResizeObserver(fitPopup);
-  observer.observe(conversation);
-  observer.observe(composer);
-  onCleanup(() => observer.disconnect());
-});
 watch(() => props.disabled, disabled => { if (disabled) close(); });
 defineExpose({ open });
 </script>
@@ -188,7 +178,8 @@ defineExpose({ open });
     .directorTrigger {
       gap: 4px;
       min-width: 0;
-      span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .selectedAvatar { --directorAvatarSize: 20px; }
+      .directorName { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     }
 
     .directorRemove { width: 28px; flex-shrink: 0; color: var(--el-text-color-secondary); }

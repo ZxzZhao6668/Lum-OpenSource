@@ -10,10 +10,10 @@
     </button>
     <div :id="menuId" class="canvasProjectToolsMenu" :hidden="!expanded">
       <button type="button" class="canvasProjectTrigger" aria-haspopup="dialog" :title="context.projectName" @click="requestAction('projects', $event)">
-        <span>{{ context.projectName }}</span><span aria-hidden="true">⌄</span>
+        <icon-folders :size="16" /><span>{{ context.projectName }}</span><icon-chevron-down :size="14" />
       </button>
-      <button type="button" @click="requestAction('home', $event)">返回首页</button>
-      <button type="button" :aria-expanded="context.materialsOpen" @click="requestAction('manuscripts', $event)">写作文稿</button>
+      <button type="button" @click="requestAction('home', $event)"><icon-home :size="16" />项目首页</button>
+      <button type="button" :aria-expanded="context.materialsOpen" @click="requestAction('manuscripts', $event)"><icon-file-text :size="16" />引用项目稿件</button>
       <button v-if="context.canOpenStoryboard" type="button" title="打开当前剧集的分镜" @click="requestAction('storyboard', $event)">分镜</button>
     </div>
   </nav>
@@ -21,12 +21,17 @@
 
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, shallowRef, useId } from "vue";
+import { IconChevronDown, IconFileText, IconFolders, IconHome } from "@tabler/icons-vue";
 
 const props = defineProps<{ origin: string }>();
 const context = shallowRef<{ projectName: string; canOpenStoryboard: boolean; materialsOpen: boolean }>();
 const expanded = ref(false);
 const menuId = useId();
 const launcher = ref<HTMLButtonElement>();
+
+function dismiss(event: Event) {
+  if (expanded.value && event.target instanceof Node && !launcher.value?.parentElement?.contains(event.target)) expanded.value = false;
+}
 
 function closeMenu() {
   if (!expanded.value) return;
@@ -55,10 +60,14 @@ function receiveContext(event: MessageEvent) {
 
 onMounted(() => {
   window.addEventListener("message", receiveContext);
+  document.addEventListener("pointerdown", dismiss, true);
+  document.addEventListener("focusin", dismiss);
   window.parent.postMessage({ type: "lum:projectToolsMounted", visible: true }, props.origin);
 });
 onBeforeUnmount(() => {
   window.removeEventListener("message", receiveContext);
+  document.removeEventListener("pointerdown", dismiss, true);
+  document.removeEventListener("focusin", dismiss);
   window.parent.postMessage({ type: "lum:projectToolsMounted", visible: false }, props.origin);
 });
 </script>
@@ -119,7 +128,9 @@ onBeforeUnmount(() => {
     display: flex;
     align-items: center;
     min-inline-size: 0;
-    min-block-size: 34px;
+    min-block-size: 36px;
+    gap: 10px;
+    svg { color: var(--lum-muted); flex-shrink: 0; }
     padding: 6px 8px;
     border: 0;
     border-radius: 7px;
@@ -138,8 +149,7 @@ onBeforeUnmount(() => {
   gap: 8px;
   font-weight: 600;
 
-  span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  span:last-child { flex: none; }
+  span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 }
 
 @media (max-width: 480px) {

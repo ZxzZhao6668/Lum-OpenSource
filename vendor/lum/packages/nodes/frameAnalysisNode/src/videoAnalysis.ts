@@ -33,7 +33,7 @@ export type AnalysisResult = {
     editing: string;
     focusResponse: string;
   };
-  ai?: { providerId: string; modelId: string; analyzedAt: string; focus?: string; overviewError?: string };
+  ai?: { providerId: string; modelId: string; analyzedAt: string; focus?: string; overviewError?: string; sceneError?: string; completed?: number };
 };
 
 export type AnalysisOptions = {

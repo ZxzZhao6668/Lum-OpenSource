@@ -1,19 +1,31 @@
 // A7W 图像生成、Seedance 2.5 视频生成和 FlashVSR 视频超分。
 type SeedContext = ProviderContext<{ apiKey: string; flashQueryLimit?: number }>;
 const apiBase = "https://api.a7w.cn/api/v1";
-const modelSpecs: Record<string, { resolution: string; clips: number; min: number; max: number }> = {
-  "seedance-2.5-480p": { resolution: "480p", clips: 5, min: 34.5, max: 42 },
-  "seedance-2.5-720p": { resolution: "720p", clips: 5, min: 49.5, max: 57 },
-  "seedance-2.5-ref": { resolution: "720p", clips: 10, min: 930, max: 930 },
+type VideoSpec = {
+  defaultSeconds: number; minSeconds: number; defaultResolution: string; ratios: string[]; images: number; clips: number;
+  rates: Record<string, readonly [number, number]>; perTask?: boolean;
+};
+const standardVideo = { defaultSeconds: 5, minSeconds: 4, ratios: ["16:9","9:16","1:1","4:3","3:4","21:9"], images: 30, clips: 5 };
+const modelSpecs: Record<string, VideoSpec> = {
+  "seedance-2.5-480p": { ...standardVideo, defaultResolution: "480p", rates: { "480p": [34.5, 42] } },
+  "seedance-2.5-720p": { ...standardVideo, defaultResolution: "720p", rates: { "720p": [49.5, 57] } },
+  "seedance-2.5-ref": { ...standardVideo, clips: 10, defaultResolution: "720p", perTask: true, rates: { "720p": [930, 930] } },
+  "SK-sd2.5-u": {
+    defaultSeconds: 10, minSeconds: 5, defaultResolution: "480p", ratios: ["16:9","9:16"], images: 24, clips: 10,
+    rates: { "480p": [34.5, 34.5], "720p": [49.5, 49.5], "1080p": [97.5, 97.5] },
+  },
 };
 function object(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 }
 function httpsUrl(value: unknown): string | undefined {
+  return webUrl(value, false);
+}
+function webUrl(value: unknown, allowHttp: boolean): string | undefined {
   if (typeof value !== "string" || !value.trim()) return undefined;
   try {
     const url = new URL(value.trim());
-    return url.protocol === "https:" && !url.username && !url.password ? url.href : undefined;
+    return (url.protocol === "https:" || (allowHttp && url.protocol === "http:")) && !url.username && !url.password ? url.href : undefined;
   } catch { return undefined; }
 }
 function getKey(ctx: SeedContext): string {
@@ -176,17 +188,26 @@ const uploadFormats: Record<ReferenceKind, Record<string, string>> = {
 };
 
 function referencePrompt(request: VideoRequest): string {
-  const order = request.referenceOrder;
-  if (!order?.length) return request.prompt;
-  const imageCount = request.images?.length ?? 0;
-  const videoCount = request.videos?.length ?? 0;
-  // A7W uses a single sequence, in image_urls, videos, audios order.
-  return request.prompt.replace(/\{\{\s*ref\s+(\d+)\s*\}\}/gi, (token, digits) => {
+  const names = { image: "图片", video: "视频", audio: "音频" } as const;
+  const files = { image: request.images ?? [], video: request.videos ?? [], audio: request.audios ?? [] };
+  // 旧请求可能只有按类型分组的附件；有连线顺序时，用其中的下标定位实际上传的文件。
+  const order = request.referenceOrder?.length ? request.referenceOrder :
+    (["image", "video", "audio"] as const).flatMap(type => files[type].map((_, index) => ({ type, index })));
+  const prompt = request.prompt.replace(/@?\{\{\s*ref\s+(\d+)\s*\}\}/gi, (token, digits) => {
     const item = order[Number(digits) - 1];
-    if (!item || !("index" in item)) return token;
-    const offset = item.type === "image" ? 0 : item.type === "video" ? imageCount : imageCount + videoCount;
-    return "{{ref " + (offset + item.index + 1) + "}}";
+    if (item?.type === "text") return "参考 " + Number(digits);
+    if (!item || !("index" in item) || !Number.isInteger(item.index) || !files[item.type][item.index]) {
+      throw new Error("提示词中的 " + token + " 没有对应的参考素材，请重新 @ 选择素材。");
+    }
+    return "@" + names[item.type] + (item.index + 1);
   });
+  if (/\{\{\s*ref\b/i.test(prompt)) throw new Error("参考标记格式无效，请重新 @ 选择素材。");
+  const counts: Record<string, number> = { 图片: files.image.length, 视频: files.video.length, 音频: files.audio.length };
+  for (const match of prompt.matchAll(/@(图片|视频|音频)(\d+)/g)) {
+    const number = Number(match[2]);
+    if (number < 1 || number > counts[match[1]!]!) throw new Error(match[0] + " 没有对应的上传素材，请核对参考列表。");
+  }
+  return prompt;
 }
 
 function measuredSeconds(value: unknown): number | undefined {
@@ -326,12 +347,12 @@ async function readRemoteMedia(ctx: SeedContext, url: string, label: string) {
   return { bytes: Buffer.concat(chunks, total), mime: response.headers.get("content-type") || undefined };
 }
 
-async function prepareReference(ctx: SeedContext, key: string, media: MediaInput, kind: ReferenceKind, index: number, forImageGeneration = false) {
+async function prepareReference(ctx: SeedContext, key: string, media: MediaInput, kind: ReferenceKind, index: number, forImageGeneration = false, allowHttp = false) {
   const label = referenceLabels[kind] + (index + 1);
   let payload: { bytes: Uint8Array; mime?: string };
   if (media.type === "url") {
-    const url = httpsUrl(media.url);
-    if (!url || (forImageGeneration && !isPublicHost(url))) throw new Error(label + "需要有效的公网 HTTPS 地址，也可以直接将原文件拖入画布。");
+    const url = webUrl(media.url, allowHttp);
+    if (!url || (forImageGeneration && !isPublicHost(url))) throw new Error(label + "需要有效的公网 " + (allowHttp ? "HTTP(S)" : "HTTPS") + " 地址，也可以直接将原文件拖入画布。");
     if (forImageGeneration && media.mimeType && !/^image\/(?:jpe?g|png|webp)(?:;|$)/i.test(media.mimeType)) {
       throw new Error(label + "请使用 JPG、PNG 或 WebP 图片。");
     }
@@ -385,6 +406,7 @@ async function prepareReferences(ctx: SeedContext, key: string, request: VideoRe
 }
 
 const imageModels = ["gpt-image-2.6", "gpt-image-2.6-flare", "gpt-image-2.6-sunburst", "gpt-image-2"];
+const nanoModel = "nano-banana-2.1";
 // A7W 的档位取值来自实测尺寸表，横竖规格有独立舍入。
 const imagePresetPixels: Record<string, Record<"1k" | "2k" | "4k", string>> = {
   "1:1":  { "1k": "832x832",  "2k": "1536x1536", "4k": "2880x2880" },
@@ -422,21 +444,63 @@ function imageDimensions(request: ImageRequest) {
 }
 
 async function prepareImagePayload(ctx: SeedContext, key: string, request: ImageRequest) {
-  if (!imageModels.includes(request.model)) throw new Error("请选择此供应商内的 GPT Image 模型。");
+  const nano = request.model === nanoModel;
+  if (!nano && !imageModels.includes(request.model)) throw new Error("请选择此供应商支持的图片模型。");
   const prompt = request.prompt?.trim();
   if (!prompt) throw new Error("请填写图片提示词。");
   if (request.mask) throw new Error("A7W 生图接口支持参考图，未提供蒙版参数。");
   const n = request.n ?? 1;
   if (!Number.isSafeInteger(n) || n < 1) throw new Error("生成张数须为正整数。");
-  const dimensions = imageDimensions(request);
+  const imageSize = (request.size || "1K").trim().toUpperCase();
+  if (nano) {
+    if (n !== 1) throw new Error("Nano-Banana 2.1 每个任务生成一张图，请选择 1 张。");
+    if (!["1K", "2K", "4K"].includes(imageSize)) throw new Error("Nano-Banana 2.1 请选择 1K、2K 或 4K。");
+    if (request.ratio && !["1:1", "16:9", "9:16", "4:3", "3:4"].includes(request.ratio)) throw new Error("Nano-Banana 2.1 不支持所选画幅。");
+  }
+  const dimensions = nano ? undefined : imageDimensions(request);
   const references = request.images ?? [];
-  if (references.length > 9) throw new Error("A7W 生图最多支持 9 张参考图。");
+  const limit = nano ? 10 : 9;
+  if (references.length > limit) throw new Error("该模型最多支持 " + limit + " 张参考图。");
   const urls: string[] = [];
   for (const [index, input] of references.entries()) {
-    const reference = await prepareReference(ctx, key, input, "image", index, true);
+    const reference = await prepareReference(ctx, key, input, "image", index, true, nano);
     urls.push(reference.url);
   }
+  if (nano) return { model: request.model, prompt, image_size: imageSize, ...(request.ratio ? { aspect_ratio: request.ratio } : {}), ...(urls.length ? { urls } : {}) };
   return { model: request.model, prompt, n, ...dimensions, ...(urls.length ? { image_urls: urls } : {}) };
+}
+
+async function pollNanoImage(ctx: SeedContext, key: string, id: string, initial?: Record<string, unknown>): Promise<MediaAsset[]> {
+  const deadline = Date.now() + 5 * 60_000;
+  let record = initial;
+  while (Date.now() < deadline) {
+    ctx.signal?.throwIfAborted();
+    if (!record) {
+      try {
+        const response = await ctx.tool.fetch(apiBase + "/tasks/" + encodeURIComponent(id), {
+          headers: { Authorization: "Bearer " + key }, redirect: "error", signal: AbortSignal.timeout(30_000),
+        });
+        record = taskObject(await readJson(ctx, response, "查询 Nano-Banana 图片"));
+      } catch (error) {
+        ctx.signal?.throwIfAborted();
+        if (!transient(error)) throw error;
+      }
+    }
+    if (record) {
+      const returnedId = originalId(record.task_id) ?? originalId(record.id);
+      if ((returnedId && returnedId !== id) || (record.model && record.model !== nanoModel)) throw new Error("A7W 返回的任务与原图片任务 " + id + " 不匹配。");
+      if (record.status === "failed") throw Object.assign(new Error("Nano-Banana 生图失败：" + (responseDetail(ctx, record) || "请在平台查看任务 " + id)), { code: "MEDIA_TASK_FAILED" });
+      if (record.status === "completed") {
+        const url = [record.url, record.image_url, record.result_url].map(httpsUrl).find(value => value && isPublicHost(value));
+        if (!url) throw new Error("A7W 已完成任务 " + id + "，但未返回有效的成图地址，可复查原任务。");
+        return [{ type: "url", mediaType: "image", url }];
+      }
+      if (record.status !== "processing" && record.status !== "queued" && record.status !== "pending") throw new Error("A7W 图片任务状态未确认，可复查原任务 " + id + "。");
+    }
+    record = undefined;
+    await waitInterval(ctx.signal);
+  }
+  throw new Error("等待 Nano-Banana 成图超时，可复查原任务 " + id + "。");
 }
 
 const flashTiers: Record<string, number> = { "480p": 480, "720p": 720, "1080p": 1080, "4k": 2160 };
@@ -527,9 +591,9 @@ async function flashPoll(ctx: SeedContext, taskId: string | number, limit: numbe
 export default {
   id: "a7wSeedance25",
   label: "A7W · Seedance 2.5",
-  version: "1.3.0",
+  version: "1.5.0",
   apiUrl: "https://api.a7w.cn/api/v1",
-  readme: "填写一个 A7W API Key，可在资产中心和图片生成节点使用 GPT Image，在视频生成节点使用 Seedance 2.5。\n\n图片支持文生图和 1–9 张 JPG、PNG、WebP 参考图，按接入顺序发送。GPT Image 2 普通版支持 1K，2.6 系列支持 1K、2K、4K 和精确像素。选择档位和画幅时，Lum 一并提交目标像素，如 4K 竖版 9:16 提交 2160×3840。手填精确像素时优先采用手填值。交付尺寸以上游实际返回的图片文件为准。每次生成只提交一次，尺寸不符也不会触发二次生成或扣费。实际费用以 A7W 账户结算为准。\n\n视频支持 4–30 秒，默认 5 秒。480p、720p 按秒计费，多参考版固定 720p、930 点/条。视频提示词建议不超过 1200 字，参考图建议每张不超过 2 MB。本地参考素材将上传到 A7W 用于本次生成。\n\n视频节点的「超分」提供 FlashVSR 默认宽高 2 倍及 480P、720P、1080P、4K 档。固定清晰度由平台按源画幅输出。Lum 支持 200 MB 以内、最长 30 秒的 MP4，保留原声，输出 H.264 MP4。点击开始超分后，Lum 校验并上传源片，向 A7W 提交一次。普通档每秒 8 点，4K 每秒 16 点，最低按 5 秒计。Lum 每 20 秒查询一次，每次 2 点；默认最多自动查 12 次。主动复查只查原任务一次。平台任务失败按文档退还提交费，已发生的查询费不退。\n\n[FlashVSR 官方接口、价格与示例](https://api.a7w.cn/docs.html#/docs/flashvsr)",
+  readme: "填写一个 A7W API Key，可在资产中心和图片生成节点使用 GPT Image 或 Nano-Banana 2.1（雪天），在视频生成节点使用 Seedance 2.5。\n\nNano-Banana 2.1 支持文生图和最多 10 张参考图编辑，每次生成 1 张，1K、2K、4K 均为 9.5 点/张。提交后按任务号查询，断线可复查原任务。[Nano-Banana 2.1 接口文档](https://api.a7w.cn/docs.html#/docs/nano-banana-2-1)\n\nGPT Image 支持文生图和 1–9 张 JPG、PNG、WebP 参考图，按接入顺序发送。GPT Image 2 普通版支持 1K，2.6 系列支持 1K、2K、4K 和精确像素。选择档位和画幅时，Lum 一并提交目标像素，如 4K 竖版 9:16 提交 2160×3840。手填精确像素时优先采用手填值。交付尺寸以上游实际返回的图片文件为准。每次生成只提交一次，尺寸不符也不会触发二次生成或扣费。实际费用以 A7W 账户结算为准。\n\nM-Seedance2.5 Pro（SK-sd2.5-u / seedance-2.5-pro）使用同一 A7W API Key。支持 5–30 整秒，默认 10 秒，画幅为 16:9 或 9:16。480p、720p、1080p 每秒分别为 34.5、49.5、97.5 点。可输入纯文本，或引用最多 24 张图、10 段视频、10 段音频。[A7W 视频接口文档](https://api.a7w.cn/api-doc-sd.html)\n\n原有 Seedance 2.5 线路支持 4–30 秒，默认 5 秒。480p、720p 按秒计费，多参考版固定 720p、930 点/条。视频提示词建议不超过 1200 字，参考图建议每张不超过 2 MB。本地参考素材将上传到 A7W 用于本次生成。提示词用 @图片1、@视频1、@音频1 对应各类上传列表，各自从 1 开始编号；画布和故事板中选定的素材引用会在提交前转换。\n\n视频节点的「超分」提供 FlashVSR 默认宽高 2 倍及 480P、720P、1080P、4K 档。固定清晰度由平台按源画幅输出。Lum 支持 200 MB 以内、最长 30 秒的 MP4，保留原声，输出 H.264 MP4。点击开始超分后，Lum 校验并上传源片，向 A7W 提交一次。普通档每秒 8 点，4K 每秒 16 点，最低按 5 秒计。Lum 每 20 秒查询一次，每次 2 点；默认最多自动查 12 次。主动复查只查原任务一次。平台任务失败按文档退还提交费，已发生的查询费不退。\n\n[FlashVSR 官方接口、价格与示例](https://api.a7w.cn/docs.html#/docs/flashvsr)",
   rules: [
     { type: "input", field: "apiKey", title: "A7W API Key", value: "", props: { type: "password", showPassword: true, autocomplete: "off", placeholder: "填写 A7W 提供的 API Key" } },
     { type: "inputNumber", field: "flashQueryLimit", title: "FlashVSR 每笔任务自动查询上限（2 点/次）", value: 12, props: { min: 1, max: 120, step: 1, precision: 0 } },
@@ -554,23 +618,33 @@ export default {
       durationResolutionMap: [{ duration: [5,4,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30], resolution: ["720p"] }],
     },
     {
-      id: "gpt-image-2.6", label: "GPT Image 2.6", type: "image", mode: ["text", ["imageReference:9"]],
+      id: "SK-sd2.5-u", label: "M-Seedance2.5 Pro（按秒）", type: "video",
+      mode: ["text", ["imageReference:24", "videoReference:10", "audioReference:10"]], audio: false,
+      imageRatios: ["16:9", "9:16"],
+      durationResolutionMap: [{ duration: [10,5,6,7,8,9,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30], resolution: ["480p","720p","1080p"] }],
+    },
+    {
+      id: "gpt-image-2.6", label: "GPT Image 2.6", type: "image", mode: ["text", ["imageReference:9"]], imageBatchMax: 4,
       imageSizes: ["1K", "2K", "4K"], imageRatios: ["1:1", "16:9", "9:16", "4:3", "3:4", "21:9", "3:2", "2:3", "4:5", "5:4"],
       rules: [{ type: "input", field: "pixelSize", title: "精确像素（可选）", value: "", props: { placeholder: "例如 2560x1440，将覆盖画幅和档位" } }],
     },
     {
-      id: "gpt-image-2.6-flare", label: "GPT Image 2.6 Flare", type: "image", mode: ["text", ["imageReference:9"]],
+      id: "gpt-image-2.6-flare", label: "GPT Image 2.6 Flare", type: "image", mode: ["text", ["imageReference:9"]], imageBatchMax: 4,
       imageSizes: ["1K", "2K", "4K"], imageRatios: ["1:1", "16:9", "9:16", "4:3", "3:4", "21:9", "3:2", "2:3", "4:5", "5:4"],
       rules: [{ type: "input", field: "pixelSize", title: "精确像素（可选）", value: "", props: { placeholder: "例如 2560x1440，将覆盖画幅和档位" } }],
     },
     {
-      id: "gpt-image-2.6-sunburst", label: "GPT Image 2.6 Sunburst", type: "image", mode: ["text", ["imageReference:9"]],
+      id: "gpt-image-2.6-sunburst", label: "GPT Image 2.6 Sunburst", type: "image", mode: ["text", ["imageReference:9"]], imageBatchMax: 4,
       imageSizes: ["1K", "2K", "4K"], imageRatios: ["1:1", "16:9", "9:16", "4:3", "3:4", "21:9", "3:2", "2:3", "4:5", "5:4"],
       rules: [{ type: "input", field: "pixelSize", title: "精确像素（可选）", value: "", props: { placeholder: "例如 2560x1440，将覆盖画幅和档位" } }],
     },
     {
-      id: "gpt-image-2", label: "GPT Image 2", type: "image", mode: ["text", ["imageReference:9"]],
+      id: "gpt-image-2", label: "GPT Image 2", type: "image", mode: ["text", ["imageReference:9"]], imageBatchMax: 4,
       imageSizes: ["1K"], imageRatios: ["1:1", "16:9", "9:16", "4:3", "3:4", "21:9", "3:2", "2:3", "4:5", "5:4"],
+    },
+    {
+      id: "nano-banana-2.1", label: "Nano-Banana 2.1（雪天）", type: "image", mode: ["text", ["imageReference:10"]],
+      imageSizes: ["1K", "2K", "4K"], imageRatios: ["1:1", "16:9", "9:16", "4:3", "3:4"],
     },
     {
       id: "flashvsr", label: "FlashVSR 视频超分", type: "video", operation: "upscale",
@@ -590,6 +664,8 @@ export default {
     },
   ],
   async getPrice(request: ProviderPriceRequest): Promise<ProviderPrice | null> {
+    if (request.type === "image" && request.model === nanoModel) return (request.n ?? 1) === 1
+      ? { price: "9.5 点", tips: "每个任务一张，1K、2K、4K 同价。" } : null;
     if (request.type === "image" && imageModels.includes(request.model)) {
       const n = request.n ?? 1;
       if (!Number.isSafeInteger(n) || n < 1) return null;
@@ -597,14 +673,18 @@ export default {
         tips: "按 " + n + " 张估算，具体模型、分辨率和实际扣费以 A7W 账户为准。" };
     }
     if (request.type !== "video" || !Object.hasOwn(modelSpecs, request.model)) return null;
-    const seconds = request.duration ?? 5;
-    if (!Number.isInteger(seconds) || seconds < 4 || seconds > 30) return null;
     const spec = modelSpecs[request.model];
-    if (spec.min === spec.max) return { price: spec.min + " 点", tips: "按条计费，930 点/条（¥9.30）。" };
-    return { price: (seconds * spec.min) + "–" + (seconds * spec.max) + " 点",
-      tips: seconds + " 秒 × " + spec.min + "–" + spec.max + " 点/秒。实际扣费以接单返回的点数为准。" };
+    const seconds = request.duration ?? spec.defaultSeconds;
+    const resolution = request.resolution?.toLowerCase() || spec.defaultResolution;
+    if (!Number.isInteger(seconds) || seconds < spec.minSeconds || seconds > 30 || !Object.hasOwn(spec.rates, resolution)) return null;
+    const [min, max] = spec.rates[resolution];
+    if (spec.perTask) return { price: min + " 点", tips: "按条计费，930 点/条（¥9.30）。" };
+    if (min === max) return { price: (seconds * min) + " 点", tips: resolution + " · " + seconds + " 秒 × " + min + " 点/秒。" };
+    return { price: (seconds * min) + "–" + (seconds * max) + " 点",
+      tips: seconds + " 秒 × " + min + "–" + max + " 点/秒。实际扣费以接单返回的点数为准。" };
   },
   async generateImage(this: SeedContext, request: ImageRequest): Promise<MediaAsset[]> {
+    const nano = request.model === nanoModel;
     let key: string;
     let payload: Awaited<ReturnType<typeof prepareImagePayload>>;
     try {
@@ -620,7 +700,7 @@ export default {
     let result: Record<string, unknown>;
     try {
       await this.reportProgress?.({ stage: "submitting" });
-      const response = await this.tool.fetch(apiBase + "/images/generations", {
+      const response = await this.tool.fetch(apiBase + (nano ? "/tasks" : "/images/generations"), {
         method: "POST", redirect: "error", signal,
         headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" },
         body: JSON.stringify(payload),
@@ -630,7 +710,18 @@ export default {
       if (this.signal?.aborted) throw this.signal.reason;
       if (object(error).code === "MEDIA_TASK_FAILED") throw error;
       const detail = this.tool.errorMessage(object(error).message || String(error));
+      if (nano) throw new Error(detail + "。Nano-Banana 接单结果未确认，请先在 A7W 核对任务记录。");
       throw new Error(detail + "。A7W 生图为同步接口，请先在平台确认出图和扣点记录再重新生成。");
+    }
+    if (nano) {
+      const record = taskObject(result);
+      const id = originalId(record.task_id) ?? receiptId(result);
+      if (!id && record.status === "failed") throw Object.assign(new Error("Nano-Banana 生图失败：" + responseDetail(this, record)), { code: "MEDIA_TASK_FAILED" });
+      if (!id) throw new Error("A7W 未返回 Nano-Banana 任务号，请先在平台核对接单记录。");
+      try { await this.saveTaskData?.({ model: nanoModel, taskId: id }); }
+      catch { throw new Error("Nano-Banana 任务已接单，但任务号未保存，请按 " + id + " 查询。"); }
+      if (record.status !== "failed") await this.reportProgress?.({ stage: "accepted", externalTaskId: id });
+      return pollNanoImage(this, key, id, record.status ? record : undefined);
     }
     if (result.error || result.status === "failed") {
       throw Object.assign(new Error("A7W 生图失败：" + (responseDetail(this, result) || "平台未提供错误说明")), { code: "MEDIA_TASK_FAILED" });
@@ -648,20 +739,22 @@ export default {
     const key = getKey(this);
     if (!Object.hasOwn(modelSpecs, request.model)) throw new Error("请选择 A7W Seedance 2.5 供应商中的一个视频模型。");
     const spec = modelSpecs[request.model];
-    const seconds = request.duration ?? 5;
-    if (!Number.isInteger(seconds) || seconds < 4 || seconds > 30) throw new Error("视频时长须为 4–30 之间的整数秒。");
-    if (request.resolution && request.resolution.toLowerCase() !== spec.resolution) throw new Error("所选模型仅支持 " + spec.resolution + "。");
+    const seconds = request.duration ?? spec.defaultSeconds;
+    if (!Number.isInteger(seconds) || seconds < spec.minSeconds || seconds > 30) throw new Error("视频时长须为 " + spec.minSeconds + "–30 之间的整数秒。");
+    const resolution = request.resolution?.toLowerCase() || spec.defaultResolution;
+    if (!Object.hasOwn(spec.rates, resolution)) throw new Error("所选模型支持的分辨率为 " + Object.keys(spec.rates).join("、") + "。");
     const ratio = request.ratio || "16:9";
-    if (!["16:9","9:16","1:1","4:3","3:4","21:9"].includes(ratio)) throw new Error("不支持的画面比例：" + ratio);
+    if (!spec.ratios.includes(ratio)) throw new Error("不支持的画面比例：" + ratio);
     if (request.firstFrame || request.lastFrame) throw new Error("该接口支持参考图，请使用参考模式连接图片。");
-    if ((request.images?.length || 0) > 30 || (request.videos?.length || 0) > spec.clips || (request.audios?.length || 0) > spec.clips) {
-      throw new Error("所选模型最多支持 30 张参考图、" + spec.clips + " 段参考视频和 " + spec.clips + " 段参考音频。");
+    if ((request.images?.length || 0) > spec.images || (request.videos?.length || 0) > spec.clips || (request.audios?.length || 0) > spec.clips) {
+      throw new Error("所选模型最多支持 " + spec.images + " 张参考图、" + spec.clips + " 段参考视频和 " + spec.clips + " 段参考音频。");
     }
     if (!request.prompt?.trim()) throw new Error("请填写视频提示词。");
     const prompt = referencePrompt(request).trim();
     if (!prompt) throw new Error("请填写视频提示词。");
+    if (request.model === "SK-sd2.5-u" && Array.from(prompt).length > 10000) throw new Error("M-Seedance2.5 Pro 的提示词最多 10000 个字符。");
     const references = await prepareReferences(this, key, request);
-    const payload = { model: request.model, prompt, seconds, resolution: spec.resolution, aspect_ratio: ratio, ...references };
+    const payload = { model: request.model, prompt, seconds, resolution, aspect_ratio: ratio, ...references };
     if (this.signal?.aborted) throw this.signal.reason;
     await this.reportProgress?.({ stage: "submitting" });
     const result = await readJson(this, await this.tool.fetch(apiBase + "/videos/generations", {
@@ -714,6 +807,7 @@ export default {
     }
     const id = originalId(data.taskId);
     if (!id) throw new Error("缺少 A7W 提交接口返回的原始任务号，无法恢复。");
+    if (data.model === nanoModel) return pollNanoImage(this, getKey(this), id);
     return pollTask(this, getKey(this), id);
   },
 };

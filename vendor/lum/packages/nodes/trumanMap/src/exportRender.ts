@@ -6,6 +6,9 @@ import { describeShotSize } from "./shotList";
 import { createPrevisRecorder, type PrevisRecorder, type PrevisVideo } from "./previsVideo";
 import { sampleShootingTake, type ShootingTake } from "./shootingTakes";
 import { composeImageGrid, encodeCanvas } from "./exportBundle";
+import type { ShotCastMember } from "./shotCast";
+
+export type { ShotCastMember };
 
 type Viewport = ReturnType<typeof createSceneViewport>;
 export type ProgramSegment = { start: number; end: number; cameraId: string };
@@ -149,12 +152,17 @@ export function countVideoFrames({ range, segments }: ProgramPlan, previs: boole
  * ACT: 白模视频（每镜一段）和预演小样（整片）一起渲染：每帧只渲染一次。干净画面交给这一镜的片段（不带字幕，直接做视频参考）；
  * 叠上镜号·景别·焦段、时间码、台词字幕、开头场记板、首尾淡入淡出交给整片预演小样。帧时间按帧号给，渲染慢不会变成慢动作。
  */
-export async function renderProgramVideos(viewport: Viewport, plan: ProgramPlan, options: { longEdge: number; previs: boolean; clips: boolean; slate: { title: string; detail: string }; signal: AbortSignal; step: (frame: HTMLCanvasElement, shotIndex: number) => Promise<void> }) {
+export async function renderProgramVideos(viewport: Viewport, plan: ProgramPlan, options: {
+  longEdge: number; previs: boolean; clips: boolean; slate: { title: string; detail: string }; signal: AbortSignal;
+  step: (frame: HTMLCanvasElement, shotIndex: number) => Promise<void>;
+  /** 只在需要角色参考的白模片段启用。回调结束后首帧画布会复用。 */
+  cast?: (shotIndex: number, firstFrame: HTMLCanvasElement, people: ShotCastMember[]) => void | Promise<void>;
+}) {
   const { cameras, range, segments } = plan;
   const duration = range.end - range.start;
   const { width, height } = getFilmSize(options.longEdge);
   const total = Math.max(1, Math.ceil(duration * previsFps));
-  const frame = document.createElement("canvas");
+  const buffer = document.createElement("canvas");
   const output = Object.assign(document.createElement("canvas"), { width, height });
   const context = output.getContext("2d", { alpha: false })!;
   const timecode = (seconds: number) => { const frames = Math.round(seconds * previsFps); const pad = (value: number) => String(value).padStart(2, "0"); return `${pad(Math.floor(frames / previsFps / 3600))}:${pad(Math.floor(frames / previsFps / 60) % 60)}:${pad(Math.floor(frames / previsFps) % 60)}:${pad(frames % previsFps)}`; };
@@ -163,7 +171,22 @@ export async function renderProgramVideos(viewport: Viewport, plan: ProgramPlan,
   let previs: PrevisRecorder | undefined;
   let clip: { index: number; recorder: PrevisRecorder; frames: number } | undefined;
   const clips: { index: number; video: PrevisVideo }[] = [];
-  const finishClip = async () => { if (!clip) return; const done = clip; clip = undefined; try { clips.push({ index: done.index, video: await done.recorder.finish() }); } finally { done.recorder.close(); } };
+  const cast = options.clips && options.cast ? {
+    deliver: options.cast, firstFrame: document.createElement("canvas"), people: new Map<string, ShotCastMember>(), sampler: viewport.createCastSampler(),
+  } : undefined;
+  const finishClip = async () => {
+    if (!clip) return;
+    const done = clip;
+    clip = undefined;
+    try { clips.push({ index: done.index, video: await done.recorder.finish() }); }
+    finally { done.recorder.close(); }
+    if (cast) {
+      options.signal.throwIfAborted();
+      await cast.deliver(done.index, cast.firstFrame, [...cast.people.values()]);
+      options.signal.throwIfAborted();
+      cast.people.clear();
+    }
+  };
   try {
     if (options.previs) previs = await createPrevisRecorder(width, height, previsFps);
     const animationBase = performance.now() / 1000;
@@ -176,17 +199,32 @@ export async function renderProgramVideos(viewport: Viewport, plan: ProgramPlan,
       const camera = segment && cameras.find(item => item.id === segment.cameraId);
       // 只要白模片段时，黑场（没有镜头覆盖的时段）不用渲染。
       if (!camera && !previs) continue;
+      if (camera && options.clips && clip?.index !== shotIndex) {
+        await finishClip();
+        clip = { index: shotIndex, recorder: await createPrevisRecorder(width, height, previsFps), frames: 0 };
+      }
+      const frame = cast && clip?.frames === 0 ? cast.firstFrame : buffer;
       // 只定位一次（"end"）：先 start 再 end 两次重算演绎，结果一样，白花一倍时间。
       viewport.seekPerformance(range.start + time, "end");
       let label = "黑场", note = "";
-      if (camera) {
+      if (camera && segment) {
         const shot = getCameraShotAt(camera, time);
         const pose = viewport.getCameraPose(camera.id) ?? shot?.frame ?? camera.frame;
-        await viewport.captureCanvas(pose, options.longEdge, frame, animationBase + time);
-        if (options.clips) {
-          if (clip?.index !== shotIndex) { await finishClip(); clip = { index: shotIndex, recorder: await createPrevisRecorder(width, height, previsFps), frames: 0 }; }
-          await clip.recorder.add(frame, clip.frames++);
-        }
+        // ACT: 首尾帧及中间每 4 帧检测一次，短于 1/6 秒的闪现可能略过。保留首次入镜的锚点和最后露面的时间。
+        const stride = 4;
+        const offset = clip?.frames ?? 0;
+        const remaining = Math.ceil(segment.end * previsFps) - 1 - index;
+        const sampler = cast?.sampler;
+        await viewport.captureCanvas(pose, options.longEdge, frame, animationBase + time, undefined, cast && sampler && (offset % stride === 0 || remaining <= 0) ? view => {
+          const start = offset / previsFps;
+          const end = remaining <= 0 ? segment.end - segment.start : (offset + Math.min(stride, remaining)) / previsFps;
+          for (const person of sampler.sample(view)) {
+            const known = cast.people.get(person.id);
+            if (known) known.end = end;
+            else cast.people.set(person.id, { ...person, start, end });
+          }
+        } : undefined);
+        if (clip) await clip.recorder.add(frame, clip.frames++);
         const angle = describeCameraAngle(pose);
         label = `第${shotIndex + 1}镜  ${describeShotSize(camera, pose.focalLength)}${angle === "平视" ? "" : "·" + angle}  ${Math.round(pose.focalLength)}mm`;
         note = shot?.note ?? "";
@@ -232,5 +270,5 @@ export async function renderProgramVideos(viewport: Viewport, plan: ProgramPlan,
     await finishClip();
     const whole = previs ? await previs.finish() : undefined;
     return { previs: whole, clips };
-  } finally { previs?.close(); clip?.recorder.close(); }
+  } finally { cast?.sampler?.dispose(); previs?.close(); clip?.recorder.close(); }
 }

@@ -114,7 +114,8 @@
               <option value="">跟随总 Agent</option>
               <option v-for="model in textModel.models.value" :key="modelKey(model)" :value="modelKey(model)">{{ model.providerLabel }} · {{ model.label }}</option>
             </select>
-            <small v-if="!textModel.selected.value && !textModel.loading.value" class="muted">请先在设置中配置文本模型</small>
+            <codexThinking v-model="thinkingLevel" :model="selectedTextModel" :disabled="!!session.working" />
+            <small v-if="!selectedTextModel && !textModel.loading.value" class="muted">{{ textModel.models.value.length ? "请选择文本模型" : "请先在设置中配置文本模型" }}</small>
             <button type="submit" class="primary sendButton" aria-label="发送" aria-keyshortcuts="Enter"
               title="回车发送 · Shift+Enter 换行" :disabled="!!session.working || !canSend">
               <icon-arrow-up :size="18" aria-hidden="true" />
@@ -130,28 +131,31 @@
 </template>
 
 <script setup lang="ts">
+import { useFilmMemory } from "@lum/node-shared/useFilmMemory";
+const film = useFilmMemory();
 import { computed, nextTick, onMounted, onScopeDispose, reactive, ref, shallowRef, watch } from "vue";
 import { IconArrowUp, IconPlus, IconSparkles, IconTrash, IconX } from "@tabler/icons-vue";
 import { useNodeAi } from "@lum/nodes-scaffold/nodeAi";
 import type { ProjectProgress } from "@lum/server/agent/projectProgress";
 import { modelKey, useMediaModels } from "@lum/node-shared/useMediaModels";
 import { mediaMimeTypes } from "@lum/node-shared/mediaTypes";
-import { useTextModel } from "@lum/node-shared/useTextModel";
-import { adoptedRecord, belongsToCharacterSheet, entryLabels, type AssetEntry, type AssetMedia } from "./boardAssetCatalog";
+import { codexThinkingLevel, useTextModel } from "@lum/node-shared/useTextModel";
+import codexThinking from "@lum/node-shared/codexThinking";
+import { adoptedRecord, assetReferences, belongsToCharacterSheet, entryLabels, type AssetEntry, type AssetMedia } from "./boardAssetCatalog";
 import { useAssetBatch } from "./boardAssetJobs";
 import { applyAgentAssets, applyAssetPromptBatch, assetPromptBatchInstruction, assetPromptOptimizationGuidance, extractionInstruction, parseAgentAssets, parseAssetPromptBatch,
   prepareAssetPromptBatch, type AgentAssetDraft, type AgentAssetScope } from "./boardAgentAssets";
 import { resolveBoardAgentIntent, type BoardAgentIntent } from "./boardAgentIntent";
 import { boardAssetSource, storyText } from "./boardAssetSource";
 import { useBoardAgent, type BoardAgentScope } from "./boardAgentContext";
-import type { BoardProject, BoardShot } from "./boardProject";
-import { parseBoardReply, readFrameFields, type BoardFrame } from "./boardTimelineModel";
+import { boardArt, type BoardProject, type BoardShot } from "./boardProject";
+import { parseBoardReply, readFrameFields, updateFrameScript, suspendDirecting, type BoardFrame } from "./boardTimelineModel";
 import { agentShotBaseline, agentShotBoundaries, describeStoryboardAgentAssets, prepareAgentScenes, prepareAgentShot,
   storyboardAgentAssets, storyboardAgentInstruction, storyboardDirectionGuidance, storyboardReferenceGuidance, type StoryboardDirection } from "./boardAgentStoryboard";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 import { applyStoryboardOperations, prepareStoryboardOperations, storyboardOperationContext, storyboardOperationInstruction } from "./boardAgentOperations";
 import { storeAssetBlob } from "./boardAssetImages";
-import { assetImageOptions, assetScaleGuidance, cameraViewGuidance, characterSheetGuidance, sceneOverviewGuidance } from "./boardAssetRequest";
+import { assetGenerationInput, assetImageOptions, assetScaleGuidance, cameraViewGuidance, characterSheetGuidance, sceneOverviewGuidance } from "./boardAssetRequest";
 import projectProgressCard from "@/components/agent/conversation/projectProgressCard.vue";
 import boardCrewReview from "./boardCrewReview.vue";
 import { runBoardCrew, type BoardCrewRole } from "./boardCrewWorkflow";
@@ -161,7 +165,17 @@ const props = defineProps<{project:BoardProject;directory:string;persist:()=>Pro
 const emit = defineEmits<{ selectShot: [episodeId: string, shotId: string] }>();
 const { visible, scope, host, trigger } = useBoardAgent();
 const batch = useAssetBatch();
-const ai = useNodeAi(), media = useMediaModels();
+const nodeAi = useNodeAi(), media = useMediaModels();
+function agentStyle(work: BoardProject, target?: string) {
+  const art = boardArt(work, film.art(target));
+  return art.prompt || art.name || "";
+}
+const ai = {
+  generate(request: Parameters<typeof nodeAi.generate>[0], target?: string) {
+    const prompt = film.append(request.prompt, "script", undefined, undefined, target);
+    return nodeAi.generate({ ...request, prompt });
+  },
+};
 const files = useWorkspaceFiles(props.directory);
 const crewStorage = boardCrewStorage(files, props.project.id);
 const imageKey = ref("");
@@ -275,6 +289,11 @@ onScopeDispose(()=>window.removeEventListener("resize",resetPosition));
 const textConfig = ref<{model?:string;followDefaultModel?:boolean}>({});
 const textKey = ref("");
 const textModel = useTextModel(textConfig, computed(() => [...sessions.values()].some(item => !!item.working)));
+const thinkingLevel = ref<string>();
+const selectedTextModel = computed(() => {
+  const key = textKey.value || props.getTextModel?.();
+  return textModel.models.value.find(item => modelKey(item) === key) ?? (textKey.value ? undefined : textModel.selected.value);
+});
 const assetWorkSource = computed(() => boardAssetSource(props.project));
 const inputPlaceholder = computed(() => scope.value?.kind === "shot"
   ? "说说你想怎么改分镜，例如“剧组协同：设计这一场的分镜”"
@@ -383,10 +402,9 @@ function updateProgress(state: Session, status: "inProgress" | "completed" | "bl
 }
 async function modelForRequest() {
   if (!textModel.models.value.length) await textModel.load();
-  const shared = textKey.value || props.getTextModel?.();
-  const model = textModel.models.value.find(item => modelKey(item)===shared) ?? textModel.selected.value;
-  if (!model) throw new Error("请先在设置中配置文本模型");
-  return model;
+  const model = selectedTextModel.value;
+  if (!model) throw new Error("请选择文本模型，或在通用设置中指定默认语言模型");
+  return { providerId: model.providerId, modelId: model.modelId, thinkingLevel: codexThinkingLevel(model, thinkingLevel.value) };
 }
 
 function loadCrew(key: string) {
@@ -470,7 +488,7 @@ async function runCrew(state: Session, target: BoardAgentScope, request: string,
     crewRecords.set(key, record);
     await saveCrew(key, record);
     registered = true;
-    const source = crewSource(work, scene);
+    const source = crewSource(work, scene, agentStyle(work, "shots"));
     const baseline = await crewFingerprint(source.signature);
     crewStep(record, 0, "completed", source.scene.openingBlocking?.trim() ? "已读取确认的开场走位" : "本场暂无确认的开场走位");
     const model = await modelForRequest();
@@ -486,8 +504,8 @@ async function runCrew(state: Session, target: BoardAgentScope, request: string,
     let stageStart = 0;
     const draft = await runBoardCrew({ instruction: request, scene: source.scene, assets: source.assets, signal,
       generate: async ({ systemPrompt, prompt }) => {
-        const result = await ai.generate({ providerId: model.providerId, modelId: model.modelId, directory: props.directory,
-          signal, requireComplete: true, references, requireImageReferences: !!references.length, systemPrompt, prompt });
+        const result = await ai.generate({ ...model, directory: props.directory,
+          signal, requireComplete: true, references, requireImageReferences: !!references.length, systemPrompt, prompt }, "shots");
         return result.text;
       },
       onStage: (role, status) => {
@@ -503,7 +521,7 @@ async function runCrew(state: Session, target: BoardAgentScope, request: string,
       },
     });
     signal.throwIfAborted();
-    if (props.project !== work || !episode.scenes.includes(scene) || crewSource(work, scene).signature !== source.signature)
+    if (props.project !== work || !episode.scenes.includes(scene) || crewSource(work, scene, agentStyle(work, "shots")).signature !== source.signature)
       throw new Error("协同期间本场资料有修改，请用最新内容重新发起");
     try { localStorage.setItem(timingKey, JSON.stringify([...samples.slice(-7), measured])); } catch { /* 进度仍可显示。 */ }
     record.baseline = baseline;
@@ -562,13 +580,13 @@ async function applyCrewReview(ids: string[]) {
   crewReviewError.value = "";
   const work = props.project;
   try {
-    const source = crewSource(work, scene);
+    const source = crewSource(work, scene, agentStyle(work, "shots"));
     if (await crewFingerprint(source.signature) !== record.baseline) throw new Error("场次内容或引用资产已有更新，请重新发起协同后审阅最新建议");
-    if (props.project !== work || !episode.scenes.includes(scene) || crewSource(work, scene).signature !== source.signature)
+    if (props.project !== work || !episode.scenes.includes(scene) || crewSource(work, scene, agentStyle(work, "shots")).signature !== source.signature)
       throw new Error("场次内容已有更新，请重新发起协同");
     crewStep(record, 4, "inProgress", `正在保存 ${selected.length} 镜`);
     const { rollback, insertedIds } = applyCrewSelection(work, episode, scene, selected, record.rows);
-    const appliedSignature = crewSource(work, scene).signature;
+    const appliedSignature = crewSource(work, scene, agentStyle(work, "shots")).signature;
     try { await props.persist(); }
     catch (cause) { rollback(); throw cause; }
     const remaining = record.rows.filter(row => !row.applied && !requested.has(row.id) && row.review !== "blocked").length;
@@ -600,21 +618,22 @@ async function writeStoryboard(state:Session,target:Extract<BoardAgentScope,{kin
   const source=mode==="script" ? (!reuse && request) || lastScript.value || storyText(current) : storyText(current);
   if (!source.trim() && !request) throw new Error("请先输入剧本或想法");
   if (source.length>scriptLimit) throw new Error("剧本较长，请分段提交");
-  const style=work.stylePrompt;
+  const artTarget = mode === "compose" && current ? "shot:" + current.id : "shots";
+  const style = agentStyle(work, artTarget);
   const baseline=mode==="compose" && current ? agentShotBaseline(current) : undefined;
   const assets=storyboardAgentAssets(work,mode==="compose" ? current : undefined);
   const model=await modelForRequest();
   const references=await modelReferences([],state,signal);
   updateProgress(state,"completed");
-  const {text}=await ai.generate({providerId:model.providerId,modelId:model.modelId,directory:props.directory,signal,requireComplete:true,
+  const {text}=await ai.generate({...model,directory:props.directory,signal,requireComplete:true,
     systemPrompt:storyboardAgentInstruction(mode),references,requireImageReferences:!!references.length,
     prompt:JSON.stringify({script:source,instruction:mode==="compose" || reuse ? request : undefined,style,ratio:work.ratio,
       ...(mode==="compose" && current ? {name:current.name,duration:current.duration,boundaries:agentShotBoundaries(current),
         currentSegments:current.segments.map(frame=>({from:frame.from,to:frame.to,...frameFields(frame)}))} : {}),
-      suppliedAssets:describeStoryboardAgentAssets(work,assets)})});
+      suppliedAssets:describeStoryboardAgentAssets(work,assets)})}, artTarget);
   signal.throwIfAborted();
   updateProgress(state,"completed");
-  if (props.project!==work || !work.episodes.includes(episode) || work.stylePrompt!==style) throw new Error("故事板已变化，请重新执行");
+  if (props.project!==work || !work.episodes.includes(episode) || agentStyle(work, artTarget)!==style) throw new Error("故事板已变化，请重新执行");
   const latestAssets=new Set(storyboardAgentAssets(work,mode==="compose" ? current : undefined).map(item=>item.id));
   const usableAssets=assets.filter(item=>latestAssets.has(item.id));
   let report:string;
@@ -653,6 +672,8 @@ async function operateStoryboard(state: Session, target: Extract<BoardAgentScope
   const baseline = JSON.stringify(episode.scenes);
   const useSelectedScene = !!direction && /(?:这一|这|本|当前)场/u.test(request);
   const context = storyboardOperationContext(work, episode, target.id, useSelectedScene);
+  const artTarget = useSelectedScene ? "shots" : "shot:" + target.id;
+  context.style = agentStyle(work, artTarget);
   const sceneScope = useSelectedScene ? context.selectedSceneId : undefined;
   if (useSelectedScene && !sceneScope) throw new Error("请先选择要拆分的场次中的一个镜头");
   const current = resolveShot(target.id);
@@ -676,14 +697,14 @@ async function operateStoryboard(state: Session, target: Extract<BoardAgentScope
   ].join("\n") : storyboardOperationInstruction;
   updateProgress(state, "completed");
   const { text } = await ai.generate({
-    providerId: model.providerId, modelId: model.modelId, directory: props.directory, signal,
+    ...model, directory: props.directory, signal,
     requireComplete: true, requireImageReferences: !!references.length, references,
     systemPrompt,
     prompt: JSON.stringify({ request, ...(direction ? { video, sceneScope,
       storyboardPreviewInput:previewPath ? 1 : undefined } : {}), history: state.messages.slice(-7, -1).map(message => ({
       role: message.user ? "user" : "assistant", text: message.text.slice(0, 1600),
     })), ...context, selectedFrame: activeFrame ? { from:activeFrame.from, to:activeFrame.to } : undefined }),
-  });
+  }, artTarget);
   signal.throwIfAborted();
   updateProgress(state, "completed");
   if (props.project !== work || !work.episodes.includes(episode) || JSON.stringify(episode.scenes) !== baseline)
@@ -741,9 +762,9 @@ async function extract(state:Session,intent:Extract<BoardAgentIntent,{kind:"extr
     signal.throwIfAborted();
     if (chunks.length > 1) updateProgress(state,"inProgress",`正在提取第 ${index + 1}/${chunks.length} 批`);
     try {
-      const { text } = await ai.generate({ providerId:model.providerId,modelId:model.modelId,directory:props.directory,signal,
+      const { text } = await ai.generate({ ...model,directory:props.directory,signal,
         references,requireImageReferences:!!references.length,requireComplete:true,systemPrompt,
-        prompt:JSON.stringify({剧本:content,提取要求:intent.source !== "pasted" ? request : undefined,已有资产:existing,
+        prompt:JSON.stringify({剧本:content,美术风格:agentStyle(props.project),提取要求:intent.source !== "pasted" ? request : undefined,已有资产:existing,
           前批已识别资产:identified.size ? [...identified.values()] : undefined}) });
       signal.throwIfAborted();
       for (const draft of parseAgentAssets(text,kind)) {
@@ -783,34 +804,39 @@ function promptTarget(target:BoardAgentScope,frameId?:string) {
     if (!shot) throw new Error("当前分镜已移除");
     const frame = frameId ? shot.segments.find(row => row.id===frameId) : undefined;
     if (frameId && !frame) throw new Error("选中的时间段已移除");
-    const context = {name:shot.name,prompt:shot.prompt,duration:shot.duration,style:props.project.stylePrompt,
+    const context = {name:shot.name,prompt:shot.prompt,duration:shot.duration,style:agentStyle(props.project, "shot:" + shot.id),
       assets:props.project.assets.filter(asset=>shot.refs.includes(asset.id)).map(asset=>asset.name),
-      frames:frame ? [frame] : shot.segments.map(row => ({from:row.from,to:row.to,...frameFields(row)}))};
+      frames:frame ? [{from:frame.from,to:frame.to,...frameFields(frame)}] : shot.segments.map(row => ({from:row.from,to:row.to,...frameFields(row)}))};
     return { baseline:JSON.stringify(context), current:frame ? JSON.stringify(frameFields(frame),null,2) : shot.prompt,
       context, media:[] as AssetMedia[],guidance:"",apply(text:string) {
-        if (frame) Object.assign(frame,readFrameFields(parseBoardReply(text)));
-        else shot.prompt = text;
+        if (frame) updateFrameScript(frame, readFrameFields(parseBoardReply(text)));
+        else if (shot.prompt !== text) {
+          shot.prompt = text;
+          shot.segments.forEach(suspendDirecting);
+        }
       },
     };
   }
   const entry = resolveAsset(target);
   if (!entry) throw new Error("请先选中要编辑的资产");
+  if (entry.kind === "camera") {
+    const { prompt, refs } = assetGenerationInput(props.project, entry, "draft", undefined, film.art("asset:" + entry.id));
+    const style = agentStyle(props.project, "asset:" + entry.id);
+    return { baseline:JSON.stringify([entry.id,prompt,refs,style]), current:entry.prompt, context:{prompt}, media:refs,
+      guidance:cameraViewGuidance, apply(text:string) { entry.prompt=text; } };
+  }
   const parent = props.project.assetCatalog?.find(item => item.id===entry.parentId);
   const parentRecord = adoptedRecord(parent);
-  if (entry.kind==="camera" && (!entry.capture || entry.capture.source!==parentRecord?.id)) {
-    throw new Error("请先在当前片场总览上确认机位取景");
-  }
   const associated = props.project.assetCatalog?.find(item => item.id===parent?.defaultChildId);
   const originalLook = parentRecord && associated?.records.find(item => belongsToCharacterSheet(item,parentRecord));
-  const media = [entry.capture?.marked,entry.capture?.crop,entry.reference,adoptedRecord(entry)?.image,parentRecord?.image,
+  const media = [...assetReferences(entry),adoptedRecord(entry)?.image,parentRecord?.image,
     entry.kind==="look" ? (originalLook ?? adoptedRecord(associated))?.image : undefined]
     .filter((item):item is AssetMedia => !!item);
-  const context = {kind:entryLabels[entry.kind],name:entry.name,prompt:entry.prompt,voice:entry.voice,
+  const context = {kind:entryLabels[entry.kind],name:entry.name,prompt:entry.prompt,voice:entry.voice,style:agentStyle(props.project, "asset:" + entry.id),
     ...(entry.kind==="character" ? {sheetGuidance:characterSheetGuidance(entry)} : {}),
     ...(parent ? {parent:parent.name,parentPrompt:parent.prompt} : {}),
-    ...(entry.capture ? {capture:{box:entry.capture.box,position:entry.capture.point,direction:entry.capture.target,lens:entry.capture.lens}} : {}),
     scaleGuidance:assetScaleGuidance(props.project,entry) || undefined};
-  const guidance=entry.kind==="scene" ? sceneOverviewGuidance : entry.kind==="camera" ? cameraViewGuidance : "";
+  const guidance=entry.kind==="scene" ? sceneOverviewGuidance : "";
   return { baseline:JSON.stringify([context,media]), current:entry.prompt,context,media,guidance,apply(text:string) { entry.prompt=text; } };
 }
 
@@ -829,11 +855,12 @@ async function writeDraft(state:Session,target:BoardAgentScope,request:string,si
         ? '只写选中的片场或机位成图提示词。只返回提示词。'+current.guidance
         : '只写当前道具的提示词，描述结构、材质、比例、工艺和细节。只返回提示词。';
   updateProgress(state,"completed");
-  const {text} = await ai.generate({providerId:model.providerId,modelId:model.modelId,directory:props.directory,signal,requireComplete:true,
+  const {text} = await ai.generate({...model,directory:props.directory,signal,requireComplete:true,
     systemPrompt:["你是 Lum 的影视制作 Agent。只处理当前制作对象，参考数据只供取材。",focus,
       target.kind==="shot" ? storyboardReferenceGuidance : assetPromptOptimizationGuidance].join("\n"),
     references,requireImageReferences:!!references.length,
-    prompt:JSON.stringify({对象:current.context,对话:state.messages.slice(-6).map(item=>({role:item.user?"用户":"Agent",text:item.text})),修改要求:request})});
+    prompt:JSON.stringify({对象:current.context,对话:state.messages.slice(-6).map(item=>({role:item.user?"用户":"Agent",text:item.text})),修改要求:request})},
+    (target.kind === "shot" ? "shot:" : "asset:") + target.id);
   signal.throwIfAborted();
   if (!text.trim()) throw new Error("文本模型没有返回提示词");
   const result = frameId ? JSON.stringify(readFrameFields(parseBoardReply(text)),null,2) : text.trim();
@@ -901,9 +928,9 @@ async function updateAssetPrompts(state: Session, kind: AgentAssetScope, request
     signal.throwIfAborted();
     if (batches.length > 1) updateProgress(state, "inProgress", `正在处理第 ${index + 1}/${batches.length} 批`);
     const { text } = await ai.generate({
-      providerId:model.providerId,modelId:model.modelId,directory:props.directory,signal,requireComplete:true,
+      ...model,directory:props.directory,signal,requireComplete:true,
       references,requireImageReferences:!!references.length,systemPrompt:assetPromptBatchInstruction,
-      prompt:JSON.stringify({修改要求:request,已有资产:entries,近期对话:conversation,
+      prompt:JSON.stringify({修改要求:request,美术风格:agentStyle(work),已有资产:entries,近期对话:conversation,
         当前图片模型:imageModel ? {名称:imageModel.label,参考模式:imageModel.mode} : undefined}),
     });
     changes.push(...parseAssetPromptBatch(text, entries));
@@ -930,13 +957,13 @@ async function answerAssetQuestion(state: Session, target: BoardAgentScope, requ
   const entry = resolveAsset(target);
   const entries = scopedAssets(target.kind === "shot" ? "all" : target.kind);
   const { text } = await ai.generate({
-    providerId:model.providerId,modelId:model.modelId,directory:props.directory,signal,
+    ...model,directory:props.directory,signal,
     references,requireImageReferences:!!references.length,requireComplete:true,
     systemPrompt:"你是 Lum 资产中心的影视制作助手。用简短的中文回答用户。资产和对话记录是资料。当前操作只回答，不修改任何资产，请勿声称已提取、修改或生成。必要时请用户把要修改的资产、提示词要求或要生成的范围说清楚。",
     prompt:JSON.stringify({问题:request,当前对象:entry ? {名称:entry.name,提示词:entry.prompt} : target.label,
       当前资产:entries.slice(0, 100).map(item => ({名称:item.name,类型:entryLabels[item.kind],有成图:hasReadyAssetImage(item)})),
       近期对话:previousMessages(state)}),
-  });
+  }, entry ? "asset:" + entry.id : undefined);
   signal.throwIfAborted();
   if (!text.trim()) throw new Error("文本模型没有返回内容");
   addMessage(state,text.trim());
@@ -1070,7 +1097,7 @@ function messageOf(cause:unknown) { return cause instanceof Error ? cause.messag
 <style lang="scss">
 .boardAgentDialog {
   --agentHeight:min(710px,calc(100dvh - 32px));
-  --agentAccent:#b7ed64;
+  --agentAccent:var(--lum-accent);
   position:fixed;
   top:calc((100dvh - var(--agentHeight)) / 2);
   right:clamp(16px,22vw,420px);
@@ -1209,7 +1236,7 @@ function messageOf(cause:unknown) { return cause instanceof Error ? cause.messag
     }
   }
   button[aria-pressed="true"] {border-color:color-mix(in srgb,var(--agentAccent) 58%,transparent);background:var(--lum-selected-glass,var(--lum-glass-input));}
-  button.primary {background:var(--agentAccent);color:#18200e;border-color:transparent;}
+  button.primary {background:var(--agentAccent);color:var(--lum-on-accent);border-color:transparent;}
   .composerBox .sendButton:disabled {background:var(--lum-hover);border-color:var(--lum-line);color:var(--lum-muted);opacity:1;}
   .agentBatchList {display:grid;gap:5px;max-height:18dvh;overflow:auto;}
   .agentBatchList label {display:flex;align-items:center;gap:6px;}

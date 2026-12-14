@@ -11,7 +11,7 @@ export function isStoryboardStoragePath(path: string, directory: string) {
   return (/^(?:[a-z]:[\\/]|\\\\|\/\/)/i.test(directory) ? normalized.toLowerCase() : normalized) === boardProjectPath;
 }
 
-export type TextSnapshot = { text: string; revision: string; encoding: "utf-8" | "utf-8-bom" | "utf-16le" | "utf-16be" };
+export type TextSnapshot = { text: string; canvasFileKey?: string; revision: string; encoding: "utf-8" | "utf-8-bom" | "utf-16le" | "utf-16be" };
 export type WorkspaceImageMetadata = { sizeBytes: number; width?: number; height?: number };
 export class WorkspaceImageMetadataUnavailable extends Error {
   constructor() { super("当前工作区服务不支持读取图片信息"); }
@@ -22,6 +22,30 @@ const fileUrls = new Map<string, { directory: string; path: string; url: Promise
 
 function normalizePath(path: string) {
   return path.replaceAll("\\", "/").split("/").filter(part => part && part !== ".").join("/");
+}
+
+export function newCanvasKey() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(32)), byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function moveCanvasPreferences(directory: string, source: string, target: string) {
+  const from = normalizePath(source), to = normalizePath(target);
+  if (!from || from === to) return;
+  try {
+    for (const key of Object.keys(localStorage)) {
+      const prefix = /^lum\.canvasAgent\.(model|session|effort)\./.exec(key)?.[0];
+      if (!prefix) continue;
+      let scope: unknown;
+      try { scope = JSON.parse(key.slice(prefix.length)); } catch { continue; }
+      if (!Array.isArray(scope) || scope[0] !== directory || typeof scope[1] !== "string") continue;
+      if (scope[1] !== from && !scope[1].startsWith(from + "/")) continue;
+      const value = localStorage.getItem(key);
+      if (value === null) continue;
+      scope[1] = to + scope[1].slice(from.length);
+      localStorage.setItem(prefix + JSON.stringify(scope), value);
+      localStorage.removeItem(key);
+    }
+  } catch { /* 偏好存储不可用时不能把已经完成的文件移动报告为失败。 */ }
 }
 
 function cachePath(path: string) {
@@ -172,12 +196,20 @@ export default function useWorkspaceFiles(directory?: MaybeRefOrGetter<string | 
     return JSON.parse(text);
   }
 
-  async function readTextSnapshot(path: string, options?: { maxBytes?: number; signal?: AbortSignal }): Promise<TextSnapshot> {
+  async function readTextSnapshot(path: string, options?: { maxBytes?: number; signal?: AbortSignal; canvasIdentity?: boolean }): Promise<TextSnapshot> {
     if (options?.maxBytes !== undefined && (!Number.isSafeInteger(options.maxBytes) || options.maxBytes < 1)) throw new Error("读取字节数必须为正整数");
     const { data } = await client.get<{ data: TextSnapshot }>("/read", {
-      params: { directory: getDirectory(), path, snapshot: true, maxBytes: options?.maxBytes }, signal: options?.signal,
+      params: { directory: getDirectory(), path, snapshot: true, canvasIdentity: options?.canvasIdentity || undefined, maxBytes: options?.maxBytes }, signal: options?.signal,
     });
     return data.data;
+  }
+
+  async function readWordText(path: string, signal?: AbortSignal): Promise<string> {
+    const { data } = await client.get<{ data: { text: string } }>("/read", {
+      params: { directory: getDirectory(), path, wordText: true }, signal,
+    });
+    if (typeof data?.data?.text !== "string") throw new Error("当前工作区服务不支持读取 Word 正文，请更新后重试");
+    return data.data.text;
   }
 
   async function writeTextSnapshot(path: string, text: string, snapshot: Pick<TextSnapshot, "revision" | "encoding">, storage?: "storyboard") {
@@ -206,6 +238,9 @@ export default function useWorkspaceFiles(directory?: MaybeRefOrGetter<string | 
   }
 
   function writeJson(path: string, data: unknown, exclusive = false) {
+    if (exclusive && data && typeof data === "object" && "lumCanvas" in data && data.lumCanvas === true && !("codexCanvasKey" in data)) {
+      data = { ...data, codexCanvasKey: newCanvasKey() };
+    }
     return write(path, `${JSON.stringify(data, null, 2)}\n`, exclusive);
   }
 
@@ -216,6 +251,7 @@ export default function useWorkspaceFiles(directory?: MaybeRefOrGetter<string | 
   async function rename(path: string, target: string) {
     const directory = getDirectory();
     await client.post("/rename", { directory, path, target });
+    moveCanvasPreferences(directory, path, target);
     invalidateUrls(directory, path);
     invalidateUrls(directory, target);
   }
@@ -243,5 +279,5 @@ export default function useWorkspaceFiles(directory?: MaybeRefOrGetter<string | 
   }
 
   // ACT: 当前目录逐次读取；跨 await 或防抖的操作传入目录字符串，固定本次目标。
-  return { list, read, readBlob, inspectBinary, readImageMetadata, importImage, cloneProject, exportZip, acquireUrl, readText, readJson, readTextSnapshot, writeTextSnapshot, write, writeJson, writeStoryboard, createInitialCanvas, rename, copy, reveal, remove, mkdir };
+  return { list, read, readBlob, inspectBinary, readImageMetadata, importImage, cloneProject, exportZip, acquireUrl, readText, readJson, readTextSnapshot, readWordText, writeTextSnapshot, write, writeJson, writeStoryboard, createInitialCanvas, rename, copy, reveal, remove, mkdir };
 }

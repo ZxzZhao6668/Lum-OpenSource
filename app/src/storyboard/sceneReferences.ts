@@ -1,11 +1,11 @@
-import { db } from "../data/db";
+import { db as currentDatabase } from "../data/db";
 import type { ScriptBlock } from "../script/editor";
 import { parseScene, sceneRef, UNASSIGNED_SCENE } from "../script/sceneIdentity";
 import type { Shot } from './shotModel';
 
 /** Upgrade title-based associations before a script title can change. Never guess
  * by position: unmatched/ambiguous legacy associations stay recoverable. */
-export async function migrateSceneReferences(episodeId: string, blocks: readonly ScriptBlock[]): Promise<Shot[] | null> {
+export async function migrateSceneReferences(episodeId: string, blocks: readonly ScriptBlock[], db = currentDatabase): Promise<Shot[] | null> {
   return db.transaction("rw", db.docs, async () => {
     const sceneLabels=new Map<string,string[]>();
     for(const b of blocks){if(b.type!=='scene')continue;const s=parseScene(b.text,1);if(!s)continue;const label=(s.timeOfDay?`${s.intExt} ${s.location} - ${s.timeOfDay}`:`${s.intExt} ${s.location}`).replace(/\s+/g,' ').trim();sceneLabels.set(label,[...(sceneLabels.get(label)??[]),sceneRef(b.id)]);}

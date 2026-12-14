@@ -12,7 +12,7 @@
       <template #reference>
         <el-button class="modelButton" text :disabled="disabled" aria-label="模型与思考强度设置">
           <modelIcon v-if="selectedModelChoice" :model="selectedModelChoice.modelId" :size="14" />
-          <modelLabel class="modelName" :label="selectedModelChoice?.label ?? '选择模型'" :providerId="selectedModelChoice?.providerId" />
+          <modelLabel class="modelName" :label="buttonLabel" :providerId="selectedModelChoice?.providerId" />
           <template v-if="reasoningLevels.length">
             ·
             <span class="reasoningLabel">{{ reasoningLabel }}</span>
@@ -22,7 +22,7 @@
       </template>
       <el-form class="modelOptions" labelPosition="top">
         <el-form-item label="模型">
-          <el-select :modelValue="selectedModelChoice ? selectedModel : ''" filterable :disabled="disabled" :teleported="false" placeholder="选择模型" aria-label="选择模型" noDataText="请先在设置中添加模型" @update:modelValue="selectedModel = $event" @change="reasoningEffort = ''">
+          <el-select :modelValue="selectedModelChoice ? selectedModel : ''" filterable :disabled="disabled" :teleported="false" placeholder="选择模型" aria-label="选择模型" noDataText="请先在设置中添加模型" @update:modelValue="selectedModel = $event" @change="resetEffort">
             <template #prefix><modelIcon v-if="selectedModelChoice" :model="selectedModelChoice.modelId" :size="18" /></template>
             <template #label="{ label }"><modelLabel :label="label" :providerId="selectedModelChoice?.providerId" /></template>
             <el-option-group v-for="provider in modelGroups" :key="provider.id" :label="provider.label">
@@ -57,27 +57,35 @@ import { computed, ref, useId, watch } from "vue";
 import { IconChevronDown, IconChevronUp } from "@tabler/icons-vue";
 import { modelIcon } from "@lum/model-icons";
 import modelLabel from "@lum/node-shared/modelLabel";
-import type { ThinkingLevel } from "@lum/server/modelReasoning";
 import { groupNodeModels } from "@lum/node-shared/groupNodeModels";
-import { modelChoices } from "@/stores/settings";
+import { codexTextModels, modelChoices } from "@/stores/settings";
+import { isCanvasCodex } from "@/components/agent/canvasCodex";
 
 const selectedModel = defineModel<string>({ default: "" });
 const reasoningEffort = defineModel<string>("reasoningEffort", { default: "" });
-const props = withDefaults(defineProps<{ active?: boolean; disabled?: boolean }>(), { active: true, disabled: false });
+const props = withDefaults(defineProps<{ active?: boolean; disabled?: boolean; canvasCodex?: boolean }>(), { active: true, disabled: false });
 const visible = ref(false);
-const modelGroups = computed(() => groupNodeModels(modelChoices.value));
+const choices = computed(() => props.canvasCodex ? [...modelChoices.value, ...codexTextModels.value] : modelChoices.value);
+const modelGroups = computed(() => groupNodeModels(choices.value));
 const reasoningId = useId();
-const reasoningLabels: Record<ThinkingLevel, string> = { off: "关闭", minimal: "最小", low: "低", medium: "中", high: "高", xhigh: "极高", max: "最高" };
-const selectedModelChoice = computed(() => modelChoices.value.find(item => item.value === selectedModel.value));
-const reasoningLevels = computed(() => selectedModelChoice.value?.reasoningLevels ?? []);
-const reasoningOptions = computed(() => [{ label: "默认", value: "" }, ...reasoningLevels.value.map(value => ({ label: reasoningLabels[value], value }))]);
+const reasoningLabels: Record<string, string> = { off: "关闭", minimal: "最小", low: "低", medium: "中", high: "高", xhigh: "极高", max: "最高", ultra: "Ultra", persistent: "持续" };
+const selectedModelChoice = computed(() => choices.value.find(item => item.value === selectedModel.value));
+function resetEffort(value: string) {
+  if (!isCanvasCodex(value)) reasoningEffort.value = "";
+}
+const buttonLabel = computed(() => {
+  const model = selectedModelChoice.value;
+  return model?.protocol === "lum-codex" && model.modelId !== "codex" ? `Codex · ${model.label}` : model?.label ?? "选择模型";
+});
+const reasoningLevels = computed<string[]>(() => selectedModelChoice.value?.codexEfforts ?? selectedModelChoice.value?.reasoningLevels ?? []);
+const reasoningOptions = computed(() => [{ label: "默认", value: "" }, ...reasoningLevels.value.map(value => ({ label: reasoningLabels[value] ?? value, value }))]);
 const reasoningColumns = computed(() => Math.min(4, reasoningOptions.value.length > 4 ? Math.ceil(reasoningOptions.value.length / 2) : reasoningOptions.value.length));
 const reasoningLabel = computed(() => reasoningOptions.value.find(item => item.value === reasoningEffort.value)?.label ?? "默认");
 watch(modelChoices, items => {
   if (!selectedModel.value) selectedModel.value = items[0]?.value ?? "";
 }, { immediate: true });
-watch([() => selectedModelChoice.value?.reasoningLevels, reasoningEffort], ([levels, effort]) => {
-  if (levels && effort && !levels.includes(effort as ThinkingLevel)) reasoningEffort.value = "";
+watch([reasoningLevels, reasoningEffort], ([levels, effort]) => {
+  if (selectedModelChoice.value && effort && !levels.includes(effort)) reasoningEffort.value = "";
 }, { immediate: true, flush: "post" });
 watch(() => !props.active || props.disabled, close => { if (close) visible.value = false; });
 </script>

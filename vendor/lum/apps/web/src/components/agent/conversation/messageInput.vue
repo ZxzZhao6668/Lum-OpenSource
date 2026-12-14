@@ -1,9 +1,16 @@
 <template>
   <div class="agentComposer">
-    <div v-if="showShortcuts && createCanvasContext" class="composerShortcuts" role="group" aria-label="创作快捷入口">
-      <button type="button" :disabled="shortcutDisabled" @click="openScriptSetup?.()"><icon-script :size="15" aria-hidden="true" />剧本原创</button>
-      <button type="button" :disabled="shortcutDisabled" @click="chooseTask('adaptation')"><icon-edit :size="15" aria-hidden="true" />剧本改编</button>
-      <button type="button" :disabled="shortcutDisabled" :aria-pressed="!!selectedDirector" @click="startDirector()"><icon-chair-director :size="15" aria-hidden="true" />导演执行</button>
+    <div v-if="createCanvasContext" class="composerToolbar" role="group" aria-label="创作工具与作用范围">
+      <creationTools
+        :task="quickTask"
+        :taskLabel="quickTask ? creativeTasks[quickTask].label : undefined"
+        :disabled="shortcutDisabled"
+        :codexChat="codexChat"
+        @original="openScriptSetup?.()"
+        @choose="chooseTask"
+        @director="openDirector"
+        @clear="quickTask = undefined" />
+      <slot name="scope" />
     </div>
     <div class="messageInput" :class="{ draggingAttachments, voiceActive }" @dragenter.capture="dragEnterAttachments" @dragover.capture="dragOverAttachments" @dragleave.capture="dragLeaveAttachments" @drop.capture="dropAttachments">
       <div v-if="draggingAttachments" class="attachmentDropHint" role="status">
@@ -34,7 +41,6 @@
       <attachmentList v-if="draftAttachments.length" class="draftAttachments" :attachments="draftAttachments" :directory="directory" removable restorable :disabled="locked" @remove="draftAttachments.splice($event, 1)" @restore="restoreTextAttachment" />
       <directorPicker
         v-if="createCanvasContext"
-        v-show="selectedDirector"
         ref="directorPickerRef"
         v-model="selectedDirector"
         :profiles="directorProfiles"
@@ -42,10 +48,15 @@
         :error="directorError"
         :importing="importingDirector"
         @import="addDirector" />
-      <div v-if="quickTask" class="taskChip">
-        <span>{{ creativeTasks[quickTask].label }}</span>
-        <button type="button" :disabled="locked" :aria-label="'移除' + creativeTasks[quickTask].label" @click="quickTask = undefined"><icon-x :size="13" aria-hidden="true" /></button>
-      </div>
+      <details v-if="selectedDirector === filmCrew.id" class="crewRoles">
+        <summary>协作岗位 · 已选 {{ crewMembers.length }} 项 · 由当前模型完成</summary>
+        <div role="group" aria-label="参与协作的岗位">
+          <label v-for="role in filmRoles" :key="role.id" :title="role.description">
+            <input v-model="crewMembers" type="checkbox" :value="role.id" :disabled="shortcutDisabled || (crewMembers.length === 1 && crewMembers[0] === role.id)" />
+            {{ role.name }}
+          </label>
+        </div>
+      </details>
       <ul v-if="attachedNodes.length" class="nodeMentionChips" aria-label="已引用的画布节点">
         <li v-for="mention in attachedNodes" :key="mention.id" class="nodeMentionChip" :title="'@ ' + mention.label">
           <icon-at :size="14" aria-hidden="true" />
@@ -67,17 +78,17 @@
       </div>
       <teleport v-for="target in draftMentionTargets" :key="target.key" :to="target.element"><mentionThumbnail v-bind="mentionThumbnailProps(target.mention)" :directory="directory"><icon-photo :size="14" /></mentionThumbnail></teleport>
       <mentionContent ref="draftMentionPreview" :mentions="draftMentions" :directory="directory" removable @remove="removeDraftMention" />
-      <div class="senderActions">
+      <div class="senderActions" :class="{ canvasChat: !!createCanvasContext }">
         <input ref="attachmentInput" type="file" :accept="attachmentAccept" multiple hidden :disabled="locked || running" @change="selectAttachments" />
         <input ref="storyInput" type="file" :accept="readableFileAccept" hidden :disabled="shortcutDisabled" @change="selectStory" />
-        <el-button class="addAttachmentButton" text circle :disabled="locked || running" aria-label="添加附件" :title="running ? '生成期间仅支持发送文字' : '添加附件'" @click="attachmentInput?.click()"><icon-plus :size="17" /></el-button>
-        <modelPopover v-model="selectedModel" v-model:reasoningEffort="reasoningEffort" :active="active" :disabled="disabled || running || submitting || voiceActive" />
-        <mentionMenu ref="mentionMenuRef" :directory="directory" :active="active" :disabled="locked || running || !directory" :query="mentionQuery" :editor="senderElement" :currentCanvasId="createCanvasContext?.()?.id" @open="captureMentionPosition" @select="insertMentions" @dismiss="mentionQuery = undefined" />
-        <skillMenu ref="skillMenuRef" :directory="directory" :active="active" :disabled="locked || running || !directory" :query="skillQuery" :editor="senderElement" :mode="skillMode" :directorAvailable="!!createCanvasContext" @select="selectSkill" @mode="selectSkillMode" @dismiss="skillQuery = undefined" @openDirector="openDirector()" />
+        <el-button v-if="!codexChat" class="addAttachmentButton" text circle :disabled="locked || running" aria-label="添加附件" :title="running ? '生成期间仅支持发送文字' : '添加附件'" @click="attachmentInput?.click()"><icon-plus :size="17" /></el-button>
+        <modelPopover v-model="selectedModel" :canvasCodex="canvasCodex" v-model:reasoningEffort="reasoningEffort" :active="active" :disabled="(disabled && !allowModelChange) || running || submitting || voiceActive" />
+        <mentionMenu ref="mentionMenuRef" :currentNodesOnly="codexChat" :directory="directory" :active="active" :disabled="locked || running || !directory" :query="mentionQuery" :editor="senderElement" :currentCanvasId="createCanvasContext?.()?.id" @open="captureMentionPosition" @select="insertMentions" @dismiss="mentionQuery = undefined" />
+        <skillMenu ref="skillMenuRef" :hideTrigger="!!createCanvasContext" :directory="directory" :active="active" :disabled="locked || running || !directory" :query="skillQuery" :editor="senderElement" @select="selectSkill" @dismiss="skillQuery = undefined" />
         <el-button class="voiceButton" :class="{ voiceActive }" text circle :disabled="!voiceSupported || (!voiceActive && locked)" :aria-label="voiceButtonLabel" :aria-pressed="voiceActive" :title="voiceButtonLabel" @click="voiceActive ? cancelVoiceInput() : startVoiceInput()"><icon-microphone :size="18" /></el-button>
-        <contextUsagePopover v-model:visible="contextMenuVisible" :usage="contextUsage" :stats="stats" :contextWindow="contextWindow" :disabled="voiceActive" />
+        <contextUsagePopover v-if="!codexChat" v-model:visible="contextMenuVisible" :usage="contextUsage" :stats="stats" :contextWindow="contextWindow" :disabled="voiceActive" />
         <el-button v-if="running" class="stopButton" text circle :disabled="stopping" aria-label="停止生成" title="停止生成" @click="emit('stop')"><icon-player-stop-filled :size="14" /></el-button>
-        <el-button class="sendButton" type="primary" circle :disabled="locked || (running && !!editingId)" :aria-label="sendLabel" :title="sendTitle" @click="submitDraft()"><icon-arrow-up :size="16" /></el-button>
+        <el-button class="sendButton" type="primary" circle :disabled="locked || (running && (codexChat || !!editingId))" :aria-label="sendLabel" :title="sendTitle" @click="submitDraft()"><icon-arrow-up :size="16" /></el-button>
       </div>
     </div>
   </div>
@@ -86,13 +97,15 @@
 <script setup lang="ts">
 import { locale, t, translate } from "@lum/i18n/vue";
 import { computed, inject, nextTick, ref, shallowRef, watch } from "vue";
-import { IconArrowUp, IconAt, IconChairDirector, IconEdit, IconMicrophone, IconPaperclip, IconPhoto, IconPlayerStopFilled, IconPlus, IconScript, IconX } from "@tabler/icons-vue";
+import { IconArrowUp, IconAt, IconMicrophone, IconPaperclip, IconPhoto, IconPlayerStopFilled, IconPlus, IconX } from "@tabler/icons-vue";
 import { ElMessage } from "element-plus";
 import { getReadableFileMimeType, readableFileAccept } from "@lum/server/documentFormats";
 import type { AgentContext, AgentMention, AgentStats } from "@lum/server/agent/types";
 import type { CanvasContext } from "@lum/tool-canvas/runtime";
 import modelPopover from "@/components/modelPopover.vue";
 import skillMenu from "../skillMenu.vue";
+import { generalSettings } from "@/stores/settings";
+import creationTools from "./creationTools.vue";
 import mentionMenu from "../mentionMenu.vue";
 import mentionContent from "../mentionContent.vue";
 import mentionThumbnail from "../mentionThumbnail.vue";
@@ -103,12 +116,20 @@ import type { AgentAttachment, AgentMessage } from "../types";
 import contextUsagePopover from "./contextUsage.vue";
 import promptPackage from "./promptPackage.vue";
 import directorPicker from "./directorPicker.vue";
-import { builtinDirectors, importDirectorProfile, loadCustomDirectors, saveCustomDirectors } from "./directorProfiles";
+import { builtinDirectors, filmCrew, filmRoles, importDirectorProfile, loadCustomDirectors, saveCustomDirectors } from "./directorProfiles";
 import useVoiceInput from "./useVoiceInput";
 import xSender, { type AnyTagProps } from "x-sender";
 import "x-sender/lib/XSender.css";
 
-const props = defineProps<{ active: boolean; disabled: boolean; busy: boolean; remoteRunning: boolean; stopping: boolean; submitting: boolean; deletingId?: string; directory?: string; contextUsage?: AgentContext; stats?: AgentStats; contextWindow: number; showShortcuts?: boolean }>();
+type ComposerDraft = {
+  content: string;
+  mentions: AgentMention[];
+  nodes: AgentMention[];
+  packageText: string;
+  quickTask?: keyof typeof creativeTasks;
+  crew: string[];
+};
+const props = defineProps<{ active: boolean; initialDraft?: ComposerDraft; canvasCodex?: boolean; allowModelChange?: boolean; codexChat?: boolean; disabled: boolean; busy: boolean; remoteRunning: boolean; stopping: boolean; submitting: boolean; deletingId?: string; directory?: string; contextUsage?: AgentContext; stats?: AgentStats; contextWindow: number }>();
 const emit = defineEmits<{ submit: [mode?: "steer" | "followUp"]; stop: [] }>();
 const selectedModel = defineModel<string>("selectedModel", { required: true });
 const reasoningEffort = defineModel<string>("reasoningEffort", { required: true });
@@ -124,29 +145,31 @@ const storyInput = ref<HTMLInputElement>();
 const draggingAttachments = ref(false);
 let attachmentDragDepth = 0;
 const attachmentAccept = `image/*,video/*,${readableFileAccept}`;
-const draftMentions = ref<AgentMention[]>([]);
-const attachedNodes = ref<AgentMention[]>([]);
+const draftMentions = ref<AgentMention[]>(props.initialDraft?.mentions ?? []);
+const attachedNodes = ref<AgentMention[]>(props.initialDraft?.nodes ?? []);
 const directorPickerRef = ref<InstanceType<typeof directorPicker>>();
 const customDirectors = ref(createCanvasContext ? loadCustomDirectors() : []);
 const directorProfiles = computed(() => [...builtinDirectors, ...customDirectors.value]);
+const crewMembers = ref(props.initialDraft?.crew ?? filmRoles.map(role => role.id));
 const importingDirector = ref(false);
 const directorError = ref("");
 const draftMentionTargets = shallowRef<{ key: symbol; element: HTMLElement; mention: AgentMention }[]>([]);
 const draftMentionPreview = ref<InstanceType<typeof mentionContent>>();
-const packageText = ref("");
+const packageText = ref(props.initialDraft?.packageText ?? "");
+const isScriptSetup = (prompt: string) => /^\s*\/skill:scriptWriting(?:\s|$)/.test(prompt);
 const creativeTasks = {
+  review: { label: "智能审片", prompt: "请对照镜头要求和参考图审片，标出问题位置并给出局部重拍提示词。仅预览修改，不执行生成。" },
   adaptation: { label: "剧本改编", prompt: "根据我提供的故事改编剧本。沿用主要人物、关键情节和设定，先给出适合拍摄的分场结构。" },
   batch: { label: "批量分镜", prompt: "把我提供的故事或引用的剧本批量拆成分镜。先核对场次与镜头范围，再在当前画布按顺序创建分镜，写清画面、动作和运镜。" },
   refine: { label: "优化镜头语言", prompt: "优化我提供或引用的镜头。保留剧情和素材，给出景别、机位、运镜与前后衔接的修改稿。" },
   storyboard: { label: "一句话生成分镜", prompt: "将我接下来的一句话创意拆成连贯分镜，给出镜号、画面、景别和运镜。" },
 };
-const quickTask = ref<keyof typeof creativeTasks>();
+const quickTask = ref<keyof typeof creativeTasks | undefined>(props.initialDraft?.quickTask);
 let editDraft: { model: AnyTagProps[][]; mentions: AgentMention[]; nodes: AgentMention[]; attachments: AgentAttachment[]; packageText: string; quickTask: typeof quickTask.value } | undefined;
 let sender: xSender | undefined;
 const senderElement = ref<HTMLElement>();
 const skillMenuRef = ref<InstanceType<typeof skillMenu>>();
 const skillQuery = ref<string>();
-const skillMode = ref<'default' | 'auto'>(createCanvasContext ? 'auto' : 'default');
 const mentionMenuRef = ref<InstanceType<typeof mentionMenu>>();
 const mentionQuery = ref<string>();
 let mentionPosition: { node: ReturnType<xSender["getCurrentNode"]>; remove: number } | undefined;
@@ -158,13 +181,16 @@ const contextMenuVisible = ref(false);
 const running = computed(() => props.busy || props.remoteRunning);
 const locked = computed(() => props.disabled || props.submitting || props.stopping || props.deletingId !== undefined || restoringAttachment.value || voiceActive.value);
 const shortcutDisabled = computed(() => !props.active || locked.value || running.value || !!editingId.value);
-const sendLabel = computed(() => running.value ? "排队发送" : editingId.value ? "重发消息" : "发送消息");
-const sendTitle = computed(() => running.value ? "排队发送，本轮完成后处理（Enter）；Ctrl/Cmd + Enter 引导当前任务" : `${sendLabel.value}（Enter）`);
+const sendLabel = computed(() => running.value && !props.codexChat ? "排队发送" : editingId.value ? "重发消息" : "发送消息");
+const sendTitle = computed(() => running.value && !props.codexChat ? "排队发送，本轮完成后处理（Enter）；Ctrl/Cmd + Enter 引导当前任务" : `${sendLabel.value}（Enter）`);
 const placeholder = computed(() => {
-  if (running.value) return translate("输入文字，Enter 排队，Ctrl/Cmd + Enter 引导…");
-  if (quickTask.value === "adaptation") return translate("粘贴故事，或添加文档后补充改编要求…");
+  if (quickTask.value === "review") return translate("选中或 @ 画面，补充审片要求…");
+  if (running.value && !props.codexChat) return translate("输入文字，Enter 排队，Ctrl/Cmd + Enter 引导…");
+  if (quickTask.value === "adaptation") return props.codexChat
+    ? translate("粘贴原稿，或用 @ 引用剧本…")
+    : translate("粘贴故事，或添加文档后补充改编要求…");
   if (selectedDirector.value) return translate("描述你想拍的画面，或输入 @ 引用镜头…");
-  return translate("输入创作需求，或 @ 引用节点和素材…");
+  return createCanvasContext ? translate("输入创作需求，@ 引用素材，/ 选择技能…") : translate("输入创作需求，或 @ 引用节点和素材…");
 });
 const { voiceSupported, voiceState, voiceText, voiceActive, voiceButtonLabel, voiceLevel, armVoiceInput, startVoiceInput, clearVoicePress, cancelVoiceInput } = useVoiceInput({
   getSender: () => sender,
@@ -206,7 +232,7 @@ watch(running, value => {
 });
 
 function submitDraft(mode: "steer" | "followUp" = "followUp") {
-  if (locked.value || !props.active || (running.value && editingId.value)) return;
+  if (locked.value || !props.active || (running.value && (props.codexChat || editingId.value))) return;
   if (running.value && (draftAttachments.value.length || attachedNodes.value.length || sender?.getTagData().mention.length)) {
     ElMessage.warning("生成期间仅支持发送文字，请先移除附件和提及；当前草稿已保留");
     return;
@@ -221,6 +247,20 @@ function getDraftContent() {
     if (tag.type === "Mention") return `{{mention:${tag.id}}}`;
     return sender?.chatEditor.NODES[lineIndex]?.children[tagIndex]?.$el.textContent ?? "";
   }).join("")).join("\n").replace(/[\ufeff\u200b]/g, "") ?? "";
+}
+
+function captureDraft(): ComposerDraft {
+  const content = getDraftContent();
+  return {
+    content, packageText: packageText.value, quickTask: quickTask.value, crew: [...crewMembers.value],
+    mentions: draftMentions.value.filter(item => content.includes(`{{mention:${item.id}}}`)).map(item => ({ ...item })),
+    nodes: attachedNodes.value.map(item => ({ ...item })),
+  };
+}
+
+function messageNodes(content: string, mentions?: AgentMention[]): AnyTagProps[][] {
+  return content.split("\n").map(line => mentionParts(line, mentions).map(part => part.mention
+    ? { type: "Mention", id: part.mention.id, name: mentionName(part.mention) } : { type: "Write", text: part.text }));
 }
 
 function captureMentionPosition() {
@@ -297,20 +337,25 @@ async function addNodeMention(mention: AgentMention) {
   return true;
 }
 
-function startDirector() {
-  if (!createCanvasContext || shortcutDisabled.value) return;
-  if (quickTask.value === "adaptation" || quickTask.value === "batch") quickTask.value = undefined;
-  selectedDirector.value ??= "auto";
-}
+watch(selectedDirector, id => {
+  if (id && (quickTask.value === "adaptation" || quickTask.value === "batch")) quickTask.value = undefined;
+});
 
 function openDirector() {
   if (shortcutDisabled.value || !createCanvasContext) return;
-  startDirector();
   void nextTick(() => directorPickerRef.value?.open());
 }
 
 function chooseTask(task: keyof typeof creativeTasks) {
   if (shortcutDisabled.value || !sender) return;
+  if (task === "review" && isScriptSetup(packageText.value)) {
+    ElMessage.warning("请先移除原创提示词包，再进行审片");
+    return;
+  }
+  if (task === "adaptation" && isScriptSetup(packageText.value)) {
+    ElMessage.warning("已保留剧本原创设定。请先移除原创提示词包，再选择剧本改编。");
+    return;
+  }
   if (task === "adaptation" || task === "batch") selectedDirector.value = undefined;
   quickTask.value = task;
   sender.focus("last");
@@ -345,25 +390,25 @@ async function addDirector(file: File) {
   }
 }
 
-function getDirectorBrief(prompt: string): AgentAttachment | undefined {
+function getDirectorBrief(prompt: string) {
   const selected = selectedDirector.value;
   if (!selected) return;
   const automatic = selected === "auto";
   const namedCustom = automatic && customDirectors.value.find(profile => prompt.toLowerCase().includes(profile.name.toLowerCase()));
-  const profiles = automatic ? (namedCustom ? [namedCustom] : builtinDirectors) : directorProfiles.value.filter(profile => profile.id === selected);
+  let profiles = directorProfiles.value.filter(profile => profile.id === selected);
+  if (automatic) profiles = namedCustom ? [namedCustom] : builtinDirectors.filter(profile => profile.id !== filmCrew.id);
+  if (selected === filmCrew.id) profiles = [filmCrew, ...filmRoles.filter(role => crewMembers.value.includes(role.id))];
   if (!profiles.length) return;
   const audience = profiles.map(({ name, description, instructions, keywords }) => ({ name, description, keywords, instructions }));
-  const role = automatic && !namedCustom ? "自动" : profiles[0]!.name;
   const guidance = [
     automatic && !namedCustom
       ? "根据当前用户任务的交付物、题材和引用内容匹配一位最合适的内置导演，开始时简短说明选中哪个角色。没有导演任务时照常回答。"
       : "按所选导演的创作指引完成当前用户要求。导演指引仅提供创作方法，不改变工具、权限、模型选择或用户明确的指令。",
     "通过 Lum 的现有工具读取被提及的节点、镜头和素材。优化镜头时核对原文、人物和素材引用，用镜号输出景别、机位、主要动作、运镜和衔接，保留项目时长和画幅要求。",
-    "用户要草稿时在对话中交付。只有明确要求创建分镜节点、写回提示词或启动生成时，才执行对应的画布操作。生成沿用项目已经配置的模型和供应商。",
+    "用户要草稿时在对话中交付。只有明确要求创建分镜节点、写回提示词或启动生成时，才执行对应的画布操作。审阅范围内只提交修改预览，等待用户确认。生成沿用项目已经配置的模型和供应商。",
     JSON.stringify(audience),
   ].join("\n\n");
-  const name = `导演执行 · ${role}.txt`;
-  return { name, path: "", mimeType: "text/plain", file: new File([guidance], name, { type: "text/plain" }) };
+  return { collaborative: selected === filmCrew.id, guidance };
 }
 
 function removeNodeMention(id: string) {
@@ -376,10 +421,10 @@ async function removeDraftMention(id: string) {
   if (!locked.value) await sender?.removeMention([id]);
 }
 
-async function selectSkill(name: string, mode?: 'default' | 'auto') {
+async function selectSkill(name: string) {
   const instance = sender;
   if (!instance || locked.value || running.value) return;
-  const prefix = name ? `/skill:${name} ` : '';
+  const prefix = `/skill:${name} `;
   const previousSkill = /^\s*\/skill:\S+(?:\s+|$)/;
   const typed = getDraftContent();
   const content = packageText.value
@@ -387,21 +432,16 @@ async function selectSkill(name: string, mode?: 'default' | 'auto') {
     : prefix + typed.replace(skillQuery.value !== undefined ? /^\/\S*/ : previousSkill, '');
   if (packageText.value) packageText.value = prefix + packageText.value.replace(previousSkill, "");
   // XSender 可将正文拆成多个 Write；重建文字与 Mention，避免只改首段而残留旧指令。
-  const model: AnyTagProps[][] = content.split('\n').map(line => mentionParts(line, draftMentions.value).map(part => part.mention
-    ? { type: 'Mention', id: part.mention.id, name: mentionName(part.mention) } : { type: 'Write', text: part.text }));
-  if (mode) skillMode.value = mode;
+  const model = messageNodes(content, draftMentions.value);
   skillQuery.value = undefined;
   mentionMenuRef.value?.closeMenu();
   await instance.reset({ clearHistory: false, chatNode: model });
   if (sender === instance) instance.focus("last");
 }
 
-async function selectSkillMode(mode: 'default' | 'auto') {
-  await selectSkill('', mode);
-}
-
 function fillPromptPackage(prompt: string) {
   if (!sender || locked.value || !props.active) return false;
+  if (isScriptSetup(prompt)) quickTask.value = undefined;
   packageText.value = prompt;
   sender.focus("last");
   return true;
@@ -452,8 +492,7 @@ async function editMessage(item: AgentMessage) {
   attachedNodes.value = [];
   draftAttachments.value = [...item.attachments ?? []];
   mentionMenuRef.value?.closeMenu();
-  const model: AnyTagProps[][] = item.content.split("\n").map(line => mentionParts(line, item.mentions).map(part => part.mention
-    ? { type: "Mention", id: part.mention.id, name: mentionName(part.mention) } : { type: "Write", text: part.text }));
+  const model = messageNodes(item.content, item.mentions);
   await instance.reset({ chatNode: model });
   if (sender === instance) instance.focus("last");
 }
@@ -520,7 +559,7 @@ async function restoreTextAttachment(index: number) {
 
 function pasteAttachments(event: ClipboardEvent) {
   const files = Array.from(event.clipboardData?.files ?? []);
-  if (!files.length && !running.value) {
+  if (!props.codexChat && !files.length && !running.value) {
     try {
       const file = createPastedTextFile(event.clipboardData?.getData("text/plain") ?? "");
       if (file) files.push(file);
@@ -558,7 +597,7 @@ function dragOverAttachments(event: DragEvent) {
   if (!event.dataTransfer?.types.includes("Files")) return;
   event.preventDefault();
   event.stopPropagation();
-  draggingAttachments.value = !locked.value && !running.value && props.active;
+  draggingAttachments.value = !props.codexChat && !locked.value && !running.value && props.active;
   if (draggingAttachments.value) attachmentDragDepth = Math.max(1, attachmentDragDepth);
   event.dataTransfer.dropEffect = draggingAttachments.value ? "copy" : "none";
 }
@@ -579,6 +618,7 @@ function dropAttachments(event: DragEvent) {
 }
 
 function addAttachments(files: File[]) {
+  if (props.codexChat) return ElMessage.warning("Codex 支持文字和当前画布的节点引用");
   if (locked.value) return;
   if (running.value) return ElMessage.warning("生成期间仅支持发送文字，请在本轮完成后添加附件");
   for (const file of files) {
@@ -665,6 +705,7 @@ watch(senderElement, (element, _previous, onCleanup) => {
   const updateCursor = (event: Event) => { if (!(event instanceof KeyboardEvent) || event.key !== "Escape") updateMentionQuery(); };
   editor.addEventListener("keyup", updateCursor);
   editor.addEventListener("compositionend", updateCursor);
+  if (props.initialDraft?.content) void instance.reset({ chatNode: messageNodes(props.initialDraft.content, draftMentions.value) });
   onCleanup(() => {
     cancelVoiceInput();
     draftMentionTargets.value = [];
@@ -694,7 +735,7 @@ function getDraft() {
     ? `${creativeTasks[quickTask.value].prompt} 执行范围和输出形式以本轮用户的明确要求为准。`
     : "";
   const prompt = [packageText.value, getDraftContent(), taskPrompt, nodeTokens].filter(Boolean).join("\n\n");
-  return { prompt, useSkills: skillMode.value === 'auto' || /^\s*\/skill:/.test(prompt), attachments: draftAttachments.value,
+  return { prompt, review: quickTask.value === "review", useSkills: !!createCanvasContext && generalSettings.value.agentAutoSkillsEnabled, attachments: draftAttachments.value,
     mentions: [...draftMentions.value, ...attachedNodes.value],
     mentionedIds: [...(sender?.getTagData().mention.map(mention => mention.id) ?? []), ...attachedNodes.value.map(mention => mention.id)],
   };
@@ -709,8 +750,7 @@ async function clearDraft() {
   await sender?.reset();
 }
 
-defineExpose({ getDraft, clearDraft, fillPromptPackage, fillPrompt, fillQueuedMessage, editMessage, cancelEdit, restoreEditingDraft, addNodeMention, openDirector, getDirectorBrief, directorProfiles, chooseTask,
-  openSkills: () => skillMenuRef.value?.openMenu(),
+defineExpose({ getDraft, captureDraft, clearDraft, fillPromptPackage, fillPrompt, fillQueuedMessage, editMessage, cancelEdit, restoreEditingDraft, addNodeMention, openDirector, getDirectorBrief, directorProfiles, chooseTask,
   importStory: () => { if (!shortcutDisabled.value) storyInput.value?.click(); },
 });
 </script>
@@ -720,41 +760,45 @@ defineExpose({ getDraft, clearDraft, fillPromptPackage, fillPrompt, fillQueuedMe
   .agentComposer {
     flex-shrink: 0;
     min-width: 0;
+    container: composer / inline-size;
   }
 
-  .composerShortcuts {
+  .composerToolbar {
     display: flex;
-    flex-wrap: wrap;
     align-items: center;
     gap: 6px;
-    margin: 0 12px 8px;
+    margin: 4px 12px 7px;
+    color: var(--el-text-color-regular);
+    font-size: 12px;
 
-    > button {
-      display: inline-flex;
-      align-items: center;
-      gap: 4px;
-      min-height: 28px;
-      padding: 4px 8px;
-      border: 1px solid var(--el-border-color-light);
-      border-radius: var(--ui-radius);
-      background: var(--el-fill-color-lighter);
-      color: var(--el-text-color-primary);
-      font: inherit;
-      font-size: 12px;
-      cursor: pointer;
-
-      > svg { flex: none; color: var(--el-text-color-secondary); }
-      &:enabled:hover { background: var(--el-fill-color); }
-      &[aria-pressed="true"] {
-        border-color: var(--el-color-primary-light-5);
-        background: var(--el-color-primary-light-9);
-      }
-      &:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: 2px; }
-      &:disabled { opacity: 0.65; cursor: not-allowed; }
+    @container composer (max-width: 354px) {
+      gap: 2px;
+      margin-inline: 8px;
     }
   }
 
   .messageInput {
+    .crewRoles {
+      color: var(--el-text-color-regular);
+      font-size: 12px;
+      padding: 4px 8px;
+
+      summary { cursor: pointer; }
+      > div {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px 12px;
+        margin-top: 6px;
+
+        label {
+          display: inline-flex;
+          align-items: center;
+          gap: 4px;
+          input { margin: 0; accent-color: var(--el-color-primary); }
+        }
+      }
+    }
+
     --chat-text: var(--el-text-color-primary);
     --chat-text-placeholder: var(--el-text-color-placeholder);
     --chat-rect-padding: 12px;
@@ -763,16 +807,13 @@ defineExpose({ getDraft, clearDraft, fillPromptPackage, fillPrompt, fillQueuedMe
     flex-shrink: 0;
     margin: 0 12px 8px;
     border: 1px solid var(--el-border-color-light);
-    border-radius: calc(var(--ui-radius) * 2.75);
-    background: var(--el-bg-color);
-    box-shadow: 0 4px 16px rgb(0 0 0 / 8%);
+    border-radius: max(14px, var(--lum-radius));
+    background: var(--lum-input);
+    box-shadow: var(--lum-shadow);
+    transition: box-shadow var(--lum-motion-duration) var(--lum-ease);
 
-    &:focus-within {
-      border-color: var(--el-color-primary-light-5);
-    }
-
-    &.draggingAttachments {
-      border-color: var(--el-color-primary-light-5);
+    &:focus-within, &.draggingAttachments {
+      box-shadow: 0 0 0 1px color-mix(in srgb, var(--lum-link) 45%, var(--lum-line)), var(--lum-shadow);
     }
 
     &.voiceActive {
@@ -877,45 +918,13 @@ defineExpose({ getDraft, clearDraft, fillPromptPackage, fillPrompt, fillQueuedMe
       user-select: none;
 
       &:focus-visible {
-        outline: 2px solid var(--el-color-primary);
+        outline: 2px solid var(--lum-link);
         outline-offset: 2px;
       }
     }
 
     .draftAttachments {
       padding: 12px 12px 0;
-    }
-
-    .taskChip {
-      display: inline-flex;
-      align-items: center;
-      gap: 3px;
-      margin: 6px 0 0 12px;
-      padding: 0 3px 0 7px;
-      min-height: 26px;
-      max-width: calc(100% - 24px);
-      border: 1px solid var(--el-border-color-light);
-      border-radius: 6px;
-      background: var(--el-fill-color-light);
-      color: var(--el-text-color-primary);
-      font-size: 12px;
-
-      > button {
-        display: grid;
-        place-items: center;
-        width: 23px;
-        height: 23px;
-        padding: 0;
-        border: 0;
-        border-radius: 4px;
-        background: transparent;
-        color: var(--el-text-color-secondary);
-        cursor: pointer;
-
-        &:enabled:hover { background: var(--el-fill-color); }
-        &:focus-visible { outline: 2px solid var(--el-color-primary); }
-        &:disabled { cursor: default; opacity: 0.6; }
-      }
     }
 
     .nodeMentionChips {
@@ -956,7 +965,7 @@ defineExpose({ getDraft, clearDraft, fillPromptPackage, fillPrompt, fillQueuedMe
           cursor: pointer;
 
           &:hover:not(:disabled) { background: var(--el-fill-color); color: var(--el-text-color-primary); }
-          &:focus-visible { outline: 2px solid var(--el-color-primary); }
+          &:focus-visible { outline: 2px solid var(--lum-link); }
           &:disabled { cursor: default; opacity: 0.6; }
         }
       }
@@ -985,8 +994,8 @@ defineExpose({ getDraft, clearDraft, fillPromptPackage, fillPrompt, fillQueuedMe
       max-width: 100%;
       vertical-align: middle;
       border-radius: var(--el-border-radius-small);
-      background: var(--el-color-primary-light-9);
-      color: var(--el-color-primary);
+      background: var(--lum-accent-soft);
+      color: var(--lum-link);
       white-space: normal;
       overflow-wrap: anywhere;
       cursor: pointer;
@@ -1005,7 +1014,21 @@ defineExpose({ getDraft, clearDraft, fillPromptPackage, fillPrompt, fillQueuedMe
       justify-content: flex-end;
       align-items: center;
       gap: 4px;
-      padding: 2px 8px 6px;
+      padding: 3px 8px 8px;
+
+      @container composer (max-width: 360px) {
+        flex-wrap: wrap;
+        .modelPopover { flex: 1 1 calc(100% - 36px); }
+      }
+      @container composer (min-width: 296px) and (max-width: 360px) {
+        &.canvasChat {
+          flex-wrap: nowrap;
+          gap: 2px;
+          .modelPopover { flex: 1 1 0; }
+          .modelButton { padding-inline: 4px; }
+          .modelButton > span { gap: 3px; }
+        }
+      }
 
       > .el-button {
         margin-left: 0;
@@ -1020,7 +1043,7 @@ defineExpose({ getDraft, clearDraft, fillPromptPackage, fillPrompt, fillQueuedMe
       }
 
       .modelPopover {
-        flex: 1;
+        flex-grow: 1;
         min-width: 0;
         margin-right: auto;
       }
@@ -1045,9 +1068,9 @@ defineExpose({ getDraft, clearDraft, fillPromptPackage, fillPrompt, fillQueuedMe
         color: var(--el-text-color-secondary);
 
         &.voiceActive {
-          background-color: var(--el-color-primary);
-          color: white;
-          box-shadow: 0 0 0 4px var(--el-color-primary-light-8);
+          background-color: var(--lum-accent);
+          color: var(--lum-on-accent);
+          box-shadow: 0 0 0 3px var(--lum-accent-soft);
         }
       }
 

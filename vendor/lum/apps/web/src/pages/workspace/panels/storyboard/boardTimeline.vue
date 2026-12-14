@@ -1,23 +1,44 @@
 <template>
   <section class="boardTimeline" aria-label="镜头脚本与时间轴">
     <div class="previewZone">
-      <div class="previewHeading"><h3>分镜预览</h3><span v-if="active">{{ shot.segments.length }} 格 · {{ endTime }} 秒</span></div>
+      <div class="previewHeading">
+        <div class="directorHeading">
+          <h3>分镜预览</h3>
+          <button type="button" class="designButton" :disabled="!!busy" @click="stop(); directorOpen = true"><icon-sparkles :size="14" /> AI 导演设计</button>
+          <button v-if="shot.previousTimeline?.segments.length" type="button" :disabled="!!busy || hasTasks" @click="restoreTimeline">恢复上次分段</button>
+          <span v-if="directedCount">已采用 {{ directedCount }} / {{ shot.segments.length }} 格</span>
+          <span v-if="draftCount">{{ draftCount }} 格导演草稿待核对</span>
+        </div>
+        <span v-if="active">{{ shot.segments.length }} 格 · {{ endTime }} 秒</span>
+      </div>
+      <boardDirectingPanel v-if="directorOpen" :shot="shot" :directory="directory" :initialFrame="active?.id" :art="art" :ratio="ratio"
+        :dramaticContext="dramaticContext" :byFrame="videoReferences.byFrame" :persist="persist" :textModel="textModel"
+        :generate="createWithMemory" v-model:codexLevel="textConfig.codexLevel"
+        @close="directorOpen=false" @select="selectFrame" @split="directorOpen=false; plan(false)" />
       <div v-if="active" ref="strip" class="filmstrip" aria-label="分镜时间段">
         <button v-for="(row, index) in shot.segments" :key="row.id" type="button" :aria-label="'放大分镜卡 '+boardCardNumber(index)" :aria-pressed="active.id === row.id" @click="openFrame(row.id)">
           <boardFrameCard :frame="row" :index="index" :directory="directory" :ratio="ratio" compact />
         </button>
       </div>
-      <div v-else class="emptyStrip"><icon-movie :size="34" stroke-width="1.2" /><span>填写分镜提示词，然后拆分时间段。</span></div>
+      <div v-else class="emptyStrip"><icon-movie :size="34" stroke-width="1.2" /><strong>还没有分镜预览</strong><span>填写分镜提示词，再点击「拆分时间段」查看每一格。</span></div>
       <div v-if="busy==='batch'" class="batchProgress" role="status">
         <span>正在生成分镜预览 · 已配图 {{ shot.segments.length-missingImages.length }} / {{ shot.segments.length }}</span>
         <progress :max="shot.segments.length" :value="shot.segments.length-missingImages.length" aria-label="分镜预览完成格数"></progress>
       </div>
       <div v-if="active" class="transport">
         <button type="button" :disabled="!matchesDuration" @click="togglePlayback">{{ playing ? '暂停' : '播放预览' }}</button>
+        <slot name="animatic" :stop="stop" />
         <input aria-label="预览时间" type="range" :value="time" min="0" :max="endTime" step="0.01" @input="seek(Number(($event.target as HTMLInputElement).value))" />
         <output>{{ time.toFixed(1) }} / {{ endTime }} s</output>
         <button type="button" @click="openFrame(active.id, true)">编辑本格</button>
       </div>
+      <details v-if="active && activeReferences" class="frameReferences">
+        <summary>{{ boardCardNumber(activeIndex) }} 生图参考 · {{ activeReferences.references.length }} / {{ activeReferences.limit }} 张</summary>
+        <div>{{ activeReferences.references.map(asset => asset.name).join('、') || (active.direction?.guide && canAttach ? '' : imageModel && supportsImageInputs(imageModel, 0) ? '本格以文字描述生成' : '当前模型需要至少一张参考图') }}</div>
+        <div v-if="active.direction?.guide && canAttach">另附起幅构图参考图。</div>
+        <div v-if="activeReferences.omitted">已按上限略去 {{ activeReferences.omitted }} 张。</div>
+        <small>在“编辑本格”的镜头描述中用 @ 点选，可指定本格使用的图片。</small>
+      </details>
       <p v-if="shot.segments.length && !matchesDuration" role="status">镜头时长已变化，请重新拆分时间段。</p>
       <p v-if="batchStatus" class="batchStatus" role="status">{{ batchStatus }}</p>
     </div>
@@ -26,8 +47,9 @@
         <div class="promptHeading">
           <h3>{{ videoPromptLabel }}</h3>
           <div class="promptActions">
-            <button v-if="shot.prompt.trim()" type="button" @click="togglePromptView">{{ showPromptReader ? '编辑提示词' : '阅读排版' }}</button>
+            <button v-if="motionPrompt.trim()" type="button" @click="togglePromptView">{{ showPromptReader ? '编辑提示词' : '阅读排版' }}</button>
             <button type="button" @click="assistantOpen=true">分镜工具</button>
+            <button type="button" @click="directShot()">视觉导演 · {{ art.name }}</button>
             <button type="button" @click="openScopedAgent"><icon-sparkles :size="14" /> AI 编剧</button>
           </div>
         </div>
@@ -52,14 +74,15 @@
               </template>
             </div>
           </div>
-          <el-mention id="boardShotPrompt" v-model="shot.prompt" type="textarea" :aria-label="videoPromptLabel" placeholder="描述画面、人物动作和运镜，输入 @ 引用项目素材"
-            :autosize="{ minRows: 6, maxRows: 11 }" :options="mentions" @focus="promptView = 'edit'" @select="selectMention" @blur="saveMentions(shot.prompt)" />
+          <el-mention id="boardShotPrompt" v-model="motionPrompt" type="textarea" :aria-label="videoPromptLabel" placeholder="描述画面、人物动作和运镜，输入 @ 引用项目素材"
+            :autosize="{ minRows: 6, maxRows: 11 }" :options="mentions" @focus="promptView = 'edit'" @select="selectMention" @blur="saveMentions(motionPrompt)" />
         </div>
         <details v-if="shot.imagePrompt !== undefined" class="imagePromptDetails">
           <summary>分镜图提示词</summary>
-          <el-mention v-model="shot.imagePrompt" type="textarea" aria-label="分镜图提示词"
-            :autosize="{ minRows: 3, maxRows: 8 }" :options="mentions" @select="selectMention" @blur="saveMentions(shot.imagePrompt ?? '')" />
+          <el-mention v-model="framePrompt" type="textarea" aria-label="分镜图提示词"
+            :autosize="{ minRows: 3, maxRows: 8 }" :options="mentions" @select="selectMention" @blur="saveMentions(framePrompt)" />
         </details>
+        <p v-if="shot.scriptAssets?.length" class="scriptAssets">原稿出场资产 · {{ shot.scriptAssets.join('、') }}</p>
         <div class="referenceActions"><slot name="references" /></div>
         <div class="timelineTools">
           <label>分格间隔 <select v-model="pace" aria-label="分镜间隔" :disabled="!!busy">
@@ -73,6 +96,7 @@
             <option v-if="!imageModels.length" value="">请先配置图片模型</option>
             <option v-for="model in imageModels" :key="modelKey(model)" :value="modelKey(model)">{{ model.providerLabel }} · {{ model.label }}</option>
           </select></label>
+          <boardImageResolution v-model="imageSize" class="imageSelect" label="分镜图分辨率" :options="imageSizes" :disabled="!!busy" />
           <label class="imageSelect">分镜图风格 <select v-model="previewImageStyle" :disabled="!!busy">
             <option v-for="(style, value) in previewImageStyles" :key="value" :value="value">{{ style.label }}</option>
           </select></label>
@@ -91,7 +115,8 @@
       <div v-if="candidates" class="candidateList">
         <strong>{{ candidates.rows.length }} 格 · 共 {{ candidates.duration }} 秒</strong>
         <p v-for="(row,i) in candidates.rows" :key="row.id"><b>{{ boardCardNumber(i) }} · {{ row.from }}–{{ row.to }} 秒</b>{{ row.scene || '待填写镜头描述' }}</p>
-        <p v-if="shot.segments.length">采用后将替换本镜时间轴。</p>
+        <p v-if="shot.segments.length">同时间段保留图片和生成记录。改稿的导演设计退回草稿。<span v-if="replacesDirection">变更时间段的原格可通过「恢复上次分段」找回。</span></p>
+        <p v-if="shot.previousTimeline && changesTimeline" class="errorMessage">只保留最近一次分段备份，采用后会替换上次备份。</p>
         <p v-if="errorMessage" role="alert">{{ errorMessage }}</p>
       </div>
       <template #footer><el-button @click="candidates=undefined">取消</el-button><el-button type="primary" @click="adoptPlan">采用分段</el-button></template>
@@ -102,36 +127,82 @@
           <el-button :disabled="activeIndex<=0" @click="stepFrame(-1)">上一格</el-button>
           <span>{{ boardCardNumber(activeIndex) }} / {{ shot.segments.length }}</span>
           <el-button :disabled="activeIndex>=shot.segments.length-1" @click="stepFrame(1)">下一格</el-button>
-          <el-button @click="editingFrame=!editingFrame">{{ editingFrame ? '查看整卡' : '编辑本格' }}</el-button>
+          <el-button @click="stylingFrame=false; editingFrame=!editingFrame">{{ editingFrame ? '查看整卡' : '编辑本格' }}</el-button>
+          <el-button v-if="active.imagePath" :aria-pressed="stylingFrame" @click="toggleStylization">{{ stylingFrame ? '返回整卡' : '风格化' }}</el-button>
           <el-button v-if="active.imagePath" :disabled="!!busy" @click="downloadCard(active,activeIndex)">下载整卡 PNG</el-button>
+          <boardConsistency v-if="active.imagePath" :key="active.id" :frame="active" :directory="directory" :assets="assets" :relevant="activeReferences?.references ?? videoReferences.byFrame.get(active.id) ?? []" />
         </div>
         <p v-if="errorMessage" role="alert">{{ errorMessage }}</p>
-        <div v-if="editingFrame">
+        <section v-if="stylingFrame && active.imagePath" class="stylePanel" aria-label="本格风格化">
+          <div class="stylePictures">
+            <figure><figcaption>参考原图</figcaption>
+              <mentionThumbnail :directory="directory" :thumbnail="frameThumbnail(active.imagePath)" zoomLabel="放大查看参考原图" />
+            </figure>
+            <figure v-if="stylePreview?.path"><figcaption>风格化结果</figcaption>
+              <mentionThumbnail :directory="directory" :thumbnail="frameThumbnail(stylePreview.path)" zoomLabel="放大查看风格化结果" />
+            </figure>
+          </div>
+          <label>图片模型<select v-model="styleModelKey" aria-label="风格化图片模型" :disabled="styleBlocked || !!active.imageTaskId">
+            <option v-if="!styleModels.length" value="">没有支持本格画幅和参考图的模型</option>
+            <option v-for="model in styleModels" :key="modelKey(model)" :value="modelKey(model)">{{ model.providerLabel }} · {{ model.label }}</option>
+          </select></label>
+          <boardImageResolution v-model="styleSize" label="风格化分辨率" :options="styleSizes" :disabled="styleBlocked || !!active.imageTaskId" />
+          <div class="styleActions">
+            <el-button :disabled="styleBlocked" @click="directShot()">视觉导演</el-button>
+            <el-button v-if="savedStyle" :disabled="styleBlocked || !!active.imageTaskId || styleDirection.includes(savedStyle)" @click="styleDirection = [styleDirection.trim(), savedStyle].filter(Boolean).join('\n')">填入视觉设定</el-button>
+          </div>
+          <label>目标风格<textarea v-model="styleDirection" rows="2" :disabled="styleBlocked || !!active.imageTaskId"
+            :placeholder="art.follow ? '留空跟随「' + art.name + '」，也可单独填写本格的风格' : '例如：水墨山水，保留原图的机位、构图和人物站位'" /></label>
+          <p v-if="frameError || styleTask?.message" role="alert">{{ frameError || styleTask?.message }}</p>
+          <div class="styleActions">
+            <span v-if="styleRunning" role="status">本格正在风格化，可继续处理其他画面。</span>
+            <span v-else-if="busy==='image' && active.imageTaskId" role="status">正在取回本格出图结果…</span>
+            <span v-else-if="interruptedImage" role="status">原任务仍可在本格出图记录中取回。</span>
+            <span v-else-if="active.imageTaskId && active.imageTaskId !== styleTask?.id" role="status">请先取回本格分镜图，再进行风格化。</span>
+            <el-button v-if="active.imageTaskId && !styleRunning" :disabled="styleBlocked || (!!busy && !styleTask)" @click="makeImage(active)">{{ active.imageTaskId === styleTask?.id ? '取回风格化结果' : '取回本格结果' }}</el-button>
+            <el-button v-else-if="!active.imageTaskId && !styleRunning" :disabled="styleBlocked || !styleModel || !redrawStyle" @click="stylize(active)">生成风格化图</el-button>
+            <el-button v-if="interruptedImage" :disabled="!!busy || styleRunning" @click="useCurrentFrameImage">使用当前原图</el-button>
+            <el-button v-if="stylePreview?.path" type="primary" :disabled="!!busy || styleRunning || !!active.imageTaskId" @click="adoptStylization">采用到本格
+            </el-button>
+          </div>
+        </section>
+        <div v-else-if="editingFrame">
       <fieldset class="frameEditor" :disabled="playing || busy === 'batch'">
         <legend>第 {{ activeIndex + 1 }} 格 · {{ active.from }}–{{ active.to }} 秒</legend>
+        <small v-if="active.directing" class="wideField">修改本格脚本后，已采用的导演设计会退回草稿。</small>
+        <small v-else-if="active.directingDrafts" class="wideField">本格使用原稿。请在「AI 导演设计」中核对草稿后重新采用。</small>
         <label class="wideField">镜头描述
-          <el-mention v-model="active.scene" type="textarea" :autosize="{ minRows: 2, maxRows: 6 }" :options="mentions" @select="selectMention" @blur="saveMentions(active.scene)" />
+          <el-mention :modelValue="active.scene" @update:modelValue="editField('scene', $event)" type="textarea" :autosize="{ minRows: 2, maxRows: 6 }" :options="mentions" @select="selectMention" @blur="saveMentions(active.scene)" />
         </label>
-        <label>景别<input v-model="active.shotSize" placeholder="如：中近景" @change="save" /></label>
-        <label>运镜<input v-model="active.camera" placeholder="如：跟拍、缓推" @change="save" /></label>
-        <label>切换<input v-model="active.cut" placeholder="延续、硬切或叠化" @change="save" /></label>
-        <label class="wideField">台词<textarea v-model="active.dialogue" rows="3" @change="save" /></label>
-        <label class="wideField">备注<textarea v-model="active.note" rows="2" @change="save" /></label>
+        <label>景别<input :value="active.shotSize" @input="editField('shotSize', ($event.target as HTMLInputElement).value)" placeholder="如：中近景" @change="save" /></label>
+        <label>运镜<input :value="active.camera" @input="editField('camera', ($event.target as HTMLInputElement).value)" placeholder="如：跟拍、缓推" @change="save" /></label>
+        <label>切换<input :value="active.cut" @input="editField('cut', ($event.target as HTMLInputElement).value)" placeholder="延续、硬切或叠化" @change="save" /></label>
+        <label class="wideField">台词<textarea :value="active.dialogue" @input="editField('dialogue', ($event.target as HTMLInputElement).value)" rows="3" @change="save" /></label>
+        <label class="wideField">备注<textarea :value="active.note" @input="editField('note', ($event.target as HTMLInputElement).value)" rows="2" @change="save" /></label>
       </fieldset>
+      <boardCameraDirectionEditor :key="'direction'+active.id" v-model="active.direction" :size="active.shotSize" :ratio="ratio"
+        :canAttach="canAttach" :disabled="!!busy || playing" />
+      <small v-if="active.direction?.guide && !canAttach" role="status">当前模型或图片数量不支持增加构图参考图。通过文字提交画面要求。</small>
+      <referenceUseEditor v-if="activeReferences" :key="active.id" v-model="active.referenceUses"
+        :sources="frameSources(activeReferences.references)" :disabled="!!busy || playing" @direct="directShot($event.image)" />
+      <boardImagePrompt v-if="!active.imageTaskId" :prepare="()=>prepareFrameImage(active!, previewImageStyle)" />
       <div class="imageTools">
+        <span v-if="activeReferences" class="frameReferenceNames">本格生图参考（{{ activeReferences.references.length }}/{{ activeReferences.limit }}） · {{ activeReferences.references.map(asset => asset.name).join('、') || '无' }}<span v-if="activeReferences.omitted"> · 已略去 {{ activeReferences.omitted }} 张</span></span>
+        <boardImageResolution v-model="imageSize" label="本格分镜图分辨率" :options="imageSizes" :disabled="!!busy || playing || !!active.imageTaskId" />
         <label>本镜分镜图风格 <select v-model="previewImageStyle" :disabled="!!busy || playing">
           <option v-for="(style, value) in previewImageStyles" :key="value" :value="value">{{ style.label }}</option>
         </select></label>
         <label v-if="activeRecords.length">本格出图记录
           <select v-model="imageRecordId" aria-label="本格出图记录"><option value="">选择任务记录</option>
-            <option v-for="record in activeRecords" :key="record.id" :value="record.id">{{ record.at ? new Date(record.at).toLocaleString() : '原任务' }} · {{ imageStatus[record.state] }}</option>
+            <option v-for="record in activeRecords" :key="record.id" :value="record.id">{{ record.at ? new Date(record.at).toLocaleString() : '原任务' }} · {{ record.stylization ? '风格化 · ' : '' }}{{ imageStatus[record.state] }}</option>
           </select>
         </label>
         <template v-if="focusedRecord"><small>{{ focusedRecord.id }} {{ focusedRecord.message }}</small>
+          <button v-if="focusedRecord.state==='interrupted' && active.imageHistory?.some(item => item.id===focusedRecord?.id) && focusedRecord.id!==active.imageTaskId" :disabled="!!busy" @click="recoverHistoryImage(active, focusedRecord.id)">取回到历史记录</button>
           <button v-if="focusedRecord.path" :disabled="!!busy || !!active.imageTaskId || active.imagePath===focusedRecord.path" @click="restoreImage">{{ active.imagePath===focusedRecord.path ? "当前画面" : "采用这张历史图" }}</button>
         </template>
-        <button :disabled="!!busy || playing || (!active.imageTaskId && !imageModel)" @click="makeImage(active)">
-          {{ busy === 'image' ? '取图中…' : active.imageTaskId ? '取回本格结果' : active.imagePath ? '重新生成本格图' : '生成本格图' }}
+        <button :disabled="!!busy || styleRunning || playing || (!active.imageTaskId && !imageModel)" @click="makeImage(active)">
+          {{ styleRunning ? '本格风格化中…' : busy === 'image' ? '取图中…' : active.imageTaskId ? '取回本格结果' : active.imagePath ? '重新生成本格图' : '生成本格图' }}
         </button>
         <label v-if="projectImages.length">本格用图
           <select :value="active.imagePath ?? ''" :disabled="!!busy || playing || !!active.imageTaskId" aria-label="从项目图片选择本格预览" @change="useProjectImage(active, ($event.target as HTMLSelectElement).value)">
@@ -151,6 +222,7 @@
     </el-dialog>
     <el-dialog v-model="batchConfirm" title="生成整条预览" width="min(440px, 94vw)" appendToBody>
       <p>本镜共 {{ shot.segments.length }} 格，已配图 {{ shot.segments.length - missingImages.length }} 格。将取回 {{ missingImages.length - newImageCount }} 个已有任务，并向{{ imageModel?.label || '图片模型' }}新提交 {{ newImageCount }} 次出图请求。</p>
+      <boardImageResolution v-if="newImageCount" v-model="imageSize" label="批量分镜图分辨率" :options="imageSizes" :disabled="!!busy" />
       <p v-if="newImageCount">新生成的分镜图风格为「{{ previewImageStyles[previewImageStyle].label }}」。</p>
       <template #footer>
         <el-button @click="batchConfirm = false">取消</el-button>
@@ -163,9 +235,10 @@
         <strong>{{ shot.name }} · {{ shot.duration }} 秒</strong>
     <label class="textModel">文本模型
       <select :value="textConfig.model" @change="textModel.choose(($event.target as HTMLSelectElement).value)">
-        <option v-if="!textModel.models.value.length" value="">请先配置文本模型</option>
+        <option v-if="!textModel.selected.value" value="">{{ textModel.models.value.length ? "请选择文本模型" : "请先配置文本模型" }}</option>
         <option v-for="model in textModel.models.value" :key="modelKey(model)" :value="modelKey(model)">{{ model.providerLabel }} · {{ model.label }}</option>
       </select>
+      <codexThinking v-model="textConfig.codexLevel" :model="textModel.selected.value" :disabled="!!busy" />
     </label>
 
         <div class="writerActions">
@@ -212,24 +285,51 @@
   </section>
 </template>
 <script setup lang="ts">
+import { useFilmMemory } from "@lum/node-shared/useFilmMemory";
+import referenceUseEditor from "@lum/node-shared/referenceUseEditor";
+import { referenceUsePrompt, type ReferenceSource } from "@lum/node-shared/referenceUse";
+const film = useFilmMemory();
 import { computed, nextTick, onScopeDispose, ref, watch, type CSSProperties } from "vue";
-import { ElButton, ElDialog, ElDrawer, ElMention, type MentionOption } from "element-plus";
-import { useNodeAi } from "@lum/nodes-scaffold/nodeAi";
+import { ElButton, ElDialog, ElDrawer, ElMention, ElMessageBox, type MentionOption } from "element-plus";
+import { useNodeAi, type NodeImageRequest, type NodeMediaModel } from "@lum/nodes-scaffold/nodeAi";
+import { getMediaMimeType } from "@lum/node-shared/mediaTypes";
+import mentionThumbnail from "@/components/agent/mentionThumbnail.vue";
+import boardImageResolution from "./boardImageResolution.vue";
+import type { useBoardFrameJobs } from "./boardFrameJobs";
+import { fitsBoardImageRatio, prepareDirectedImage, supportsCameraGuide, supportsImageInputs } from "./boardAssetRequest";
+import boardImagePrompt from "./boardImagePrompt.vue";
+import { attachCameraGuide } from "./boardAssetImages";
+import boardCameraDirectionEditor from "./boardCameraDirectionEditor.vue";
+import { cameraDirectionText } from "./boardCameraDirection";
 import { modelKey, useMediaModels } from "@lum/node-shared/useMediaModels";
 import { useTextModel } from "@lum/node-shared/useTextModel";
+import codexThinking from "@lum/node-shared/codexThinking";
 import { IconMovie, IconPhoto, IconSparkles } from "@tabler/icons-vue";
 import saveFile from "@/lib/saveFile";
 import boardFrameCard from "./boardFrameCard.vue";
+import boardDirectingPanel from "./boardDirectingPanel.vue";
+import boardConsistency from "./boardConsistency.vue";
 import { useBoardTimelineDraft } from "./boardTimelineDraft";
 import { useBoardAgent } from "./boardAgentContext";
 import { boardCardNumber, createBoardCardPng } from "./boardCard";
-import { isBoardAssetPath, type BoardAsset, type BoardPreviewImageStyle, type BoardShot } from "./boardProject";
-import { groupBoardAssetReferences } from "./boardAssetCatalog";
+import { isBoardAssetPath, snapshotTimeline, type BoardArt, type BoardAsset, type BoardPreviewImageStyle, type BoardShot } from "./boardProject";
+import type { AssetEntry } from "./boardAssetCatalog";
+import { formatFrameImagePrompt, frameImageReferenceLimit, prepareFrameReferences, type prepareShotVideoReferences } from "./boardFrameReferences";
 import { mentionedBoardAssetIds } from "./boardScriptSources";
 import { readBoardPrompt } from "./boardPromptLayout";
-import { boardImageRecords, fixedBoardSegments, parseBoardReply, readBoardSegments, readFrameFields, type BoardFrame, type BoardPace } from "./boardTimelineModel";
+import { boardImageRecords, directedFrameText, fixedBoardSegments, hasFrameDirection, hasFrameTask, refillFrame, updateFrameScript, suspendDirecting, parseBoardReply, readBoardSegments, readFrameFields, setFrameImage, type BoardFrame, type BoardPace, type FrameStylization } from "./boardTimelineModel";
 
-const props = defineProps<{ shot: BoardShot; directory: string; ratio: string; stylePrompt: string; assets: BoardAsset[]; mentionAssets: BoardAsset[]; bindAssets:(ids:string[])=>void; persist: () => Promise<void> }>();
+const props = defineProps<{ dramaticContext: string; frameJobs: ReturnType<typeof useBoardFrameJobs>; shot: BoardShot; videoReferences: ReturnType<typeof prepareShotVideoReferences>; directory: string; ratio: string; art: BoardArt; assets: BoardAsset[]; assetCatalog?: AssetEntry[]; mentionAssets: BoardAsset[]; bindAssets:(ids:string[])=>void; persist: () => Promise<void> }>();
+const directorOpen = ref(false);
+const directedCount = computed(() => props.shot.segments.filter(row => row.directing).length);
+const draftCount = computed(() => props.shot.segments.filter(row => !row.directing && (row.directingDrafts?.locked || row.directingDrafts?.creative)).length);
+function setShotPrompt(key: "prompt" | "imagePrompt", value: string) {
+  if (value === (props.shot[key] ?? "")) return;
+  props.shot[key] = value;
+  props.shot.segments.forEach(suspendDirecting);
+}
+const motionPrompt = computed({ get: () => props.videoReferences.prompt, set: (text: string) => setShotPrompt("prompt", text) });
+const framePrompt = computed({ get: () => props.videoReferences.imagePrompt ?? "", set: (text: string) => setShotPrompt("imagePrompt", text) });
 const strip = ref<HTMLElement>();
 const promptView = ref<"read" | "edit">();
 const promptEditor = ref<HTMLElement>();
@@ -239,7 +339,7 @@ const promptHighlightOffset = ref("");
 type PromptPart = { text: string; kind?: NonNullable<BoardAsset["kind"]> };
 
 const promptAssetNames = computed(() => {
-  const boundIds = new Set(props.shot.refs);
+  const boundIds = new Set(props.videoReferences.refs);
   const names = new Map<string, BoardAsset[]>();
   for (const asset of props.assets) {
     if (!asset.name || asset.name.includes("@")) continue;
@@ -263,13 +363,13 @@ function markedPrompt(text: string): PromptPart[] {
   if (start < text.length) parts.push({ text: text.slice(start) });
   return parts;
 }
-const promptParts = computed(() => markedPrompt(props.shot.prompt));
+const promptParts = computed(() => markedPrompt(motionPrompt.value));
 const hasPromptHighlights = computed(() => promptParts.value.some(part => part.kind !== undefined));
-const promptSections = computed(() => readBoardPrompt(props.shot.prompt).map(section => ({
+const promptSections = computed(() => readBoardPrompt(motionPrompt.value).map(section => ({
   ...section, lines: section.lines.map(line => ({ ...line, parts: markedPrompt(line.text) })),
 })));
 const showPromptReader = computed(() => {
-  const text = props.shot.prompt.trim();
+  const text = motionPrompt.value.trim();
   return !!text && (promptView.value === "read" ||
     (promptView.value === undefined && (text.length >= 180 || promptSections.value.some(section => section.heading))));
 });
@@ -312,14 +412,24 @@ function togglePromptView() {
 }
 const frameOpen = ref(false), editingFrame = ref(false), assistantOpen = ref(false), clearPreviewOpen = ref(false);
 const { promptDraft,assetDraft,candidates,proposal,direction } = useBoardTimelineDraft(props.shot);
+const changesTimeline = computed(() => !!candidates.value && JSON.stringify(props.shot.segments) !== JSON.stringify(candidates.value.rows));
+const replacesDirection = computed(() => props.shot.segments.some(frame => (hasFrameDirection(frame) || frame.imagePath || frame.imageResult || frame.imageHistory?.length) &&
+  !candidates.value?.rows.some(row => row.from === frame.from && row.to === frame.to)));
 const intervals = [1, 1.5, 2, 3] as const;
 const pace = ref<BoardPace>(props.shot.pace ?? "ai");
 const busy = ref("");
-const textConfig = ref<{model?: string; followDefaultModel?: boolean}>({});
+const textConfig = ref<{model?: string; followDefaultModel?: boolean; codexLevel?: string}>({});
 const textModel = useTextModel(textConfig, computed(() => !!busy.value));
+function createWithMemory(...[prompt, ...options]: Parameters<typeof textModel.generate>) {
+  return textModel.generate(film.append(prompt, "script", undefined, undefined, "shot:" + props.shot.id), ...options);
+}
 const ai = useNodeAi();
 const { imageModels, defaultImageModel } = useMediaModels();
 const previewImageStyles = {
+  follow: {
+    label: "跟随美术风格",
+    instruction: "绘制一张与最终成片画风一致的镜头画面。按美术设定统一造型比例、线条、色板、光影与材质，保留分镜的剧情、机位、动作和空间关系。原稿或参考图的表现技法与美术设定冲突时，以美术设定为准。",
+  },
   sketch: {
     label: "素描线稿",
     instruction: "绘制一张电影制作使用的黑白石墨铅笔分镜稿。使用细线排线与自然明暗、可信的人物比例和清楚的空间构图，保留纸面质感。画面只用黑白灰表现。",
@@ -330,7 +440,7 @@ const previewImageStyles = {
   },
 } satisfies Record<BoardPreviewImageStyle, { label: string; instruction: string }>;
 const previewImageStyle = computed<BoardPreviewImageStyle>({
-  get: () => props.shot.previewImageStyle ?? "sketch",
+  get: () => props.shot.previewImageStyle ?? (props.art.follow ? "follow" : "sketch"),
   set: style => {
     props.shot.previewImageStyle = style;
     void save();
@@ -341,10 +451,29 @@ const imageModel = computed(() => imageModels.value.find(model => modelKey(model
 watch(imageModels, () => {
   if (!imageModel.value) imageKey.value = defaultImageModel.value ? modelKey(defaultImageModel.value) : "";
 }, { immediate: true });
+function availableSizes(model: NodeMediaModel | undefined) {
+  return [...new Set(model?.imageSizes)].filter(size => size && size !== "默认" && fitsBoardImageRatio(size, props.ratio));
+}
+const imageSize = ref(""), styleSize = ref("");
+const imageSizes = computed(() => availableSizes(imageModel.value));
+watch(imageSizes, sizes => { if (!sizes.includes(imageSize.value)) imageSize.value = ""; }, { flush: "sync" });
+const stylingFrame = ref(false), styleDirection = ref(""), styleModelKey = ref("");
+const styleModels = computed(() => imageModels.value.filter(model => model.mode?.length && supportsImageInputs(model, 1) &&
+  (!model.imageRatios?.length || model.imageRatios.includes(props.ratio))));
+const styleModel = computed(() => styleModels.value.find(model => modelKey(model) === styleModelKey.value));
+const styleSizes = computed(() => availableSizes(styleModel.value));
+watch(styleSizes, sizes => { if (!sizes.includes(styleSize.value)) styleSize.value = ""; }, { flush: "sync" });
+function selectStyleModel(preferred: string) {
+  const models = styleModels.value;
+  const selected = models.find(model => modelKey(model) === preferred) ??
+    models.find(model => modelKey(model) === imageKey.value) ?? models[0];
+  styleModelKey.value = selected ? modelKey(selected) : "";
+}
+watch(styleModels, () => selectStyleModel(styleModelKey.value));
 const rewriteOpen = ref(false);
 const videoPromptLabel = computed(() => props.shot.imagePrompt === undefined ? "分镜提示词" : "视频运动提示词");
-const planningPrompt = computed(() => props.shot.prompt.trim() || props.shot.imagePrompt?.trim() || "");
-const scriptForAssets = computed(() => [props.shot.prompt, props.shot.imagePrompt, ...props.shot.segments.flatMap(row => [row.scene, row.dialogue])].filter(Boolean).join("\n"));
+const planningPrompt = computed(() => motionPrompt.value.trim() || framePrompt.value.trim());
+const scriptForAssets = computed(() => [motionPrompt.value, framePrompt.value, ...props.shot.segments.flatMap(row => [row.scene, row.dialogue])].filter(Boolean).join("\n"));
 const matchedAssets = computed(() => props.mentionAssets.filter(asset => assetDraft.value?.ids.includes(asset.id)));
 const errorMessage = ref("");
 const time = ref(0);
@@ -356,6 +485,58 @@ const activeIndex = computed(() => {
   return index < 0 ? props.shot.segments.length - 1 : index;
 });
 const active = computed(() => props.shot.segments[activeIndex.value]);
+const activeReferences = computed(() => active.value && imageModel.value
+  ? prepareFrameReferences(props.shot, active.value, props.assets, props.assetCatalog ?? [], imageModel.value) : undefined);
+const canAttach = computed(() => supportsCameraGuide(imageModel.value, activeReferences.value?.references.length ?? 0));
+const interruptedImage = computed(() => {
+  const frame = active.value;
+  const record = frame?.imageResult;
+  return isBoardAssetPath(frame?.imagePath) && record?.state === "interrupted" && record.id === frame?.imageTaskId ? record : undefined;
+});
+const styleTask = computed(() => active.value?.imageResult?.stylization ? active.value.imageResult : undefined);
+const stylePreview = computed(() => {
+  const record = styleTask.value;
+  return record?.state === "ready" && record.path &&
+    record.stylization?.source === active.value?.imagePath && record.path !== active.value?.imagePath ? record : undefined;
+});
+function frameThumbnail(path: string) {
+  return { url: path, mimeType: getMediaMimeType({ name: path, type: "" }) || "image/png" };
+}
+function frameSources(assets: BoardAsset[]): ReferenceSource[] {
+  return assets.map(({ id, name, path, mimeType }) => ({ id, label: name, image: { path, mimeType } }));
+}
+function directShot(image?: ReferenceSource["image"]) {
+  const path = active.value?.imagePath;
+  film.direct("shot:" + props.shot.id, "当前分镜", image ?? (path ? { path, mimeType: frameThumbnail(path).mimeType } : undefined));
+}
+function frameKey(frame: BoardFrame) {
+  return JSON.stringify([props.shot.id, frame.id]);
+}
+const styleRunning = computed(() => !!active.value && props.frameJobs.running.has(frameKey(active.value)));
+const frameError = computed(() => active.value && props.frameJobs.errors.get(frameKey(active.value)));
+const styleBlocked = computed(() => styleRunning.value || (!!busy.value && busy.value !== "batch"));
+const savedStyle = computed(() => [props.art.prompt, film.visual?.("shot:" + props.shot.id)].filter(Boolean).join("\n"));
+const redrawStyle = computed(() => styleDirection.value.trim() || (props.art.follow ? savedStyle.value : ""));
+function loadStyleSettings() {
+  const previous = styleTask.value?.stylization;
+  selectStyleModel(previous?.modelKey ?? styleModelKey.value);
+  if (previous) {
+    styleDirection.value = previous.direction;
+    styleSize.value = styleSizes.value.includes(previous.size ?? "") ? previous.size! : "";
+  }
+}
+function toggleStylization() {
+  stylingFrame.value = !stylingFrame.value;
+  editingFrame.value = false;
+  if (!stylingFrame.value) return;
+  stop();
+  loadStyleSettings();
+}
+watch(() => active.value?.id, () => {
+  if (stylingFrame.value && active.value?.imagePath) loadStyleSettings();
+  else stylingFrame.value = false;
+});
+watch(frameOpen, open => { if (!open) stylingFrame.value = false; });
 const boardAgent = useBoardAgent();
 function openScopedAgent() {
   boardAgent.open({kind:"shot",id:props.shot.id,label:"故事板 / "+props.shot.name,frameId:active.value?.id});
@@ -364,13 +545,54 @@ const imageRecordId=ref("");
 const imageStatus={pending:"进行中",ready:"已完成",interrupted:"待复查",failed:"失败"};
 const activeRecords=computed(()=>active.value ? boardImageRecords(active.value) : []);
 const focusedRecord=computed(()=>activeRecords.value.find(record=>record.id===imageRecordId.value));
+async function useCurrentFrameImage() {
+  await run("useCurrentImage", async () => {
+    const frame = active.value, record = interruptedImage.value;
+    if (!frame || !record) return;
+    const history = frame.imageHistory;
+    frame.imageHistory = [record, ...(history ?? []).filter(item => item.id !== record.id)];
+    delete frame.imageTaskId;
+    delete frame.imageResult;
+    try { await props.persist(); }
+    catch (error) {
+      if (!frame.imageTaskId && !frame.imageResult) {
+        frame.imageHistory = history;
+        frame.imageTaskId = record.id;
+        frame.imageResult = record;
+      }
+      throw error;
+    }
+  });
+}
+async function recoverHistoryImage(frame: BoardFrame, id: string) {
+  await run("recoverHistory", async signal => {
+    const { shot, directory, persist } = props;
+    const findRecord = () => shot.segments.find(row => row.id === frame.id)?.imageHistory?.find(item => item.id === id && item.state === "interrupted");
+    if (frame.imageTaskId === id || !findRecord()) return;
+    const result = await ai.resumeMedia(directory, id, signal);
+    signal.throwIfAborted();
+    const image = result.find(file => file.mediaType === "image" && isBoardAssetPath(file.path));
+    if (!image) throw new Error("模型没有返回工作区图片");
+    const record = findRecord();
+    if (!record) return;
+    const previous = { ...record };
+    record.state = "ready";
+    record.path = image.path;
+    delete record.message;
+    try { await persist(); }
+    catch (error) { delete record.path; Object.assign(record, previous); throw error; }
+  });
+}
 async function restoreImage() {
   const frame=active.value, path=focusedRecord.value?.path;
   if (!frame || !isBoardAssetPath(path) || frame.imageTaskId || busy.value) return;
-  frame.imagePath=path;
+  setFrameImage(frame, path, focusedRecord.value?.referenceIds);
   await save();
 }
-const hasTasks = computed(() => props.shot.segments.some(frame => frame.imageTaskId));
+const hasTasks = computed(() => props.shot.segments.some(hasFrameTask));
+function editField(field: "scene" | "shotSize" | "camera" | "cut" | "dialogue" | "note", value: string) {
+  if (active.value) updateFrameScript(active.value, { [field]: value });
+}
 const projectImages = computed(() => props.assets.filter(asset => asset.mimeType.startsWith("image/") && isBoardAssetPath(asset.path)));
 const missingImages = computed(() => props.shot.segments.filter(frame => !frame.imagePath));
 const newImageCount = computed(() => missingImages.value.filter(frame => !frame.imageTaskId).length);
@@ -436,13 +658,14 @@ function previewSequence() {
 async function clearPreview() {
   if (busy.value || hasTasks.value) return;
   stop();
-  for (const row of props.shot.segments) delete row.imagePath;
+  for (const row of props.shot.segments) setFrameImage(row);
   if (props.shot.video?.cardRefs) props.shot.video.cardRefs = [];
   clearPreviewOpen.value=false;
   batchStatus.value="";
   await save();
 }
-defineExpose({openFrame});
+const referenceLimit = computed(() => frameImageReferenceLimit(imageModel.value));
+defineExpose({openFrame, referenceLimit});
 watch(activeIndex,async()=>{
   await nextTick();
   const track=strip.value, element=track?.children[activeIndex.value];
@@ -463,6 +686,7 @@ function togglePlayback() {
 }
 function reset() {
   lifetime.abort();
+  directorOpen.value = false;
   lifetime = new AbortController();
   seek(0);
   proposal.value = undefined;
@@ -513,7 +737,7 @@ async function plan(fillFixed: boolean, fromPreview = false) {
       const fixed = selectedPace === "ai" ? undefined : fixedBoardSegments(duration, selectedPace, shot.segments);
       const timing = fixed ? "严格使用给定 boundaries 逐格填写，每格保留原始起止秒数。"
         : "先沿用剧本中明确的起止秒数，再按动作转折、运镜和对白安排其余时间段，可以非等长。";
-      const reply = await textModel.generate(JSON.stringify({ script: planningPrompt.value, duration, style: props.stylePrompt,
+      const reply = await createWithMemory(JSON.stringify({ script: planningPrompt.value, duration, style: props.art.prompt,
         boundaries: fixed?.map(({ from, to }) => ({ from, to })) }),
         timing + '每段的 from、to 为镜内秒数，覆盖从 0 到 duration 的连续时间，不重叠。' + fieldsInstruction + '只返回 {"segments":[...]} 的 JSON。', undefined, signal);
       signal.throwIfAborted();
@@ -521,11 +745,44 @@ async function plan(fillFixed: boolean, fromPreview = false) {
       if (fixed && (rows.length !== fixed.length || rows.some((row, index) => row.from !== fixed[index]?.from || row.to !== fixed[index]?.to))) {
         throw new Error("模型修改了固定时间边界，请重试");
       }
+      rows = rows.map(row => {
+        const prior = shot.segments.find(frame => frame.from === row.from && frame.to === row.to);
+        return prior ? refillFrame(prior, row) : row;
+      });
     } else {
       rows = fixedBoardSegments(duration, selectedPace, shot.segments);
     }
     candidates.value = { rows, pace: selectedPace, baseline, duration, fromPreview };
   });
+}
+async function restoreTimeline() {
+  const shot = props.shot, prior = shot.previousTimeline;
+  const duration = prior?.segments.at(-1)?.to;
+  if (!prior || !duration || busy.value || hasTasks.value) return;
+  const needsReview = prior.prompt !== shot.prompt || (prior.imagePrompt ?? "") !== (shot.imagePrompt ?? "");
+  const baseline = planBaseline();
+  try {
+    await ElMessageBox.confirm(
+      "将恢复 " + prior.segments.length + " 格（" + duration + " 秒）的脚本、导演稿、图片记录和分镜卡引用。保留当前整镜提示词，当前分段可切回。" +
+        (needsReview ? "整镜提示词与备份不一致或无法核对，恢复的导演设计将转为草稿，请核对后重新采用。" : ""),
+      "恢复上次分段", { confirmButtonText: "恢复分段", cancelButtonText: "取消" });
+  } catch { return; }
+  if (lifetime.signal.aborted || shot !== props.shot || prior !== shot.previousTimeline || hasTasks.value || busy.value || planBaseline() !== baseline) {
+    errorMessage.value = "分镜已变化，请重新核对后恢复。";
+    return;
+  }
+  shot.previousTimeline = snapshotTimeline(shot);
+  shot.segments = prior.segments;
+  if (needsReview) shot.segments.forEach(suspendDirecting);
+  shot.duration = duration;
+  shot.pace = prior.pace;
+  pace.value = prior.pace ?? "ai";
+  if (shot.video) shot.video.cardRefs = prior.cardRefs;
+  candidates.value = undefined;
+  proposal.value = undefined;
+  errorMessage.value = "";
+  seek(0);
+  await save();
 }
 async function adoptPlan() {
   const draft = candidates.value;
@@ -534,6 +791,7 @@ async function adoptPlan() {
     errorMessage.value = "镜头已变化，请重新拆分";
     return;
   }
+  if (changesTimeline.value && props.shot.segments.length) props.shot.previousTimeline = snapshotTimeline(props.shot);
   const video = props.shot.video;
   if (video?.cardRefs) {
     const retained = new Set(draft.rows.filter(row => isBoardAssetPath(row.imagePath)).map(row => row.id));
@@ -548,16 +806,16 @@ async function adoptPlan() {
   if (draft.fromPreview) previewSequence();
 }
 function writingBaseline() {
-  return JSON.stringify([planBaseline(),props.ratio,props.stylePrompt,props.shot.refs,matchedNames()]);
+  return JSON.stringify([planBaseline(),props.ratio,savedStyle.value,props.shot.refs,matchedNames()]);
 }
 function matchedNames() {
-  return props.assets.filter(item=>props.shot.refs.includes(item.id)).map(item=>item.name);
+  return props.assets.filter(item=>props.videoReferences.refs.includes(item.id)).map(item=>item.name);
 }
 async function writePrompt() {
   await run("prompt",async signal=>{
     const baseline=writingBaseline();
-    const text=await textModel.generate(JSON.stringify({
-      script:planningPrompt.value, duration:props.shot.duration,ratio:props.ratio,style:props.stylePrompt,
+    const text=await createWithMemory(JSON.stringify({
+      script:planningPrompt.value, duration:props.shot.duration,ratio:props.ratio,style:props.art.prompt,
       segments:props.shot.segments.map(({from,to,scene,shotSize,camera,dialogue,cut,note})=>({from,to,scene,shotSize,camera,dialogue,cut,note})),
       references:matchedNames(),
     }),"将剧本整理为可直接使用的中文视频运动提示词。按时间顺序写起止秒数、景别、人物动作、运镜与切换，保留原有时间边界、台词和 @素材名。连续覆盖总时长，仅输出提示词。",undefined,signal);
@@ -571,7 +829,7 @@ async function applyPrompt() {
   const draft=promptDraft.value;
   if (!draft) return;
   if (draft.baseline!==writingBaseline()) { errorMessage.value="分镜已修改，请重新生成提示词。";return; }
-  props.shot.prompt=draft.text.trim();
+  setShotPrompt("prompt", draft.text.trim());
   promptDraft.value=undefined;
   await saveMentions(props.shot.prompt);
   assistantOpen.value=false;
@@ -581,8 +839,9 @@ async function rewrite() {
     const frame = active.value;
     if (!frame) return;
     const baseline = JSON.stringify(frame);
-    const reply = await textModel.generate(JSON.stringify({
-      script: planningPrompt.value, style: props.stylePrompt, frame, instruction: direction.value,
+    const { from, to, scene, shotSize, camera, dialogue, cut, note } = frame;
+    const reply = await createWithMemory(JSON.stringify({
+      script: planningPrompt.value, style: props.art.prompt, frame: { from, to, scene, shotSize, camera, dialogue, cut, note }, instruction: direction.value,
     }), "仅修改输入 frame 的内容，保持该段时间和其他分镜不变。" + fieldsInstruction + "只返回包含上述字段的单个 JSON 对象。", undefined, signal);
     signal.throwIfAborted();
     proposal.value = { id: frame.id, fields: readFrameFields(parseBoardReply(reply)), baseline };
@@ -596,7 +855,7 @@ async function adoptRewrite() {
     errorMessage.value = "本格已有新修改，请重新生成建议";
     return;
   }
-  Object.assign(frame, draft.fields);
+  updateFrameScript(frame, draft.fields);
   proposal.value = undefined;
   rewriteOpen.value = false;
   await save();
@@ -642,11 +901,45 @@ async function downloadCard(frame: BoardFrame, index: number) {
   });
 }
 async function makeImage(frame: BoardFrame) {
+  if (props.frameJobs.running.has(frameKey(frame))) return;
+  if (frame.imageTaskId && frame.imageTaskId === frame.imageResult?.id && frame.imageResult.stylization) {
+    await props.frameJobs.run(frameKey(frame), signal => generateFrameImage(frame, previewImageStyle.value, signal, undefined, props.frameJobs.ai));
+    return;
+  }
   await run("image", signal => generateFrameImage(frame, previewImageStyle.value, signal));
+}
+async function stylize(frame: BoardFrame) {
+  if (styleBlocked.value) return;
+  stop();
+  await props.frameJobs.run(frameKey(frame), async signal => {
+    if (frame.imageTaskId) return;
+    const source = frame.imagePath, model = styleModel.value, direction = redrawStyle.value;
+    if (!isBoardAssetPath(source) || !model || !direction) throw new Error("请选择参考原图、图片模型并填写目标风格");
+    const mimeType = frameThumbnail(source).mimeType;
+    if (!mimeType.startsWith("image/")) throw new Error("当前分镜文件无法作为参考图");
+    const request: NodeImageRequest = {
+      directory: props.directory, outputDirectory: "assets/storyboard", providerId: model.providerId, modelId: model.modelId,
+      images: [{ path: source, mimeType }], ratio: props.ratio, ...(styleSize.value && { size: styleSize.value }),
+      prompt: ["将参考图中的同一镜头按以下风格重绘。保留主体身份、人物站位、机位、构图与画幅，仅改变视觉风格。输出单幅画面，勿添加分镜卡标题、字幕或边框。",
+        "目标风格：" + direction].join("\n"),
+    };
+    await generateFrameImage(frame, previewImageStyle.value, signal, { request, info: { source, direction, modelKey: modelKey(model), size: request.size } }, props.frameJobs.ai);
+  });
+}
+async function adoptStylization() {
+  await run("adoptStyle", async () => {
+    const frame = active.value, candidate = stylePreview.value;
+    if (!frame || !candidate?.path || !candidate.stylization || frame.imageTaskId || frame.imagePath !== candidate.stylization.source) return;
+    const original = frame.imagePath, ids = frame.imageReferenceIds;
+    setFrameImage(frame, candidate.path, candidate.referenceIds);
+    try { await props.persist(); }
+    catch (error) { if (frame.imagePath === candidate.path) setFrameImage(frame, original, ids); throw error; }
+    if (active.value?.id === frame.id) stylingFrame.value = false;
+  });
 }
 async function useProjectImage(frame: BoardFrame, path: string) {
   if (busy.value || frame.imageTaskId || !projectImages.value.some(asset => asset.path === path)) return;
-  frame.imagePath = path;
+  setFrameImage(frame, path, boardImageRecords(frame).find(record => record.path === path)?.referenceIds);
   batchStatus.value = "";
   await save();
 }
@@ -654,14 +947,15 @@ async function makeBatch() {
   batchConfirm.value = false;
   await run("batch", async signal => {
     const rows = [...missingImages.value];
-    const model = imageKey.value, duration = props.shot.duration, style = previewImageStyle.value;
+    const model = imageKey.value, size = imageSize.value, duration = props.shot.duration, style = previewImageStyle.value;
+    const visual = savedStyle.value;
     stopBatch.value = false;
     let completed = 0;
     for (const frame of rows) {
       signal.throwIfAborted();
       if (stopBatch.value) break;
-      if (props.shot.duration !== duration || imageKey.value !== model || previewImageStyle.value !== style || !props.shot.segments.includes(frame)) {
-        batchStatus.value = "镜头、模型或出图风格已变化，已停止后续出图";
+      if (props.shot.duration !== duration || imageKey.value !== model || imageSize.value !== size || previewImageStyle.value !== style || savedStyle.value !== visual || !props.shot.segments.includes(frame)) {
+        batchStatus.value = "镜头、模型、分辨率或出图风格已变化，已停止后续出图";
         return;
       }
       if (frame.imagePath) continue;
@@ -684,11 +978,50 @@ async function makeBatch() {
     }
   });
 }
-async function generateFrameImage(frame: BoardFrame, style: BoardPreviewImageStyle, signal: AbortSignal) {
-  const { directory, persist, shot } = props;
+function prepareFrameImage(frame: BoardFrame, style: BoardPreviewImageStyle) {
+  const { directory, shot } = props;
   const model = imageModel.value;
+  if (!model) throw new Error("请先选择图片模型");
+  const { references, context } = prepareFrameReferences(shot, frame, props.assets, props.assetCatalog ?? [], model);
+  if (!frame.directing && !frame.scene.trim() && !context) throw new Error("请填写本格镜头描述，或先使用 AI 按间隔填格");
+  if (!supportsImageInputs(model, references.length) && !(frame.direction?.guide && supportsCameraGuide(model, references.length))) {
+    throw new Error("当前模型需要参考图，请在本格镜头描述中用 @ 选择图片，或更换图片模型");
+  }
+  const ratio = props.ratio;
+  if (model.imageRatios?.length && !model.imageRatios.includes(ratio)) throw new Error("图片模型不支持当前画幅，请调整画幅或模型");
+  const prompt = [
+    previewImageStyles[style].instruction,
+    "本次选定的分镜图风格决定成图的表现形式。剧本、全片风格和参考素材用于确定情节、站位、镜头、场景和造型，采用与所选风格兼容的细节。",
+    "仅生成一张占满画幅的镜头画面，卡片标题、说明、台词和边框由 Lum 排版。画面内不要加字幕、说明文字、构图辅助线或水印。",
+    style === "follow" && props.art.prompt && `作品美术设定：${props.art.prompt}`,
+    style !== "follow" && !props.art.follow && props.art.prompt && `全片的场景与造型参考：${props.art.prompt}`,
+    ...(frame.directing ? [directedFrameText(frame, frame.directing, "image")] : [
+      context && `本格创作要求：${context}`,
+      frame.scene && `只表现本格 ${frame.from}–${frame.to} 秒的画面：${frame.scene}`,
+      !frame.direction && frame.shotSize,
+      !frame.direction?.path.length && !frame.direction?.motion.trim() && frame.camera, frame.note,
+      cameraDirectionText(frame.direction),
+    ]),
+    ...references.map((asset, index) => `参考图 ${index + 1}：${asset.name}`),
+    referenceUsePrompt(frameSources(references), frame.referenceUses),
+  ].filter(Boolean).join("\n");
+  const request: NodeImageRequest = {
+    directory, providerId: model.providerId, modelId: model.modelId,
+    prompt: formatFrameImagePrompt(prompt, props.assets, references), ratio, ...(imageSize.value && { size: imageSize.value }),
+    outputDirectory: "assets/storyboard", images: references.map(({ path, mimeType }) => ({ path, mimeType })),
+  };
+  const match = [frame.directing?.image, frame.scene, frame.camera, frame.note, ...references.map(item => item.name)].join("\n");
+  return { ...prepareDirectedImage(request, model, frame.direction, film.append, match, "shot:" + shot.id, style !== "follow"),
+    referenceIds: references.map(asset => asset.id) };
+}
+async function generateFrameImage(frame: BoardFrame, style: BoardPreviewImageStyle, signal: AbortSignal,
+  restyle?: { request: NodeImageRequest; info: FrameStylization }, mediaClient = ai) {
+  const { directory, persist, shot } = props;
   const resumeId = frame.imageTaskId;
   const taskId = resumeId ?? crypto.randomUUID();
+  const prior = resumeId && frame.imageResult?.id === resumeId ? frame.imageResult : undefined;
+  const info = restyle?.info ?? prior?.stylization;
+  const metadata = { stylization: info, referenceIds: prior?.referenceIds };
   // Agent 编辑分镜时会保留任务 ID，但可能替换时间段对象。
   const pendingFrame = () => shot.segments.find(row => row.id === frame.id && row.imageTaskId === taskId);
   let terminal = false;
@@ -697,60 +1030,47 @@ async function generateFrameImage(frame: BoardFrame, style: BoardPreviewImageSty
   } };
   try {
     const result = resumeId
-      ? await ai.resumeMedia(directory, resumeId, signal, options)
+      ? await mediaClient.resumeMedia(directory, resumeId, signal, options)
       : await submit();
     signal.throwIfAborted();
     const image = result.find(file => file.mediaType === "image" && isBoardAssetPath(file.path));
     if (!image) throw new Error("模型没有返回工作区图片");
     const live = pendingFrame();
     if (!live) return;
-    live.imageResult={id:taskId,at:new Date().toISOString(),state:"ready",path:image.path};
-    live.imagePath = image.path;
+    live.imageResult={id:taskId,at:new Date().toISOString(),state:"ready",path:image.path,...metadata};
+    if (!info) setFrameImage(live, image.path, metadata.referenceIds);
     delete live.imageTaskId;
     await persist();
   } catch (error) {
     const live = pendingFrame();
     if (!signal.aborted && live) {
       const failed=terminal || !!(error as {mediaTaskRejected?: boolean})?.mediaTaskRejected;
-      live.imageResult={id:taskId,at:new Date().toISOString(),state:failed ? "failed" : "interrupted",message:error instanceof Error ? error.message : String(error)};
+      live.imageResult={id:taskId,at:new Date().toISOString(),state:failed ? "failed" : "interrupted",...metadata,message:error instanceof Error ? error.message : String(error)};
       if (failed) delete live.imageTaskId;
       await persist();
     }
     throw error;
   }
   async function submit() {
-    if (!model) throw new Error("请先选择图片模型");
-    const stillPrompt = shot.imagePrompt?.trim();
-    if (!frame.scene.trim() && !stillPrompt) throw new Error("请填写本格镜头描述，或先使用 AI 按间隔填格");
-    const selected = shot.refs.map(id => props.assets.find(asset => asset.id === id));
-    if (selected.some(asset => !asset)) throw new Error("参考素材已失效，请重新选择");
-    const refs = groupBoardAssetReferences(selected.filter((asset): asset is BoardAsset => !!asset && asset.mimeType.startsWith("image/")));
-    if (refs.length > 64 || (model.mode?.length && !model.mode.some(mode => {
-      if (mode === "text") return !refs.length;
-      if (mode === "singleImage") return refs.length === 1;
-      if (mode === "multiReference") return refs.length > 0;
-      return (Array.isArray(mode) ? mode : [mode]).some(rule => /^imageReference:\d+$/.test(rule) && refs.length > 0 && refs.length <= Number(rule.split(":")[1]));
-    }))) throw new Error("所选图片模型不支持当前参考图数量，请调整素材或模型");
-    const ratio = props.ratio;
-    if (model.imageRatios?.length && !model.imageRatios.includes(ratio)) throw new Error("图片模型不支持当前画幅，请调整画幅或模型");
-    const prompt = [
-      previewImageStyles[style].instruction,
-      "本次选定的分镜图风格决定成图的表现形式。剧本、全片风格和参考素材用于确定情节、站位、镜头、场景和造型，采用与所选风格兼容的细节。",
-      "仅生成一张占满画幅的镜头画面，卡片标题、说明、台词和边框由 Lum 排版。画面内不要加字幕、说明文字、构图辅助线或水印。",
-      props.stylePrompt && `全片的场景与造型参考：${props.stylePrompt}`,
-      stillPrompt && `分镜图提示词：${stillPrompt}`,
-      shot.imagePrompt === undefined && shot.prompt && `镜头剧本上下文：${shot.prompt}`,
-      frame.scene && `只表现本格 ${frame.from}–${frame.to} 秒的画面：${frame.scene}`,
-      frame.shotSize, frame.camera, frame.note,
-      ...refs.map(({ names }, index) => `参考图 ${index + 1}：${names.map(name => "@" + name).join("、")}`),
-    ].filter(Boolean).join("\n");
-    const request = { directory, providerId: model.providerId, modelId: model.modelId, prompt, ratio,
-      outputDirectory: "assets/storyboard", images: refs.map(({ asset: { path, mimeType } }) => ({ path, mimeType })) };
+    const { request, guide, referenceIds } = restyle
+      ? { request: restyle.request, guide: undefined, referenceIds: frame.imageReferenceIds }
+      : prepareFrameImage(frame, style);
+    metadata.referenceIds = referenceIds?.slice();
+    if (guide) {
+      await attachCameraGuide(request, guide);
+      signal.throwIfAborted();
+      if (shot !== props.shot || !shot.segments.includes(frame) || frame.direction !== guide) throw new Error("分镜已变化，请重新确认画面");
+    }
     const previousResult=frame.imageResult;
     const previousHistory=frame.imageHistory;
-    frame.imageHistory=boardImageRecords(frame);
+    const history = boardImageRecords(frame);
+    if (frame.imagePath && (info || frame.imageReferenceIds) && !history.some(record => record.path === frame.imagePath)) {
+      history.unshift({ id: crypto.randomUUID(), at: new Date().toISOString(), state: "ready", path: frame.imagePath,
+        referenceIds: frame.imageReferenceIds?.slice(), message: info ? "风格化参考原图" : "原分镜图" });
+    }
+    frame.imageHistory = history;
     frame.imageTaskId = taskId;
-    frame.imageResult={id:taskId,at:new Date().toISOString(),state:"pending"};
+    frame.imageResult={id:taskId,at:new Date().toISOString(),state:"pending",...metadata};
     try {
       await persist();
       signal.throwIfAborted();
@@ -765,54 +1085,77 @@ async function generateFrameImage(frame: BoardFrame, style: BoardPreviewImageSty
       }
       throw error;
     }
-    return ai.generateImage(request, signal, options);
+    return mediaClient.generateImage(request, signal, options);
   }
 }
 </script>
 
 <style scoped lang="scss">
 .boardTimeline {
-  display:grid;min-width:0;color:var(--lum-text);font-size:13px;
+  display:grid;grid-template-columns:minmax(0,1fr);min-width:0;color:var(--studio-ink);font-size:13px;
   h3,p { margin:0; } h3 {font-size:14px;font-weight:650;}
-  button,select {color:inherit;background:var(--lum-glass-input);font:inherit;font-size:12px;border:1px solid var(--lum-line);border-radius:6px;padding:5px 8px;cursor:pointer;}
-  button:disabled {cursor:default;opacity:.5;} button:focus-visible {outline:2px solid var(--lum-link);outline-offset:2px;}
-  button:hover:enabled {border-color:var(--lum-link);}
-  .previewZone {position:relative;padding:12px 14px 10px;}
-  .batchProgress {display:grid;gap:5px;padding:7px 10px;background:var(--lum-glass);border:1px solid var(--lum-line);border-radius:6px;}
+  button,select {color:inherit;background:var(--studio-soft);font:inherit;font-size:12px;border:1px solid var(--studio-line);border-radius:8px;padding:6px 9px;cursor:pointer;}
+  button:disabled {cursor:default;opacity:.5;} :is(button,select,input,summary):focus-visible {outline:2px solid var(--studio-accent);outline-offset:2px;}
+  button:hover:enabled {border-color:var(--studio-accent);background:var(--studio-hover);}
+  select {background:var(--studio-paper);}
+  option {color:var(--studio-ink);background:var(--studio-solid);}
+  .directorHeading {
+    display:flex; align-items:center; gap:10px; flex-wrap:wrap;
+    .designButton { display:inline-flex; align-items:center; gap:5px; color:var(--studio-accent); background:var(--studio-tint); font-weight:600; }
+  }
+  .previewZone {position:relative;padding:14px 16px 12px;min-width:0;}
+  .frameReferences {margin-top:6px;color:var(--studio-muted);font-size:12px;overflow-wrap:anywhere;}
+  .frameReferences summary {cursor:pointer;width:fit-content;}
+  .frameReferences div {margin-top:4px;color:var(--studio-ink);}
+  .batchProgress {display:grid;gap:5px;padding:7px 10px;background:var(--studio-soft);border:1px solid var(--studio-line);border-radius:6px;}
   .batchProgress progress {width:100%;height:5px;accent-color:var(--board-mark);}
-  .previewHeading,.promptHeading,.transport,.timelineTools,.previewActions,.referenceActions {display:flex;align-items:center;gap:7px;flex-wrap:wrap;}
-  .previewHeading,.promptHeading {justify-content:space-between;margin-bottom:9px;} .previewHeading span,.transport output,.batchStatus {color:var(--lum-muted);font-size:11px;font-variant-numeric:tabular-nums;}
-  .filmstrip {display:flex;gap:9px;align-items:stretch;min-width:0;overflow-x:auto;padding:2px 2px 8px;scrollbar-width:thin;scrollbar-color:var(--lum-faint) transparent;}
-  .filmstrip button {display:flex;flex:0 0 clamp(265px,45%,460px);padding:0;background:#252a30;border:1px solid #3e4248;border-radius:7px;text-align:left;overflow:hidden;}
-  .filmstrip button[aria-pressed=true] {border-color:var(--board-mark,var(--lum-accent));box-shadow:0 0 0 1px var(--board-mark,var(--lum-accent));}
-  .emptyStrip {min-height:clamp(160px,22vh,250px);display:grid;align-content:center;justify-items:center;gap:10px;border:1px dashed var(--lum-line);border-radius:8px;color:var(--lum-muted);background:var(--lum-glass-panel);}
-  .transport {padding-top:6px;} .transport input {flex:1;min-width:45px;accent-color:var(--lum-link);} .batchStatus {margin:6px 0 0;}
-  .editGrid {display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);border-top:1px solid var(--lum-glass-line);align-items:start;}
-  .promptBox,.settingsBox {display:grid;min-width:0;gap:10px;padding:14px;}
-  .settingsBox {border-left:1px solid var(--lum-glass-line);align-self:stretch;align-content:start;}
+  .previewHeading,.promptHeading,.transport,.timelineTools,.previewActions,.referenceActions {display:flex;align-items:center;gap:8px;flex-wrap:wrap;}
+  .previewHeading,.promptHeading {justify-content:space-between;margin-bottom:12px;} .previewHeading span,.transport output,.batchStatus {color:var(--studio-muted);font-size:12px;font-variant-numeric:tabular-nums;}
+  .filmstrip {display:flex;gap:12px;align-items:stretch;min-width:0;overflow-x:auto;padding:2px 2px 8px;scrollbar-width:thin;scrollbar-color:var(--studio-line) transparent;overscroll-behavior-inline:contain;}
+  .filmstrip button {display:flex;flex:0 0 min(100%,clamp(265px,46%,460px));min-width:0;padding:0;background:var(--studio-soft);border:1px solid var(--studio-line);border-radius:11px;text-align:left;overflow:hidden;}
+  .filmstrip button[aria-pressed=true] {border-color:var(--studio-accent);box-shadow:0 0 0 1px var(--studio-accent);}
+  .filmstrip button:focus-visible {outline-offset:-3px;}
+  .emptyStrip strong {font-size:15px;font-weight:600;color:var(--studio-ink);}
+  .emptyStrip {
+    box-sizing:border-box;display:grid;align-content:center;justify-items:center;gap:8px;
+    min-height:clamp(156px,21vh,240px);padding:16px;text-align:center;line-height:1.6;color:var(--studio-muted);
+    background:var(--studio-soft);border:1px dashed color-mix(in srgb,var(--studio-muted) 42%,transparent);border-radius:12px;
+    svg {color:var(--studio-accent);}
+  }
+  .transport {padding-top:6px;} .transport input {flex:1;min-width:45px;accent-color:var(--studio-accent);} .batchStatus {margin:6px 0 0;}
+  .editGrid {display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);border-top:1px solid var(--studio-line);align-items:start;}
+  .promptBox,.settingsBox {display:grid;grid-template-columns:minmax(0,1fr);min-width:0;gap:12px;padding:16px;}
+  select {min-width:0;max-width:100%;text-overflow:ellipsis;}
+  .settingsBox {border-left:1px solid var(--studio-line);align-self:stretch;align-content:start;background:var(--studio-soft);}
   .promptHeading {margin:0;} .promptHeading button,.previewAction {display:inline-flex;align-items:center;gap:3px;}
-  .promptActions {display:flex;gap:5px;flex-wrap:wrap;}
+  .promptActions {display:flex;gap:6px;flex-wrap:wrap;min-width:0;}
+  .promptActions button,.scriptAssets,.referenceActions {max-width:100%;overflow-wrap:anywhere;}
   .imagePromptDetails {
-    min-width:0;padding:8px 10px;border:1px solid var(--lum-line);border-radius:6px;
+    min-width:0;padding:10px 12px;background:var(--studio-soft);border:1px solid var(--studio-line);border-radius:9px;
     summary {cursor:pointer;font-size:13px;font-weight:650;}
     &[open] summary {margin-bottom:8px;}
     :deep(.el-mention) {width:100%;}
   }
   .promptReader {
     display:grid;align-content:start;gap:10px;max-height:clamp(175px,42vh,410px);overflow:auto;scrollbar-width:thin;
-    padding:10px 11px;background:var(--lum-glass-input);border:1px solid var(--lum-line);border-radius:6px;
-    &:focus-visible {outline:2px solid var(--lum-link);outline-offset:2px;}
+    padding:12px 14px;background:var(--studio-paper);border:1px solid var(--studio-line);border-radius:10px;font-size:14px;
+    &:focus-visible {outline:2px solid var(--studio-accent);outline-offset:2px;}
     .promptSection {min-width:0;}
-    .promptSection + .promptSection {padding-top:8px;border-top:1px solid var(--lum-line);}
-    h4 {margin:0 0 5px;font-size:13px;color:var(--lum-link);font-variant-numeric:tabular-nums;}
-    .promptLine {white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.65;}
+    .promptSection + .promptSection {padding-top:8px;border-top:1px solid var(--studio-line);}
+    h4 {margin:0 0 5px;font-size:13px;color:var(--studio-accent);font-variant-numeric:tabular-nums;}
+    .promptLine {white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.75;}
     .promptLine + .promptLine {margin-top:4px;}
     strong {margin-inline-end:4px;font-weight:650;}
   }
-  .promptBox :deep(.el-textarea__inner) {background:var(--lum-glass-input);color:var(--lum-text);padding:9px 11px;font-size:13px;line-height:1.6;}
+  .promptBox :deep(.el-textarea__inner) {
+    background:var(--studio-paper);color:var(--studio-ink);padding:11px 13px;font-size:14px;line-height:1.7;
+    caret-color:var(--studio-accent);border-radius:10px;box-shadow:0 0 0 1px var(--studio-line) inset;
+    &::placeholder {color:var(--studio-muted);opacity:1;}
+    &:focus {box-shadow:0 0 0 1px var(--studio-accent) inset;}
+  }
   .promptEditor {
-    position:relative;isolation:isolate;min-width:0;border-radius:var(--lum-control-radius,6px);
-    background:var(--lum-glass-input);
+    position:relative;isolation:isolate;min-width:0;border-radius:10px;
+    background:var(--studio-paper);
     :deep(.el-mention) {position:relative;width:100%;}
     :deep(.el-textarea__inner) {background:transparent;white-space:pre-wrap;overflow-wrap:break-word;}
     .promptHighlightLayer {
@@ -822,11 +1165,11 @@ async function generateFrameImage(frame: BoardFrame, style: BoardPreviewImageSty
     }
   }
   .promptReference {
-    --referenceAccent:var(--lum-muted);
+    --referenceAccent:var(--studio-muted);
     &[data-kind="character"] {--referenceAccent:#20b56e;}
     &[data-kind="scene"] {--referenceAccent:#3b9ff1;}
     &[data-kind="prop"] {--referenceAccent:#e5b638;}
-    color:var(--lum-text);background:color-mix(in srgb,var(--referenceAccent) 25%,transparent);
+    color:var(--studio-ink);background:color-mix(in srgb,var(--referenceAccent) 25%,transparent);
     box-shadow:inset 0 -1px var(--referenceAccent);border-radius:3px;
     -webkit-box-decoration-break:clone;box-decoration-break:clone;
   }
@@ -834,24 +1177,39 @@ async function generateFrameImage(frame: BoardFrame, style: BoardPreviewImageSty
     .promptEditor .promptHighlightLayer {display:none;}
     .promptReader .promptReference {text-decoration:underline;}
   }
-  .referenceActions {font-size:12px;color:var(--lum-muted);} .referenceActions :deep(button) {font:inherit;color:var(--lum-text);background:var(--lum-input);border:1px solid var(--lum-line);border-radius:5px;padding:4px 7px;cursor:pointer;}
-  .timelineTools,.imageSelect {font-size:12px;color:var(--lum-muted);}
+  .referenceActions {font-size:12px;color:var(--studio-muted);} .referenceActions :deep(button) {font:inherit;color:var(--studio-ink);background:var(--studio-soft);border:1px solid var(--studio-line);border-radius:7px;padding:5px 8px;cursor:pointer;}
+  .timelineTools,.imageSelect {font-size:12px;color:var(--studio-muted);}
   .imageSettings {display:flex;align-items:end;flex-wrap:wrap;gap:7px;}
   .imageSelect {display:grid;gap:3px;min-width:0;}
   .imageSelect:first-child {flex:2 1 180px;}
   .imageSelect:last-child {flex:1 1 105px;}
   .imageSelect select {width:100%;max-width:100%;}
-  .previewAction {background:var(--lum-accent-soft);font-weight:650;}
+  .previewAction {background:var(--studio-tint);color:var(--studio-accent);font-weight:650;}
   .errorMessage {padding:5px 14px 12px;color:var(--el-color-danger);}
-  @container storyWork (max-width:1080px) { .editGrid {grid-template-columns:minmax(0,1fr);} .settingsBox {border-left:0;border-top:1px solid var(--lum-glass-line);} .promptBox,.settingsBox{padding:10px;} }
+  @container storyWork (max-width:1080px) { .editGrid {grid-template-columns:minmax(0,1fr);} .settingsBox {border-left:0;border-top:1px solid var(--studio-line);} .previewZone,.promptBox,.settingsBox{padding:12px;} }
 }
-.candidateList,.writerPanel,.frameDetail,.rewriteDrawer {display:grid;gap:10px;color:var(--lum-text);min-width:0;}
-.candidateList {max-height:58vh;overflow:auto;} .candidateList p {display:grid;gap:4px;margin:0;padding:7px;border-bottom:1px solid var(--lum-line);}
-.frameDetail {max-height:72vh;overflow:auto;overscroll-behavior:contain;} .frameToolbar {display:flex;align-items:center;gap:5px;flex-wrap:wrap;position:sticky;top:0;z-index:1;background:var(--lum-surface);padding:5px;}
+:global(html[data-lum-theme] .el-dialog.boardCardDialog) {
+  background:var(--studio-paper);color:var(--studio-ink);backdrop-filter:var(--studio-blur);
+  box-shadow:var(--studio-shadow);border:1px solid var(--studio-edge);border-radius:16px;
+}
+.candidateList,.writerPanel,.frameDetail,.rewriteDrawer {display:grid;gap:10px;color:var(--studio-ink);min-width:0;}
+.candidateList {max-height:58vh;overflow:auto;} .candidateList p {display:grid;gap:4px;margin:0;padding:7px;border-bottom:1px solid var(--studio-line);}
+.frameDetail {max-height:72vh;overflow:auto;overscroll-behavior:contain;} .frameToolbar {display:flex;align-items:center;gap:6px;flex-wrap:wrap;position:sticky;top:0;z-index:1;background:var(--studio-solid);padding:8px;border-bottom:1px solid var(--studio-line);}
 .frameToolbar .el-button,.writerActions .el-button {margin:0;} .writerActions,.imageTools,.writerPanel .assetMatches {display:flex;align-items:center;gap:7px;flex-wrap:wrap;}
 .writerPanel label,.frameEditor label,.rewriteDrawer label {display:grid;gap:5px;}
-.frameEditor {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;padding:12px;margin:0 0 8px;border:1px solid var(--lum-line);border-radius:8px;}
+.frameEditor {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;padding:12px;margin:0 0 8px;border:1px solid var(--studio-line);border-radius:8px;}
 .frameEditor .wideField {grid-column:1/-1;} .frameEditor label,.writerPanel .assetMatches {font-size:12px;}
-.frameEditor input,.frameEditor textarea,.writerPanel textarea,.rewriteDrawer textarea,.writerPanel select,.imageTools select,.imageTools button {box-sizing:border-box;min-width:0;max-width:100%;color:var(--lum-text);background:var(--lum-input);font:inherit;border:1px solid var(--lum-line);border-radius:6px;padding:5px 9px;}
+ .frameReferenceNames {flex-basis:100%;overflow-wrap:anywhere;color:var(--studio-muted);font-size:12px;}
+.frameEditor input,.frameEditor textarea,.writerPanel textarea,.rewriteDrawer textarea,.writerPanel select,.imageTools select,.imageTools button {box-sizing:border-box;min-width:0;max-width:100%;color:var(--studio-ink);background:var(--studio-paper);font:inherit;border:1px solid var(--studio-line);border-radius:6px;padding:5px 9px;}
+.stylePanel {display:grid;gap:10px;}
+.stylePanel label {display:grid;gap:4px;}
+.stylePanel select,.stylePanel textarea {box-sizing:border-box;width:100%;padding:6px 9px;font:inherit;color:var(--studio-ink);background:var(--studio-paper);border:1px solid var(--studio-line);border-radius:6px;}
+.stylePictures {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:10px;}
+.stylePictures figure {min-width:0;margin:0;}
+.stylePictures figcaption {margin-bottom:4px;color:var(--studio-muted);}
+.stylePictures .mentionThumbnail {width:100%;height:clamp(130px,27vh,290px);background:var(--studio-soft);}
+.stylePictures :deep(img) {object-fit:contain;}
+.styleActions {display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;align-items:center;}
+.styleActions .el-button {margin:0;}
 .frameDetail p[role="alert"],.writerPanel p[role="alert"] {color:var(--el-color-danger);}
 </style>

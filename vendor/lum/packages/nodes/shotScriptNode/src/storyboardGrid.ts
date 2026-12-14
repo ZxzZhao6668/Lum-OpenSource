@@ -1,6 +1,6 @@
 import type { BlockingPlan } from "./blockingTypes";
 import { pointAt, projectPoint, resolveTracks } from "./shotBlocking";
-import type { Shot } from "./shotData";
+import { originalShotMaxDuration, type Shot } from "./shotData";
 
 export const gridIntervals = [1, 1.5, 2, 3] as const;
 export const gridBatchLimit = 120;
@@ -52,7 +52,7 @@ function toTicks(seconds: number): number {
 
 function durationTicks(shot: Shot): number {
   const duration = Number.isFinite(shot.duration) && shot.duration >= 0 ? shot.duration : 5;
-  return Math.max(1, toTicks(Math.min(60, duration)));
+  return Math.max(1, toTicks(Math.min(originalShotMaxDuration, duration)));
 }
 
 export function gridShotDuration(shot: Shot): number {

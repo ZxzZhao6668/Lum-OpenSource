@@ -1,5 +1,5 @@
 import { createAssetFamily, importLegacyEntries, newAssetEntry, type AssetEntry, type AssetTab } from "./boardAssetCatalog";
-import { assetScaleGuidance, characterSheetGuidance } from "./boardAssetRequest";
+import { assetScaleGuidance, cameraSetupDescription, characterSheetGuidance } from "./boardAssetRequest";
 import type { BoardProject } from "./boardProject";
 import { parseBoardReply } from "./boardTimelineModel";
 
@@ -156,6 +156,7 @@ export function applyAgentAssets(project: BoardProject, scope: AgentAssetScope, 
 type AssetPromptTarget = Pick<AssetEntry, "id" | "kind" | "name" | "parentId" | "prompt"> & {
   parentName?: string;
   parentPrompt?: string;
+  cameraSetup?: string;
   scaleGuidance?: string;
   sheetGuidance?: string;
   sameNameCount?: number;
@@ -169,7 +170,7 @@ const editedPromptLimit = 6000;
 
 export const assetPromptOptimizationGuidance = [
   "先确定这条生图提示词要呈现的主体、要改的内容和固定的画面条件。就地修正含糊、冲突或重复的描述。用紧凑自然语言写出能看见的材质、颜色、光线与构图，保留已有的关键细节。",
-  "用可辨认的外观细节代替空泛形容词，例如表面粗糙度、织物纹理、褶皱和光线落点。用户要写实人像时保留自然的肤色变化和皮肤细节。角色的构图与背景遵循当前资产图版式。",
+  "按指定美术风格描述可辨认的外观细节。手绘动画关注线条、造型比例和分色，立体动画关注体块、表面质感和受光，写实人像保留自然的肤色变化和肌理。角色的构图与背景遵循当前资产图版式。",
   "人物保留身份、五官、年龄感、体型和服装。换装仅修改明确要求的造型元素，沿用原角色和视图布局。场景与机位保留地点、物件位置与空间结构；仅按照确认的机位取景。道具保留用途、轮廓、比例和辨识特征。只有用户明确要求时才改动对应内容，定妆、妆造、片场和机位的固定出图规范始终有效。",
   "按提供的资料说明每张参考图参与的部分，例如人物身份、服装、空间布局、机位或色光。只把相关画面特征落实到本次提示词。画幅、分辨率、参考图和模型由应用现有设置决定。",
 ].join("\n");
@@ -205,7 +206,8 @@ export function prepareAssetPromptBatch(project: BoardProject, scope: AgentAsset
     const parent = parentId ? byId.get(parentId) : undefined;
     const sameNameCount = nameCounts.get(nameKey(name))!;
     const target: AssetPromptTarget = { id, kind, name, parentId, prompt,
-      parentName: parent?.name, parentPrompt: parent?.prompt,
+      parentName: parent?.name, parentPrompt: kind === "camera" ? undefined : parent?.prompt,
+      cameraSetup: kind === "camera" && entry.capture ? cameraSetupDescription(entry.capture) : undefined,
       scaleGuidance: assetScaleGuidance(project, entry) || undefined,
       sheetGuidance: kind === "character" ? characterSheetGuidance(entry) : undefined,
       ...(sameNameCount > 1 ? { sameNameCount } : {}),
@@ -255,7 +257,8 @@ export function applyAssetPromptBatch(project: BoardProject, changes: AssetPromp
     const parent = entry?.parentId ? byId.get(entry.parentId) : undefined;
     const label = [target.parentName, target.name].filter(Boolean).join(" · ");
     if (!entry || entry.kind !== target.kind || entry.name !== target.name || entry.parentId !== target.parentId ||
-      parent?.name !== target.parentName || parent?.prompt !== target.parentPrompt || entry.prompt !== target.prompt ||
+      parent?.name !== target.parentName || (entry.kind !== "camera" && parent?.prompt !== target.parentPrompt) || entry.prompt !== target.prompt ||
+      (entry.kind === "camera" && entry.capture ? cameraSetupDescription(entry.capture) : undefined) !== target.cameraSetup ||
       (entry.kind === "character" ? characterSheetGuidance(entry) : undefined) !== target.sheetGuidance ||
       (assetScaleGuidance(project, entry) || undefined) !== target.scaleGuidance || checked.has(target.id)) {
       throw new Error(`「${label}」已在其他操作中修改，请重新提交本次要求。`);

@@ -1,12 +1,7 @@
 <template>
-  <div ref="menuRoot" v-click-outside:[editor]="closeMenu" class="skillMenu" @keydown.capture="handleKeydown">
-    <el-button class="skillButton" text circle :disabled="disabled" :aria-expanded="visible" :aria-controls="listId" aria-label="选择技能" title="选择技能" @click="visible ? closeMenu() : openMenu()"><icon-book :size="16" /></el-button>
-    <el-card v-if="visible" class="skillPopup" shadow="always" :style="{ maxHeight: popupHeight + 'px' }" :bodyStyle="{ padding: '6px' }">
-      <div class="skillModes" role="group" aria-label="技能调用方式">
-        <button type="button" :aria-pressed="mode === 'default'" @click="selectMode('default')"><strong>关闭 Skill</strong><span>直接处理你的要求</span></button>
-        <button type="button" :aria-pressed="mode === 'auto'" @click="selectMode('auto')"><strong>自动选择 Skill</strong><span>AI 根据问题匹配并读取相关技能</span></button>
-        <button v-if="directorAvailable" type="button" @click="closeMenu(); emit('openDirector')"><strong>导演执行</strong><span>选择执导角色或导入自定义导演</span></button>
-      </div>
+  <div ref="menuRoot" v-click-outside:[editor]="closeMenu" class="skillMenu" :class="{ hideTrigger }" @keydown.capture="handleKeydown">
+    <el-button v-if="!hideTrigger" class="skillButton" text circle :disabled="disabled" :aria-expanded="visible" :aria-controls="listId" aria-label="选择技能" title="选择技能" @click="visible ? closeMenu() : openMenu()"><icon-book :size="16" /></el-button>
+    <el-card v-if="visible" class="skillPopup" shadow="always" :style="popupStyle" :bodyStyle="{ padding: '6px' }">
       <el-input v-if="query === undefined" v-model="search" class="skillSearch" aria-label="搜索画布技能" placeholder="搜索技能名称、用途或风格" clearable @keydown="handleKeydown" />
       <el-scrollbar maxHeight="min(320px, 50dvh)">
         <div :id="listId" class="skillList" role="listbox" aria-label="技能指令" :aria-busy="loading">
@@ -33,12 +28,12 @@ import axios from "axios";
 import { IconBook } from "@tabler/icons-vue";
 import { ClickOutside as vClickOutside } from "element-plus";
 import { syncLumAgentSkills } from "@/lib/lumAgentSkills";
+import useComposerPopup from "./conversation/useComposerPopup";
 
-const props = defineProps<{ directory?: string; active: boolean; disabled: boolean; query?: string; editor?: HTMLElement; mode?: 'default' | 'auto'; directorAvailable?: boolean }>();
-const emit = defineEmits<{ select: [name: string]; mode: [mode: 'default' | 'auto']; dismiss: []; openDirector: [] }>();
+const props = defineProps<{ directory?: string; active: boolean; disabled: boolean; query?: string; editor?: HTMLElement; hideTrigger?: boolean }>();
+const emit = defineEmits<{ select: [name: string]; dismiss: [] }>();
 const listId = useId();
 const menuRoot = ref<HTMLElement>();
-const popupHeight = ref(300);
 const buttonVisible = ref(false);
 const visible = computed(() => props.active && !props.disabled && (buttonVisible.value || props.query !== undefined));
 const skills = ref<{ name: string; displayName: string; description: string }[]>([]);
@@ -54,7 +49,7 @@ const filteredSkills = computed(() => {
 
 function openMenu() {
   if (!props.active || props.disabled) return;
-  menuOpener = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
+  menuOpener = (document.activeElement instanceof HTMLElement ? document.activeElement : undefined);
   buttonVisible.value = true;
   void nextTick(() => menuRoot.value?.querySelector<HTMLInputElement>(".skillSearch input")?.focus({ preventScroll: true }));
 }
@@ -67,7 +62,7 @@ function closeMenu() {
 }
 
 function dismissWithKeyboard() {
-  const opener = menuOpener;
+  const opener = menuOpener ?? props.editor?.querySelector<HTMLElement>('[role="textbox"]');
   closeMenu();
   opener?.focus({ preventScroll: true });
 }
@@ -77,16 +72,11 @@ function selectSkill(name: string) {
   closeMenu();
 }
 
-function selectMode(mode: 'default' | 'auto') {
-  emit('mode', mode);
-  closeMenu();
-}
-
 function handleKeydown(event: Event) {
   if (!(event instanceof KeyboardEvent)) return;
   if (!visible.value || event.isComposing || event.keyCode === 229) return;
   const target = event.target instanceof Element ? event.target : undefined;
-  if (target?.closest('.skillModes, .skillButton, .skillItem')) {
+  if (target?.closest('.skillButton, .skillItem')) {
     if (event.key === 'Escape') dismissWithKeyboard();
     return;
   }
@@ -104,20 +94,7 @@ function handleKeydown(event: Event) {
 }
 
 watch(filteredSkills, () => { activeIndex.value = 0; });
-watch(visible, (open, _previous, onCleanup) => {
-  const composer = menuRoot.value?.closest(".messageInput");
-  const conversation = composer?.closest(".agentConversation");
-  if (!open || !composer || !conversation) return;
-  const fitPopup = () => {
-    const room = composer.getBoundingClientRect().top - conversation.getBoundingClientRect().top;
-    popupHeight.value = Math.max(38, Math.floor(room - 16));
-  };
-  fitPopup();
-  const observer = new ResizeObserver(fitPopup);
-  observer.observe(conversation);
-  observer.observe(composer);
-  onCleanup(() => observer.disconnect());
-});
+const { style: popupStyle } = useComposerPopup(visible, () => menuRoot.value?.closest(".messageInput"));
 watch([visible, activeIndex, filteredSkills, loading, loadError], async () => {
   await nextTick();
   const editor = props.editor?.querySelector('[role="textbox"]');
@@ -153,12 +130,16 @@ watch([visible, () => props.directory], async ([open, directory], _previous, onC
   }
 });
 
-defineExpose({ handleKeydown, openMenu });
+defineExpose({ handleKeydown });
 </script>
 
 <style lang="scss" scoped>
 .skillMenu {
   flex-shrink: 0;
+
+  &.hideTrigger {
+    display: contents;
+  }
 
   .skillButton {
     width: 24px;
@@ -169,33 +150,13 @@ defineExpose({ handleKeydown, openMenu });
   .skillPopup {
     position: absolute;
     z-index: 20;
+    transition-property: background-color, border-color, box-shadow;
     right: 0;
     bottom: calc(100% + 8px);
     left: 0;
     overflow: auto;
 
     .skillSearch { margin-bottom: 6px; }
-    .skillModes {
-      display: grid;
-      gap: 4px;
-      margin-bottom: 8px;
-      button {
-        display: grid;
-        gap: 3px;
-        width: 100%;
-        padding: 9px 12px;
-        text-align: left;
-        font: inherit;
-        color: var(--el-text-color-primary);
-        border: 1px solid var(--el-border-color-light);
-        border-radius: var(--el-border-radius-base);
-        background: transparent;
-        cursor: pointer;
-        span { color: var(--el-text-color-secondary); font-size: 12px; }
-        &[aria-pressed="true"] { background: var(--el-color-primary-light-9); border-color: var(--el-color-primary); }
-      }
-    }
-
     .skillList {
       display: grid;
       gap: 4px;

@@ -18,9 +18,10 @@
       <div v-if="body.trim()" class="commands">
         <button type="button" :disabled="busy" @click="oneShot">作为一个镜头</button>
         <select v-model="modelId" aria-label="拆镜文本模型" :disabled="busy">
-          <option v-if="!models.length" value="">请先配置文本模型</option>
+          <option v-if="!modelId" value="">{{ models.length ? "请选择文本模型" : "请先配置文本模型" }}</option>
           <option v-for="item in models" :key="keyForModel(item)" :value="keyForModel(item)">{{ item.providerLabel }} · {{ item.label }}</option>
         </select>
+        <codexThinking v-model="thinkingLevel" :model="selectedModel" :disabled="busy" />
         <button type="button" :disabled="busy || !modelId" @click="split">AI 分场拆镜</button>
       </div>
       <p v-if="modelError && body.trim()" role="status">暂时无法读取拆镜文本模型：{{ modelError }}</p>
@@ -28,12 +29,30 @@
       <p v-if="error" role="alert">{{ error }}</p>
       <div v-if="draft" class="preview">
         <h3>导入预览</h3>
+        <p v-if="preview" class="assetSummary">{{ project.title }} / {{ episode.name }} · 新增 {{ preview.added }} 镜 · 更新 {{ preview.updated }} 镜</p>
+        <fieldset v-if="preview?.conflicts.length" class="conflicts">
+          <legend>两边都改过的内容</legend>
+          <p>默认保留故事板版本。勾选要采用的脚本修改。</p>
+          <div v-for="item in preview.conflicts" :key="item.key" class="conflictRow">
+            <label><input v-model="useScript" type="checkbox" :value="item.key" :disabled="item.locked" />{{ item.label }}</label>
+            <small v-if="item.locked">此时段已有画面或任务，保留故事板的时间安排。</small>
+            <details><summary>对照修改</summary><p>故事板 · {{ item.local || '（空）' }}</p><p>脚本 · {{ item.source || '（空）' }}</p></details>
+          </div>
+        </fieldset>
         <p v-if="draft.script" class="assetSummary">资产中心 {{ draft.script.assetCount }} 项 · {{ draft.script.addedAssets }} 项新增 · {{ draft.script.imageAssets }} 项可引用图片</p>
         <p v-if="draft.shortDramaTitle" class="assetSummary">短剧拆解 · {{ draft.shortDramaTitle }}</p>
         <details v-for="scene in draft.scenes" :key="scene.id" open>
           <summary>{{ scene.name }} · {{ scene.shots.length }} 镜</summary>
           <article v-for="shot in scene.shots" :key="shot.id">
             <strong>{{ shot.name }} · {{ shot.duration }} 秒<span v-if="draft.script"> · {{ shot.segments.length }} 格</span></strong>
+            <details v-if="draft.script && shot.segments.length">
+              <summary>镜内时段与资产</summary>
+              <p v-if="shot.scriptAssets?.length">出场资产 · {{ shot.scriptAssets.join('、') }}</p>
+              <details v-for="frame in shot.segments" :key="frame.id">
+                <summary>{{ frame.from }}–{{ frame.to }} 秒</summary>
+                <p>{{ [frame.scene, frame.shotSize, frame.camera, frame.dialogue, frame.note].filter(Boolean).join('\n') }}</p>
+              </details>
+            </details>
             <details v-if="shot.imagePrompt !== undefined">
               <summary>分镜图片提示词</summary><p>{{ shot.imagePrompt }}</p>
             </details>
@@ -51,7 +70,7 @@
     </div>
     <template #footer>
       <el-button @click="open = false">取消</el-button>
-      <el-button type="primary" :disabled="!draft || busy" @click="apply">添加到当前集</el-button>
+      <el-button type="primary" :disabled="!draft || busy" @click="apply">{{ draft?.script ? '应用到当前集' : '添加到当前集' }}</el-button>
     </template>
   </el-dialog>
 </template>
@@ -61,27 +80,37 @@ import { computed, onScopeDispose, ref, shallowRef, watch } from "vue";
 import { ElButton, ElDialog } from "element-plus";
 import axios from "axios";
 import { useNodeAi, type NodeAiModel } from "@lum/nodes-scaffold/nodeAi";
+import { defaultTextModel } from "@lum/node-shared/groupNodeModels";
+import { codexThinkingLevel } from "@lum/node-shared/useTextModel";
+import codexThinking from "@lum/node-shared/codexThinking";
 import { normalizeScriptDocument, composeScriptMarkdown } from "@lum/node-shared/scriptDocument";
 import type { DocumentNode, DocumentNodeOptions } from "../canvas/canvasFiles";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
-import { createBoardShot, type BoardAsset, type BoardProject } from "./boardProject";
+import { createBoardShot, type BoardAsset, type BoardEpisode, type BoardProject } from "./boardProject";
 import { importShortDramaDocument, importShotDocument, mentionedBoardAssetIds, parseImportedScenes, type BoardImport } from "./boardScriptSources";
+import { planScriptUpdate } from "./boardScriptSync";
 import { parseBoardReply } from "./boardTimelineModel";
 
 const open = defineModel<boolean>({ required: true });
 const props = defineProps<{
-  directory: string; assets: BoardAsset[]; project: BoardProject;
+  directory: string; assets: BoardAsset[]; project: BoardProject; episode: BoardEpisode;
+  initialSource?: { canvasPath: string; nodeId: string };
   readNodes: (directory: string, options?: DocumentNodeOptions) => Promise<DocumentNode[]>;
   readNode: (directory: string, canvasPath: string, id: string) => Promise<{label: string; outputs: {id: string;label: string;text: string}[]}>;
   flushNodes: () => Promise<void>;
 }>();
-const emit = defineEmits<{ apply: [draft: BoardImport] }>();
+const emit = defineEmits<{ apply: [draft: BoardImport, update?: ReturnType<typeof planScriptUpdate>] }>();
 const ai = useNodeAi();
 const models = shallowRef<NodeAiModel[]>([]), modelId = ref(""), modelError = ref("");
 const keyForModel = (model: NodeAiModel) => JSON.stringify([model.providerId, model.modelId]);
+const selectedModel = computed(() => models.value.find(item => keyForModel(item) === modelId.value));
+const thinkingLevel = ref<string>();
 const source = ref<"paste" | "canvas">("paste"), selectedKey = ref(""), nodes = shallowRef<DocumentNode[]>([]);
 const body = ref(""), sections = shallowRef<{title: string; text: string}[]>([]), sectionIndex = ref(0);
-const draft = shallowRef<BoardImport>(), scriptSource = shallowRef<{ raw: unknown; label: string }>(), error = ref(""), busy = ref(false), listing = ref(false);
+const draft = shallowRef<BoardImport>(), error = ref(""), busy = ref(false), listing = ref(false);
+const scriptSource = shallowRef<{ node: DocumentNode; path: string; raw: unknown; revision: string }>();
+const useScript = ref<string[]>([]);
+const preview = computed(() => draft.value?.script ? planScriptUpdate(props.episode, draft.value.scenes, new Set(useScript.value)) : undefined);
 const importNodeLabels = new Map([
   ["remote-scriptNode", ""], ["remote-shotScriptNode", "脚本节点 · "], ["remote-textNode", ""],
   ["remote-frameAnalysisNode", "短剧拆解 · "],
@@ -93,7 +122,7 @@ const describe = (e: unknown) => e instanceof Error ? e.message : String(e);
 function resetContent() {
   operation?.abort(); operation = undefined;
   selectedKey.value = ""; sections.value = []; sectionIndex.value = 0; body.value = ""; draft.value = undefined; scriptSource.value = undefined;
-  busy.value = false; error.value = "";
+  busy.value = false; error.value = ""; useScript.value = [];
 }
 function switchSource(next: typeof source.value) {
   if (source.value === next) return;
@@ -108,20 +137,28 @@ async function listNodes(request: number) {
   listing.value = true;
   try {
     const items = await props.readNodes(props.directory);
-    if (isCurrent()) nodes.value = items.filter(item => importNodeLabels.has(item.nodeType ?? "")
+    if (!isCurrent()) return;
+    nodes.value = items.filter(item => importNodeLabels.has(item.nodeType ?? "")
       && (item.nodeType !== "remote-frameAnalysisNode" || item.shortDramaArtifact));
+    const initial = props.initialSource;
+    if (initial) {
+      const node = nodes.value.find(item => item.nodeType === "remote-shotScriptNode" && item.canvasPath === initial.canvasPath && item.nodeId === initial.nodeId);
+      if (node) await selectNode(nodeKey(node));
+      else error.value = "当前工作区找不到这个脚本节点，请重新选择来源。";
+    }
   } catch (e) { if (isCurrent()) error.value = describe(e); }
   finally { if (isCurrent()) listing.value = false; }
 }
-watch([open, () => props.directory], async ([active]) => {
+watch([open, () => props.directory, () => props.project.id, () => props.episode.id], async ([active]) => {
   const epoch = ++session;
   resetContent(); source.value = "paste"; nodes.value = []; listing.value = false; modelError.value = "";
   if (!active) return;
+  if (props.initialSource) switchSource("canvas");
   try {
     const items = await ai.getModels();
     if (session !== epoch) return;
     models.value = items;
-    const item = items.find(m => keyForModel(m) === modelId.value) ?? items.find(m => m.isDefault) ?? items[0];
+    const item = selectedModel.value ?? defaultTextModel(items);
     modelId.value = item ? keyForModel(item) : "";
   } catch (e) { if (session === epoch) modelError.value = describe(e); }
 }, { immediate: true, flush: "sync" });
@@ -160,9 +197,12 @@ async function selectNode(key: string) {
         return;
       }
       if (node.nodeType === "remote-shotScriptNode") {
-        const raw = await files.readJson(root + "shots.json", signal); signal.throwIfAborted();
-        draft.value = importShotDocument(raw, props.project, node.label);
-        scriptSource.value = { raw, label: node.label };
+        const path = root + "shots.json";
+        const snapshot = await files.readTextSnapshot(path, { signal });
+        signal.throwIfAborted();
+        const raw: unknown = JSON.parse(snapshot.text);
+        draft.value = importShotDocument(raw, props.project, node.label, node);
+        scriptSource.value = { raw, revision: snapshot.revision, node, path };
         return;
       }
       const doc = normalizeScriptDocument(await files.readJson(root + "script.json", signal)); signal.throwIfAborted();
@@ -185,13 +225,14 @@ function oneShot() {
   error.value = "";
 }
 async function split() {
-  const model = models.value.find(item => keyForModel(item) === modelId.value);
+  const model = selectedModel.value;
   if (!model || !body.value.trim() || busy.value) return;
   operation?.abort();
   const controller = operation = new AbortController(), text = body.value;
   error.value = ""; busy.value = true; draft.value = undefined;
   try {
     const result = await ai.generate({ directory: props.directory, providerId: model.providerId, modelId: model.modelId,
+      thinkingLevel: codexThinkingLevel(model, thinkingLevel.value),
       prompt: text, signal: controller.signal, requireComplete: true,
       systemPrompt: '将用户提供的剧本按叙事顺序分场拆镜。保留人物、对白、@资产名称与动作连续性，给每镜生成可独立使用的中文视频提示词。不要添加新情节。只返回 JSON，结构为 {"scenes":[{"name":"场景名","shots":[{"name":"镜头名","duration":5,"prompt":"画面、动作、运镜和对白"}]}]}。duration 是大于 0 且不超过 60 的秒数。' });
     controller.signal.throwIfAborted();
@@ -200,14 +241,30 @@ async function split() {
   } catch (e) { if (!controller.signal.aborted) error.value = describe(e); }
   finally { if (!controller.signal.aborted) busy.value = false; }
 }
-function apply() {
+async function apply() {
   if (!draft.value || busy.value) return;
+  const script = scriptSource.value;
+  if (!script) { emit("apply", draft.value); open.value = false; return; }
+  const signal = (operation = new AbortController()).signal;
+  busy.value = true; error.value = "";
   try {
-    const script = scriptSource.value;
-    // 确认时根据最新资产版本重新匹配，预览期间的资产生成不会被旧快照覆盖。
-    emit("apply", script ? importShotDocument(script.raw, props.project, script.label) : draft.value);
+    await props.flushNodes();
+    const latest = await useWorkspaceFiles(props.directory).readTextSnapshot(script.path, { signal });
+    signal.throwIfAborted();
+    if (latest.revision !== script.revision) {
+      const raw: unknown = JSON.parse(latest.text);
+      draft.value = importShotDocument(raw, props.project, script.node.label, script.node);
+      scriptSource.value = { ...script, revision: latest.revision, raw };
+      useScript.value = [];
+      error.value = "预览期间脚本已修改。已读取新版，请核对后再应用。";
+      return;
+    }
+    const current = importShotDocument(script.raw, props.project, script.node.label, script.node);
+    const update = planScriptUpdate(props.episode, current.scenes, new Set(useScript.value));
+    emit("apply", current, update);
     open.value = false;
-  } catch (cause) { error.value = describe(cause); }
+  } catch (cause) { if (!signal.aborted) error.value = describe(cause); }
+  finally { if (!signal.aborted) busy.value = false; }
 }
 </script>
 
@@ -222,6 +279,9 @@ function apply() {
   textarea { resize: vertical; }
   [role="alert"] { color: var(--el-color-danger); margin: 0; }
   .preview { max-height: 34vh; overflow: auto; h3 { font-size: 14px; margin: 0 0 8px; } }
+  .conflicts { margin: 0 0 12px; border: 1px solid var(--el-border-color); border-radius: 6px; }
+  .conflictRow { margin: 8px 0; } .conflictRow p { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .conflicts label { display: flex; align-items: baseline; gap: 6px; }
   .assetSummary { margin: 0 0 8px; color: var(--lum-muted); }
   article { padding: 8px 12px; details { margin-top: 5px; } p { white-space: pre-wrap; margin: 4px 0; } }
 }

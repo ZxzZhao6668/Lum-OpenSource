@@ -97,6 +97,8 @@ export interface MediaModel {
   mode?: unknown;
   imageSizes?: string[];
   imageRatios?: string[];
+  /** 图片模型每次原生调用支持的张数上限，缺省按一张处理。 */
+  imageBatchMax?: number;
   mcpImageInputs?: { size: boolean; aspectRatio: boolean };
   durationResolutionMap?: { duration: number[]; resolution: string[] }[];
   audio?: boolean | "optional";
@@ -138,6 +140,7 @@ export interface MediaGenerationRequest {
   referenceOrder?: VideoReference[];
   ratio?: string;
   size?: string;
+  n?: number;
   resolution?: string;
   duration?: number;
   generateAudio?: boolean;

@@ -10,7 +10,7 @@
     mask-color="var(--el-mask-color-extra-light)" />
   <panel class="canvasControlsPanel" :class="{ sidebarOpen: sidebarVisible }" position="bottom-left">
     <el-card class="canvasControlsCard" shadow="never" :bodyStyle="{ padding: '2px 4px' }">
-      <div class="canvasControls">
+      <div class="canvasControls" role="group" aria-label="画布工具">
         <el-tooltip :showArrow="false" :content="sidebarVisible ? '收起资产管理' : '打开资产管理，查看画布上的全部节点'" placement="top" :hideAfter="0" :enterable="false" :triggerKeys="[]">
           <el-button
             class="toolButton sidebarButton"
@@ -19,7 +19,7 @@
             :aria-pressed="sidebarVisible"
             aria-label="资产管理"
             @click="sidebarVisible = !sidebarVisible">
-            <icon-layout-sidebar :size="18" /><span>资产管理</span>
+            <icon-layout-sidebar :size="18" /><span class="sidebarLabel">资产管理</span>
           </el-button>
         </el-tooltip>
         <el-tooltip :showArrow="false" :content="assetsVisible ? '关闭素材库' : '打开素材库'" placement="top" :hideAfter="0" :enterable="false" :triggerKeys="[]">
@@ -100,7 +100,7 @@
             <el-popover v-model:visible="zoomMenuVisible" trigger="click" placement="top-start" :width="216">
               <template #reference>
                 <el-button
-                  class="toolButton"
+                  class="toolButton zoomButton"
                   text
                   aria-label="缩放菜单"
                   @wheel.stop.prevent="$event.deltaY && applyZoom(Math.min(800, Math.max(20, zoomPercent - Math.sign($event.deltaY))))">
@@ -241,12 +241,25 @@ async function undoArrange() {
   .canvasMiniMap.sidebarOpen.vue-flow__minimap { bottom: 92px; }
 }
 
+.canvasControlsPanel.vue-flow__panel { max-width: calc(100% - 30px); }
 .canvasControlsCard { height: 34px; box-sizing: border-box; }
+
+@container canvasWorkspace (max-width: 720px) {
+  .canvasControlsPanel.sidebarOpen.vue-flow__panel,
+  .canvasMiniMap.sidebarOpen.vue-flow__minimap { left: 0; }
+}
+@container canvasWorkspace (max-width: 390px) {
+  .canvasControls .sidebarButton .sidebarLabel { display: none; }
+  .canvasControls .toolButton.sidebarButton { padding-inline: 4px; }
+}
 
 .canvasControls {
   display: flex;
   align-items: center;
   gap: 2px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  overscroll-behavior-x: contain;
 
   .toolTrigger {
     display: inline-flex;
@@ -260,6 +273,10 @@ async function undoArrange() {
     padding: 0;
     font-size: 12px;
     font-variant-numeric: tabular-nums;
+
+    &.zoomButton { width: 42px; }
+    &[aria-pressed="true"] { color: var(--lum-link); background: var(--lum-accent-soft); }
+    &:focus-visible { outline: 2px solid var(--lum-link); outline-offset: -2px; }
 
     &.sidebarButton {
       width: auto;

@@ -71,9 +71,12 @@ async function saveCopy() {
   width: 100%;
   height: 100%;
   min-height: 0;
-  background: var(--el-bg-color);
+  color: var(--studio-ink);
+  background: var(--studio-paper);
   .extError {
     display: flex;
+    flex-wrap: wrap;
+    gap: 6px 12px;
     align-items: center;
     justify-content: space-between;
     padding: 8px 12px;
@@ -81,9 +84,54 @@ async function saveCopy() {
     background: var(--el-color-danger-light-9);
     font-size: 12px;
     overflow-wrap: anywhere;
-    .errorActions { display: flex; flex-shrink: 0; flex-wrap: wrap; }
+    .errorActions { display: flex; max-width: 100%; flex-wrap: wrap; }
   }
   .extensionNotice { padding: 6px 12px; color: var(--el-color-warning); font-size: 12px; }
-  .extContent { flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
+  .extContent {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+    --el-mask-color: var(--studio-pane);
+    :deep(.textDocument), :deep(.markdownEditor) {
+      --el-bg-color-overlay: transparent;
+      --el-text-color-primary: var(--studio-ink);
+      --el-text-color-regular: var(--studio-ink);
+      --el-text-color-secondary: var(--studio-muted);
+      --el-border-color-lighter: var(--studio-line);
+      --el-fill-color-light: var(--studio-soft);
+      --el-color-primary-light-9: var(--studio-tint);
+      --el-color-primary: var(--studio-accent);
+      caret-color: var(--studio-accent);
+      .modeToolbar, .textToolbar {
+        min-height: 42px;
+        padding: 6px 16px;
+        align-items: center;
+        gap: 4px;
+        .el-button {
+          margin: 0;
+          height: 28px;
+          color: var(--studio-muted);
+          &:hover, &[aria-pressed="true"] { background: var(--studio-tint); color: var(--studio-accent); }
+        }
+      }
+      .textEditor, .sourceEditor {
+        padding-inline: clamp(16px, 4%, 52px);
+        border-radius: 0;
+        &:focus-visible { box-shadow: inset 0 0 0 2px var(--studio-tint); }
+      }
+      .editorBody {
+        padding: 32px clamp(16px, 5%, 60px) 64px;
+        .tiptap {
+          max-width: 820px;
+          margin-inline: auto;
+          line-height: 1.9;
+          font-size: 16px;
+          color: var(--studio-ink);
+          h1, h2, h3 { letter-spacing: .02em; text-wrap: pretty; }
+        }
+      }
+    }
+  }
 }
 </style>

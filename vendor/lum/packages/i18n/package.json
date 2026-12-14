@@ -3,6 +3,12 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
+  "imports": {
+    "#catalogs": {
+      "browser": "./src/browserCatalogs.ts",
+      "default": "./src/catalogs.ts"
+    }
+  },
   "exports": {
     ".": "./src/index.ts",
     "./vue": "./src/vue.ts",

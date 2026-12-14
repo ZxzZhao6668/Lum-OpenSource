@@ -3,7 +3,7 @@
     <template #reference>
       <el-button class="settingsButton" text size="small" :disabled="disabled" :aria-expanded="settingsVisible" aria-label="图片生成设置">
         <span v-if="/^\d+:\d+$/.test(ratio)" class="ratioShape" :style="ratioStyle(ratio)" aria-hidden="true" />
-        <span>{{ [ratio, size, model?.mcpImageInputs ? "" : "1张"].filter(Boolean).join(" · ") || "图片参数" }}</span>
+        <span>{{ [ratio, size, `${count}张`].filter(Boolean).join(" · ") || "图片参数" }}</span>
         <component :is="settingsVisible ? IconChevronDown : IconChevronUp" :size="14" aria-hidden="true" />
       </el-button>
     </template>
@@ -23,6 +23,10 @@
       <el-radio-group v-model="size" class="sizeOptions" :disabled="disabled" aria-label="图片分辨率">
         <el-radio-button v-for="item in sizes" :key="item" :value="item">{{ item }}</el-radio-button>
       </el-radio-group>
+      <p v-if="model?.providerId === 'lum-codex'" class="resolutionHint">
+        {{ size === "自动" ? "自动保留原图，指定档位由 Lum 本地等比缩放。" : `本地等比缩放至长边 ${codexEdges[size]} 像素，不增加原图细节。` }}
+        比例仅作构图提示。
+      </p>
       <div class="sectionLabel">比例</div>
       <div class="ratioOptions" role="group" aria-label="图片比例">
         <el-button
@@ -40,6 +44,12 @@
         </el-button>
       </div>
       </template>
+      <template v-if="allowBatch">
+        <div class="sectionLabel countLabel">生成张数</div>
+        <el-radio-group v-model="count" class="sizeOptions" :disabled="disabled" aria-label="生成张数">
+          <el-radio-button v-for="n in 4" :key="n" :value="n">{{ n }} 张</el-radio-button>
+        </el-radio-group>
+      </template>
       <modelForm v-model="other" :rules="model?.rules" :disabled="disabled" />
     </div>
   </el-popover>
@@ -52,10 +62,12 @@ import { IconChevronDown, IconChevronUp } from "@tabler/icons-vue";
 import type { NodeMediaModel } from "@lum/nodes-scaffold/runtime";
 import modelForm from "@lum/node-shared/modelForm";
 
-defineProps<{ sizes: string[]; ratios: string[]; model?: NodeMediaModel; disabled?: boolean }>();
+defineProps<{ sizes: string[]; ratios: string[]; model?: NodeMediaModel; disabled?: boolean; allowBatch: boolean }>();
 const settingsVisible = ref(false);
+const codexEdges: Record<string, number> = { "1K": 1024, "2K": 2048, "4K": 3840 };
 const size = defineModel<string>("size", { required: true });
 const ratio = defineModel<string>("ratio", { required: true });
+const count = defineModel<number>("count", { required: true });
 const other = defineModel<Record<string, unknown>>("other", { required: true });
 
 function ratioStyle(value: string) {
@@ -88,6 +100,13 @@ function ratioStyle(value: string) {
     font-weight: 500;
   }
 
+  .countLabel { margin-top: 12px; }
+  .resolutionHint {
+    margin: -6px 0 12px;
+    color: var(--el-text-color-secondary);
+    font-size: 12px;
+    line-height: 1.5;
+  }
   .sizeOptions {
     display: flex;
     gap: 8px;

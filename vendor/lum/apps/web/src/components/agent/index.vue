@@ -4,6 +4,7 @@
       :key="conversationKey"
       :name="name"
       :history="history"
+      :codexChat="!!codexCanvasId"
       :sessionFile="sessionFile"
       :parentFile="selectedConversation?.parentFile"
       :subAgents="selectedConversation?.subAgents"
@@ -26,8 +27,13 @@
       :active="visible && item.key === conversationKey"
       :initialSession="item.session"
       :initialModel="item.initialModel"
+      :codexCanvasId="codexCanvasId"
+      :canvasCodex="!!canvasId && !item.parentFile"
+      :preferredModel="item.key === conversationKey && !item.parentFile ? preferredModel : undefined"
+      @selectModel="emit('selectModel', $event)"
       :sessionFile="item.file"
       :disabled="loading || !initialized"
+      :historyFailed="!loading && !initialized"
       :branchingId="branchingId"
       @session="setSessionFile(item, $event)"
       @branch="newConversation({ file: item.file, message: $event })"
@@ -37,11 +43,11 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch, type ComponentPublicInstance } from "vue";
+import { computed, inject, nextTick, onBeforeUnmount, ref, watch, type ComponentPublicInstance } from "vue";
 import axios from "axios";
 import { translate } from "@lum/i18n/vue";
 import { ElMessage } from "element-plus";
-import { modelChoices } from "@/stores/settings";
+import { codexTextModels, modelChoices } from "@/stores/settings";
 import { useWorkspaceStore } from "@/stores/workspace";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 import { stopAgent } from "@/lib/agentControl";
@@ -50,7 +56,10 @@ import type { AgentConversation, AgentHistory, AgentMessage } from "./types";
 import type { AgentEvent, AgentMention, AgentSubAgent } from "@lum/server/agent/types";
 import agentMenu from "./menu.vue";
 import conversation from "./conversation.vue";
+import { agentSessionScope, codexDraftKey, readConversation } from "./canvasCodex";
 
+const props = defineProps<{ suspended?: boolean; canvasId?: string; codexCanvasId?: string; preferredModel?: string }>();
+const emit = defineEmits<{ selectModel: [value: string] }>();
 const visible = defineModel<boolean>({ default: false });
 type OpenConversation = { key: number; name: string; file?: string; parentFile?: string; runId?: string; retiredRunIds: Set<string>; subAgents: AgentSubAgent[]; session: AgentConversation | null; initialModel?: string };
 // ACT: 会话实例保留到工作区关闭，让切换后的回复继续接收流式内容。
@@ -65,6 +74,12 @@ const name = computed(() => {
 const sessionFile = computed(() => selectedConversation.value?.file);
 const workspaceStore = useWorkspaceStore();
 let projectDirectory = workspaceStore.project?.directory;
+const codexSessionKey = computed(() => props.codexCanvasId && workspaceStore.project?.directory
+  ? "lum.canvasAgent.session." + JSON.stringify([workspaceStore.project.directory, props.codexCanvasId]) : undefined);
+watch(sessionFile, file => {
+  if (!file || !codexSessionKey.value) return;
+  try { localStorage.setItem(codexSessionKey.value, file); } catch { /* 存储不可用时仍可在本页切换对话。 */ }
+}, { flush: "sync" });
 const history = ref<AgentHistory[]>([]);
 const loading = ref(false);
 const branchingId = ref<string>();
@@ -73,6 +88,7 @@ const initialized = ref(false);
 let requestId = 0;
 let nextConversationKey = 0;
 const conversationRefs = new Map<number, InstanceType<typeof conversation>>();
+const drafts = inject<Map<string, unknown> | undefined>("codexDrafts", undefined);
 const pendingEvents = new Map<number, AgentEvent[]>();
 
 function showConversation(session: AgentConversation | null, activate = true) {
@@ -162,8 +178,8 @@ function backToParent() {
 }
 
 function updateConversationName(item: OpenConversation, prompt: string) {
-  if (item.name !== "新对话") return;
-  item.name = prompt.slice(0, 80);
+  if (!props.codexCanvasId && item.name !== "新对话") return;
+  item.name = prompt.slice(0, props.codexCanvasId ? 60 : 80);
   const entry = history.value.find(entry => entry.file === item.file);
   if (entry) entry.name = item.name;
 }
@@ -186,7 +202,7 @@ function setConversationRun(item: OpenConversation, runId: string) {
 }
 
 async function newConversation(source?: { file?: string; message: AgentMessage }) {
-  if (loading.value || historyLoading.value) return;
+  if (loading.value || historyLoading.value || (source && props.codexCanvasId)) return;
   const directory = workspaceStore.project?.directory;
   if (!directory) return ElMessage.warning("请先打开项目");
   if (source && (!source.file || !(source.message.entryId || source.message.replyTo))) return ElMessage.warning("消息尚未保存，请稍后创建分支");
@@ -197,12 +213,13 @@ async function newConversation(source?: { file?: string; message: AgentMessage }
   loading.value = true;
   try {
     const { data } = await axios.post<{ code: number; data: AgentConversation; message?: string }>(source ? "/api/agent/branch" : "/api/agent/create", {
-      directory,
+      ...agentSessionScope(directory, props.codexCanvasId),
       ...(source ? { sessionFile: source.file, ...(source.message.entryId ? { entryId: source.message.entryId } : { replyTo: source.message.replyTo }) } : {}),
     }, { headers: { "x-lum-workspace": "1" } });
     if (data.code !== 200) throw new Error(data.message || errorMessage);
     if (currentRequest !== requestId) return;
     const session = data.data;
+    if (props.codexCanvasId && (session.providerId !== "lum-codex" || !session.file)) throw new Error(errorMessage);
     history.value.unshift({ file: session.file, name: session.name, modified: new Date().toISOString(), messageCount: session.messages.length });
     showConversation(session).initialModel = initialModel;
     initialized.value = true;
@@ -218,32 +235,54 @@ async function newConversation(source?: { file?: string; message: AgentMessage }
   }
 }
 
-async function readConversation(directory: string, file: string) {
-  const { data } = await axios.get<{ code: number; data: AgentConversation; message?: string }>("/api/agent/get", {
-    params: { directory, sessionFile: file }, headers: { "x-lum-workspace": "1" },
-  });
-  if (data.code !== 200) throw new Error(data.message || "读取对话失败");
-  return data.data;
+// 首次默认会话只在发送后才出现在服务端列表。由当前画布的已保存会话还原其默认文件名。
+function includeDefaultDraft(directory: string) {
+  const file = history.value[0]?.file.replace(/-[a-f0-9]{32}\.jsonl$/, ".jsonl");
+  if (!file || history.value.some(item => item.file === file)) return;
+  const open = conversations.value.find(item => item.file === file);
+  if (open ? conversationRefs.get(open.key)?.hasDraft() : drafts?.has(codexDraftKey(directory, file))) {
+    history.value.push({ file, name: "未发送草稿", modified: new Date().toISOString(), messageCount: 0 });
+  }
 }
 
 async function loadHistory(openLatest = false) {
   const directory = workspaceStore.project?.directory;
+  const canvasId = props.codexCanvasId;
   if (!directory || loading.value || historyLoading.value) return;
   const currentRequest = ++requestId;
   historyLoading.value = true;
   loading.value = openLatest;
   try {
     const { data } = await axios.get<{ code: number; data: AgentHistory[]; message?: string }>("/api/agent/list", {
-      params: { directory }, headers: { "x-lum-workspace": "1" },
+      params: agentSessionScope(directory, canvasId), headers: { "x-lum-workspace": "1" },
     });
     if (data.code !== 200) throw new Error(data.message || "读取历史对话失败");
     if (currentRequest !== requestId) return;
     history.value = data.data;
-    // 首条回复结束前会话可能尚未落盘，仍允许从历史菜单切回。
-    for (const item of conversations.value) if (item.file) setSessionFile(item, item.file);
+    if (canvasId) includeDefaultDraft(directory);
+    for (const item of conversations.value) {
+      if (!item.file) continue;
+      if (canvasId) {
+        const entry = history.value.find(entry => entry.file === item.file);
+        if (entry) item.name = entry.name;
+      } else {
+        // 普通会话的首条回复结束前可能尚未落盘，仍允许从历史菜单切回。
+        setSessionFile(item, item.file);
+      }
+    }
     if (openLatest) {
-      const session = !workspaceStore.pendingAgentMessage && data.data[0] ? await readConversation(directory, data.data[0].file) : null;
+      let file = history.value[0]?.file;
+      if (codexSessionKey.value) {
+        try {
+          const saved = localStorage.getItem(codexSessionKey.value);
+          if (saved && history.value.some(entry => entry.file === saved)) file = saved;
+        } catch { /* 存储不可用时使用最近对话。 */ }
+      }
+      // 没有记录时，Codex 仍从服务端取得当前画布可直接发送的默认空会话。
+      const session = canvasId || (file && !workspaceStore.pendingAgentMessage)
+        ? await readConversation({ directory, canvasId, sessionFile: file }) : null;
       if (currentRequest !== requestId) return;
+      if (canvasId) conversations.value = [];
       showConversation(session);
       initialized.value = true;
     }
@@ -268,7 +307,7 @@ async function selectConversation(file: string) {
   const currentRequest = ++requestId;
   loading.value = true;
   try {
-    const session = await readConversation(directory, file);
+    const session = await readConversation({ directory, canvasId: props.codexCanvasId, sessionFile: file });
     if (currentRequest !== requestId) return;
     showConversation(session);
     initialized.value = true;
@@ -280,6 +319,7 @@ async function selectConversation(file: string) {
 }
 
 async function renameConversation(file: string, value: string) {
+  if (props.codexCanvasId) return;
   const directory = workspaceStore.project?.directory;
   const item = history.value.find(item => item.file === file);
   const nextName = value.trim();
@@ -307,6 +347,7 @@ async function renameConversation(file: string, value: string) {
 }
 
 async function removeConversation(file: string) {
+  if (props.codexCanvasId) return;
   const directory = workspaceStore.project?.directory;
   if (!directory || loading.value || historyLoading.value || history.value.length <= 1 || !history.value.some(item => item.file === file)) return;
   if (!/^[\w-]+\.jsonl$/.test(file)) return ElMessage.error("对话文件名无效");
@@ -409,7 +450,7 @@ async function openFeedbackAgent() {
 defineExpose({ getSelectedModel: () => conversationRefs.get(conversationKey.value)?.getSelectedModel(), addNodeMention, openFeedbackAgent });
 function prepareNodeAgent(event: Event) {
   const detail = (event as CustomEvent).detail;
-  if ((detail?.scope !== "lum.previs" && detail?.scope !== "toonflow.previs") || detail.directory !== projectDirectory || detail.prepare) return;
+  if (props.suspended || (detail?.scope !== "lum.previs" && detail?.scope !== "toonflow.previs") || detail.directory !== projectDirectory || detail.prepare) return;
   prepareNodeTask ??= (async () => {
     if (workspaceStore.pendingAgentMessage) throw new Error("总 Agent 已有待发送任务，请等待处理后再生成预演修改");
     if (loading.value || historyLoading.value) await new Promise<void>((resolve,reject) => {
@@ -434,9 +475,14 @@ function prepareNodeAgent(event: Event) {
     if (detail.directory !== projectDirectory) throw new Error("项目已切换，请重新打开片场");
     const view = conversationRefs.get(conversationKey.value);
     if (!view) throw new Error("总 Agent 对话还未准备好，请重试");
-    if (typeof detail.model === "string") view.setSelectedModel(detail.model);
+    const current = view.getSelectedModel();
+    if (typeof detail.model === "string" && detail.model !== current) view.setSelectedModel(detail.model);
     detail.models = modelChoices.value.map(item => ({value:item.value,label:item.label + " · " + item.providerId}));
-    detail.selectedModel = view.getSelectedModel();
+    // 从 Codex 切到项目模型会重新挂载会话，旧视图尚未收到新选择。
+    const selected = detail.model ?? current;
+    const codex = props.codexCanvasId && codexTextModels.value.find(item => item.value === selected);
+    if (codex) detail.models.unshift({ value: codex.value, label: codex.label + " · 仅文字编排" });
+    detail.selectedModel = detail.models.some((item: { value: string }) => item.value === selected) ? selected : "";
   });
 }
 window.addEventListener("lum:agentNodePrepare", prepareNodeAgent);

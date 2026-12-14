@@ -5,6 +5,7 @@ import { isTypeCompatible, validateConnection, type NodeData } from "@lum/nodes-
 import { useNodeEvent } from "@lum/nodes-scaffold/nodeEvent";
 import { isNodeOutput, type NodeInputValue, type NodeMediaValue } from "@lum/nodes-scaffold/values";
 import type { MentionItem } from "x-sender";
+import { normalizeReferenceUses, type ReferenceUses } from "./referenceUse";
 
 export type ReferenceMention = MentionItem & { value: string; label?: string; dataType?: string; previewable?: boolean };
 export type MaterialMention = {
@@ -23,7 +24,7 @@ const audioAvatar = `data:image/svg+xml,${encodeURIComponent(audioIconElement.in
 render(null, audioIconElement);
 
 export function useNodeReferences(handleId = "in") {
-  const { id, node } = useNode<NodeData & { referenceOrder?: Record<string, string[]> }>();
+  const { id, node } = useNode<NodeData & { referenceOrder?: Record<string, string[]>; referenceUses?: ReferenceUses }>();
   const flow = useVueFlow();
   const { findNode, removeEdges } = flow;
   const selectNodeAsset = inject<((targetId: string, targetHandleId: string) => Promise<{ source: string; sourceHandle: string } | undefined>) | undefined>("selectNodeAsset", undefined);
@@ -31,6 +32,22 @@ export function useNodeReferences(handleId = "in") {
   onScopeDispose(() => { disposed = true; });
   const inputValues = ref<NodeInputValue[]>([]);
   const previews = ref(new Map<string, string>());
+  const referenceUses = computed({
+    get: () => normalizeReferenceUses(node.data.referenceUses),
+    set(value: ReferenceUses) {
+      if (Object.keys(value).length) node.data.referenceUses = value;
+      else delete node.data.referenceUses;
+    },
+  });
+  function imageReferenceSource(image: { path: string; mimeType: string }, input?: NodeInputValue, label?: string) {
+    // 拖动排序时跟随同一来源的图片，换图后不沿用旧图的要求。无连线的项目图、走位帧按用途区分。
+    return {
+      id: JSON.stringify([input?.source, input?.sourceHandle ?? label, image.path]),
+      image,
+      label: label || (input && findNode<NodeData>(input.source)?.data.label) || image.path.split(/[\\/]/).pop(),
+      src: input && previews.value.get(referenceKey(input)),
+    };
+  }
   const refList = computed({
     get() {
       const order = new Map(node.data.referenceOrder?.[handleId]?.map((key, index) => [key, index]));
@@ -120,7 +137,7 @@ export function useNodeReferences(handleId = "in") {
     ));
   }
 
-  return { refList, referenceMentions, materialMentions, selectMaterialReference, selectAssetReference, setReferencePreview, removeReference };
+  return { refList, referenceMentions, materialMentions, selectMaterialReference, selectAssetReference, setReferencePreview, removeReference, referenceUses, imageReferenceSource };
 }
 
 function referenceKey(item: { source: string; sourceHandle: string }) {

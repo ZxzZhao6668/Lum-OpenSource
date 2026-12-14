@@ -1,21 +1,22 @@
 <template>
-  <div class="shotTable">
+  <div class="shotTable originalLayout">
     <table>
       <colgroup>
-        <col style="width: 52px" /><col style="width: 70px" /><col /><col style="width: 84px" /><col style="width: 150px" /><col style="width: 200px" /><col style="width: 140px" /><col style="width: 150px" /><col style="width: 104px" /><col style="width: 56px" />
+        <col style="width: 52px" /><col style="width: 70px" /><col /><col style="width: 84px" /><col class="lensColumn" /><col style="width: 150px" /><col style="width: 200px" /><col style="width: 140px" /><col style="width: 150px" /><col style="width: 104px" /><col style="width: 56px" />
       </colgroup>
       <thead>
-        <tr><th>镜号</th><th>时长</th><th>画面描述</th><th>景别</th><th>光影氛围</th><th>对白·旁白</th><th>音效</th><th>运镜</th><th>最终提示词</th><th>操作</th></tr>
+        <tr><th>镜号</th><th>时长</th><th>画面描述</th><th>景别</th><th>摄影参数</th><th>光影氛围</th><th>对白·旁白</th><th>音效</th><th>运镜</th><th>最终提示词</th><th>操作</th></tr>
       </thead>
       <tbody>
         <tr v-for="(shot, index) in document.shots" :key="shot.id" :style="{ background: shot.color || undefined }">
-          <td class="index">{{ index + 1 }}</td>
+          <td class="index">{{ index + 1 }}<button type="button" class="directorLink" :class="{ready: shot.direction}" @click="emit('direct', shot.id)">{{ shot.directionDraft ? '草稿' : shot.direction ? '已用' : '导演' }}</button></td>
           <td class="editable" @click="edit($event, shot, 'duration')">{{ shot.duration }}s</td>
           <td class="editable description" @click="edit($event, shot, 'description')">
             <template v-for="(part, partIndex) in descriptionParts(shot.description)" :key="partIndex"><span v-if="part.asset" class="mention">@{{ part.text }}</span><template v-else>{{ part.text }}</template></template>
             <span v-if="!shot.description" class="placeholder">点击填写画面描述</span>
           </td>
-          <td class="editable" @click="edit($event, shot, 'shotSize')">{{ shot.shotSize }}</td>
+          <td class="editable" @click="edit($event, shot, 'shotSize')">{{ shot.shotSize || "—" }}</td>
+          <td class="editable" @click="edit($event, shot, 'lens')">{{ shot.lens || "—" }}</td>
           <td class="editable" @click="edit($event, shot, 'lighting')">{{ shot.lighting || "—" }}</td>
           <td class="editable" @click="edit($event, shot, 'dialogues')">
             <p v-for="(line, lineIndex) in shot.dialogues" :key="lineIndex" class="dialogue"><b>{{ line.kind === "narration" ? "旁白" : line.speaker || "台词" }}：</b>{{ line.text }}</p>
@@ -47,9 +48,10 @@
     <el-popover :visible="!!editing" :virtualRef="editing?.element" virtualTriggering placement="bottom-start" :width="editing?.field === 'description' ? 460 : editing?.field === 'dialogues' ? 420 : 320" :showArrow="false">
       <div v-if="editing" class="cellEditor" @keydown.esc.stop="close">
         <template v-if="editing.field === 'duration'">
-          <el-input-number v-model="draft.duration" :min="1" :max="60" :step="1" size="small" /> 秒
+          <el-input-number v-model="draft.duration" :min="1" :max="document.mode === 'original' ? originalShotMaxDuration : 60" :step="1" size="small" /> 秒
         </template>
         <template v-else-if="editing.field === 'shotSize'">
+          <el-input v-if="document.mode === 'original'" v-model="draft.shotSize" type="textarea" :autosize="{ minRows: 2, maxRows: 8 }" aria-label="分时段景别" />
           <div class="choiceList"><el-check-tag v-for="size in shotSizes" :key="size" :checked="draft.shotSize === size" @change="draft.shotSize = size; save()">{{ size }}</el-check-tag></div>
         </template>
         <template v-else-if="editing.field === 'dialogues'">
@@ -86,11 +88,11 @@
 import { computed, nextTick, reactive, ref } from "vue";
 import { ElButton, ElCheckTag, ElDropdown, ElDropdownItem, ElDropdownMenu, ElInput, ElInputNumber, ElOption, ElPopover, ElSelect, ElTag } from "element-plus";
 import { IconDots, IconPlus, IconX } from "@tabler/icons-vue";
-import { cameraPresets, createShot, rowColors, shotSizes, type Shot, type ShotDocument } from "./shotData";
+import { cameraPresets, createShot, originalShotMaxDuration, rowColors, shotSizes, type Shot, type ShotDocument } from "./shotData";
 
-type Field = "duration" | "description" | "shotSize" | "lighting" | "dialogues" | "sound" | "camera";
+type Field = "duration" | "description" | "shotSize" | "lighting" | "dialogues" | "sound" | "camera" | "lens";
 const props = defineProps<{ document: ShotDocument }>();
-const emit = defineEmits<{ change: []; viewPrompt: [shotId: string] }>();
+const emit = defineEmits<{ change: []; direct: [id: string]; viewPrompt: [shotId: string] }>();
 const editing = ref<{ shot: Shot; field: Field; element: HTMLElement }>();
 const draft = reactive<Pick<Shot, Field>>({ duration: 5, description: "", shotSize: "", lighting: "", dialogues: [], sound: "", camera: "" });
 const textInput = ref<InstanceType<typeof ElInput>>();
@@ -112,7 +114,7 @@ function descriptionParts(text: string) {
 }
 function edit(event: MouseEvent, shot: Shot, field: Field) {
   const element = (event.currentTarget as HTMLElement);
-  Object.assign(draft, JSON.parse(JSON.stringify({ duration: shot.duration, description: shot.description, shotSize: shot.shotSize, lighting: shot.lighting, dialogues: shot.dialogues, sound: shot.sound, camera: shot.camera })));
+  Object.assign(draft, JSON.parse(JSON.stringify({ duration: shot.duration, description: shot.description, shotSize: shot.shotSize, lighting: shot.lighting, dialogues: shot.dialogues, sound: shot.sound, camera: shot.camera, lens: shot.lens ?? "" })));
   editing.value = { shot, field, element };
   void nextTick(() => textInput.value?.focus());
 }
@@ -167,6 +169,16 @@ function rowCommand(command: string, shot: Shot, index: number) {
     .dialogue { margin: 0 0 4px; }
   }
 
+  &.originalLayout {
+    table { min-width: 1240px; }
+    col:nth-child(3) { width: 25%; }
+    col:nth-child(4) { width: 8% !important; }
+    .lensColumn, col:nth-child(9) { width: 14% !important; }
+    td.editable { white-space: pre-line; overflow-wrap: anywhere; }
+  }
+  .directorLink { display: block; margin: 5px auto; border-radius: 5px; padding: 4px; border: 1px solid var(--el-border-color); background: var(--el-fill-color-light); color: var(--el-text-color-primary); font: inherit; font-size: 11px; cursor: pointer;
+    &:hover, &.ready { color: var(--el-color-primary); border-color: currentColor; }
+  }
   .addShot { margin-top: 12px; }
 }
 

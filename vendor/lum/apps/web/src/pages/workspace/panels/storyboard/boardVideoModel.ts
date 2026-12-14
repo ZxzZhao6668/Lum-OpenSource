@@ -1,4 +1,6 @@
 import type { NodeMediaModel, NodeVideoRequest } from "@lum/nodes-scaffold/nodeAi";
+import { normalizePerformance, type PerformanceDirection } from "@lum/node-shared/performance";
+import { validReferenceUses, type ReferenceUses } from "@lum/node-shared/referenceUse";
 import { isBoardAssetPath, type BoardAsset, type BoardShot } from "./boardProject";
 import { groupBoardAssetReferences } from "./boardAssetCatalog";
 
@@ -15,11 +17,18 @@ export type BoardVideoVersion = {
   mimeType?: string;
   message?: string;
   favorite?: boolean;
+  original?: string;
+  performance?: PerformanceDirection;
+  directionText?: string;
   request?: Omit<NodeVideoRequest, "directory" | "outputDirectory">;
 };
 export type BoardVideoWorkflow = "multi" | "first" | "both";
 export type BoardVideoState = {
+  performance?: PerformanceDirection;
+  referenceUses?: ReferenceUses;
   workflow?: BoardVideoWorkflow;
+  promptOverride?: string;
+  automaticModelSettings?: string;
   model: string;
   mode: string;
   resolution: string;
@@ -36,6 +45,9 @@ export type BoardVideoState = {
 export function createBoardVideoState(): BoardVideoState {
   return { model: "", mode: "", resolution: "", other: {}, generateAudio: true, versions: [] };
 }
+export function videoModelSettings(video: BoardVideoState) {
+  return JSON.stringify([video.model, video.mode, video.resolution, video.other]);
+}
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
@@ -44,6 +56,9 @@ function isVersion(v: unknown): v is BoardVideoVersion {
     && typeof v.prompt === "string" && typeof v.createdAt === "string" && typeof v.ratio === "string" && typeof v.modelLabel === "string"
     && ["pending", "ready", "failed", "interrupted"].includes(String(v.state))
     && (v.favorite === undefined || typeof v.favorite === "boolean")
+    && (v.original === undefined || typeof v.original === "string")
+    && (v.directionText === undefined || typeof v.directionText === "string")
+    && (v.performance === undefined || !!normalizePerformance(v.performance))
     && (v.message === undefined || typeof v.message === "string") && (v.duration === undefined || typeof v.duration === "number" && Number.isFinite(v.duration))
     && (v.resolution === undefined || typeof v.resolution === "string")
     && (v.request === undefined || isRecord(v.request) && typeof v.request.providerId === "string"
@@ -54,6 +69,9 @@ export function isBoardVideoState(value: unknown): value is BoardVideoState {
   return isRecord(value) && typeof value.model === "string" && typeof value.mode === "string" && typeof value.resolution === "string"
     && typeof value.generateAudio === "boolean" && isRecord(value.other) && Array.isArray(value.versions) && value.versions.every(isVersion)
     && new Set(value.versions.map(v => v.id)).size === value.versions.length
+    && (value.promptOverride === undefined || typeof value.promptOverride === "string")
+    && (value.automaticModelSettings === undefined || typeof value.automaticModelSettings === "string")
+    && (value.performance === undefined || !!normalizePerformance(value.performance)) && validReferenceUses(value.referenceUses)
     && (value.workflow === undefined || ["multi", "first", "both"].includes(String(value.workflow)))
     && (value.cardRefs === undefined || Array.isArray(value.cardRefs) && value.cardRefs.every(id => typeof id === "string"))
     && (value.cardFirst === undefined || typeof value.cardFirst === "string")

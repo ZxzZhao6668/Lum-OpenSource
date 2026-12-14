@@ -11,7 +11,7 @@ export type NodeAiModel = {
   providerLabel: string;
   modelId: string;
   label: string;
-  protocol: "openai-completions" | "openai-responses" | "anthropic-messages";
+  protocol: "openai-completions" | "openai-responses" | "anthropic-messages" | "lum-codex";
   contextWindow?: number;
   maxOutputTokens?: number;
   /** 模型可选的推理档位；为空表示不可调。 */
@@ -34,10 +34,11 @@ export type NodeImageRequest = {
   images?: { path: string; mimeType: string }[];
   ratio?: string;
   size?: string;
+  n?: number;
   other?: Record<string, unknown>;
 };
 export type NodeImageResult = { path: string; mimeType: string; mediaType: "image" };
-export type NodeVideoRequest = Omit<MediaGenerationRequest, "size"> & { directory: string; outputDirectory: string };
+export type NodeVideoRequest = Omit<MediaGenerationRequest, "size" | "n"> & { directory: string; outputDirectory: string };
 export type NodeVideoEditRequest = import("@lum/tools-scaffold/runtime").VideoEditRequest & { directory: string; outputDirectory: string };
 export type NodeVideoResult = { path: string; mimeType: string; mediaType: "video" };
 export type NodeMediaPriceRequest = (NodeImageRequest & { mediaType: "image" }) | (NodeVideoRequest & { mediaType: "video" }) | (NodeAudioRequest & { mediaType: "audio" });
@@ -50,6 +51,7 @@ export type NodeAiRequest = {
   prompt: string;
   systemPrompt?: string;
   requireComplete?: boolean;
+  maxResponseBytes?: number;
   /** 推理档位，取自所选模型的 reasoningLevels；不传则由模型决定。 */
   thinkingLevel?: string;
   directory?: string;
@@ -226,7 +228,7 @@ async function readModels<T>(url: string, signal: AbortSignal): Promise<T[]> {
   signal.throwIfAborted();
   let pending = modelCache.get(url);
   if (!pending) {
-    const request = fetch(url, { cache: "no-store" }).then(readResult<unknown[]>).catch(error => {
+    const request = fetch(url, { cache: "no-store", headers: { "x-lum-workspace": "1" } }).then(readResult<unknown[]>).catch(error => {
       if (modelCache.get(url) === request) modelCache.delete(url);
       throw error;
     });
@@ -255,10 +257,23 @@ async function requestModel(input: NodeAiRequest, context: Context, model: Model
   const stream = createAssistantMessageEventStream();
   try {
     signal.throwIfAborted();
-    const response = await fetch("/api/ai/generate", {
+    let response = await fetch("/api/ai/generate", {
       method: "POST", headers: { "Content-Type": "application/json", "x-lum-workspace": "1" },
       body: JSON.stringify({ providerId, modelId, context, directory, references, requireImageReferences, thinkingLevel }), signal,
     });
+    if (input.maxResponseBytes !== undefined && response.body) {
+      // 在解码 SSE 之前限制字节数，超大的单个事件也不会在页面累积到 JSON.parse。
+      const limit = input.maxResponseBytes;
+      let received = 0;
+      const bounded = response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+        transform(chunk, output) {
+          received += chunk.byteLength;
+          if (received > limit) throw new Error("模型返回的数据过大，已停止接收。可降低推理档位或更换文本模型后再试。");
+          output.enqueue(chunk);
+        },
+      }));
+      response = new Response(bounded, { headers: response.headers, status: response.status, statusText: response.statusText });
+    }
     if (!response.ok) await readResult(response);
     if (!response.body || !response.headers.get("content-type")?.includes("text/event-stream")) throw new Error("AI 未返回预期的 SSE 数据流，无法接收生成内容。");
     const reader = response.body.pipeThrough(new TextDecoderStream()).pipeThrough(new EventSourceParserStream()).getReader();

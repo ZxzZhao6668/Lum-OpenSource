@@ -1,4 +1,5 @@
 import useWorkspaceFiles from "@/lib/workspaceFiles";
+import { cameraMotionText } from "./boardCameraDirection";
 import { isBoardAssetPath } from "./boardProject";
 import type { BoardFrame } from "./boardTimelineModel";
 
@@ -19,17 +20,17 @@ export function boardCardHeading(frame: BoardFrame, index: number) {
     boardCardNumber(index),
     "时间 " + timecode(frame.from) + "–" + timecode(frame.to),
     "时长 " + Number((frame.to - frame.from).toFixed(3)) + " 秒",
-    "景别 " + (frame.shotSize?.trim() || "未指定"),
+    "景别 " + (frame.direction?.framing || frame.shotSize?.trim() || "未指定"),
   ];
 }
 
 export function boardCardRows(frame: BoardFrame) {
   return [
-    { label: "运镜", text: frame.camera.trim() || "未指定" },
-    { label: "镜头描述", text: frame.scene.trim() || "未填写" },
+    { label: "运镜", text: cameraMotionText(frame.direction) || frame.directing?.camera || frame.camera.trim() || "未指定" },
+    { label: "镜头描述", text: frame.directing?.video || frame.scene.trim() || "未填写" },
     { label: "台词", text: frame.dialogue.trim() || "无台词" },
-    { label: "备注", text: frame.note?.trim() || "无" },
-    ...(frame.cut.trim() ? [{ label: "切换", text: frame.cut.trim() }] : []),
+    { label: "备注", text: frame.directing?.sound || frame.note?.trim() || "无" },
+    ...((frame.directing?.continuity || frame.cut.trim()) ? [{ label: "切换", text: frame.directing?.continuity || frame.cut.trim() }] : []),
   ];
 }
 
@@ -92,9 +93,7 @@ export async function createBoardCardPng(directory: string, frame: BoardFrame, i
     const drawHeight = Math.round(picture.naturalHeight * scale);
     ctx.fillStyle = "#171b20";
     ctx.fillRect(margin, pictureTop, pictureWidth, pictureHeight);
-    ctx.filter = "grayscale(1)";
     ctx.drawImage(picture, (width - drawWidth) / 2, pictureTop + (pictureHeight - drawHeight) / 2, drawWidth, drawHeight);
-    ctx.filter = "none";
 
     let top = pictureTop + pictureHeight + 18;
     for (const { label, lines } of rows) {

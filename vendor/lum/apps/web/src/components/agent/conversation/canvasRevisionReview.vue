@@ -24,13 +24,13 @@
 <script setup lang="ts">
 import { computed, ref, watch, onBeforeUnmount } from "vue";
 import type { RevisionRow } from "../canvasRevision";
-const props = defineProps<{ rows: RevisionRow[]; disabled: boolean }>();
-const emit = defineEmits<{ close: []; running: [value: boolean] }>();
+const props = defineProps<{ rows: RevisionRow[]; disabled: boolean; codexChat?: boolean }>();
+const emit = defineEmits<{ close: []; running: [value: boolean]; applied: [row: RevisionRow, result: unknown] }>();
 const checked = ref<string[]>([]);
 const running = ref(false);
 let controller: AbortController | undefined;
 const pending = computed(() => props.rows.filter(row => row.status === "ready" && checked.value.includes(row.key)));
-watch(() => props.rows, rows => { checked.value = rows.map(row => row.key); }, { immediate: true });
+watch(() => props.rows, rows => { checked.value = rows.filter(row => !props.codexChat || !row.generation).map(row => row.key); }, { immediate: true });
 async function apply() {
   if (running.value || props.disabled) return;
   running.value = true;
@@ -50,8 +50,9 @@ async function apply() {
           Object.assign(row, updated, { status: "ready", error: "生成参数已更新，请核对素材和估价后再次确认。" });
           continue;
         }
-        await row.apply(controller.signal);
+        const result = await row.apply(controller.signal);
         row.status = "done";
+        emit("applied", row, result);
       }
       catch (cause) { failed.add(nodeId); row.status = "error"; row.error = cause instanceof Error ? cause.message : "执行失败，请核对节点后重新预览"; }
     }

@@ -9,6 +9,7 @@ export interface WorkspaceFiles {
   acquireUrl?(path: string, mimeType: string, revision?: string, maxBytes?: number): { url: Promise<string>; release(): void };
   reveal?(path: string): Promise<void>;
   readText(path: string): Promise<string>;
+  readWordText?(path: string, signal?: AbortSignal): Promise<string>;
   readTextSnapshot(path: string): Promise<{ text: string; revision: string; encoding: "utf-8" | "utf-8-bom" | "utf-16le" | "utf-16be" }>;
   writeTextSnapshot(path: string, text: string, snapshot: { revision: string; encoding: "utf-8" | "utf-8-bom" | "utf-16le" | "utf-16be" }): Promise<string>;
   readJson<T = unknown>(path: string): Promise<T>;

@@ -1,6 +1,10 @@
 import type { NodeImageRequest, NodeMediaModel } from "@lum/nodes-scaffold/nodeAi";
-import { adoptedRecord, belongsToCharacterSheet, type AssetEntry, type AssetMedia, type AssetRecord } from "./boardAssetCatalog";
-import type { BoardProject } from "./boardProject";
+import { referenceUsePrompt, type ReferenceSource } from "@lum/node-shared/referenceUse";
+import type { useFilmMemory } from "@lum/node-shared/useFilmMemory";
+import { cameraDirectionText, cameraGuideText, type CameraDirection } from "./boardCameraDirection";
+import { adoptedRecord, assetReferences, belongsToCharacterSheet, type AssetEntry, type AssetMedia, type AssetRecord, type AssetReference, type CameraCapture } from "./boardAssetCatalog";
+import type { ArtStyleId } from "@lum/node-shared/artStyle";
+import { boardArt, type BoardProject } from "./boardProject";
 
 function isStudioAsset(entry: AssetEntry) {
   return entry.kind === "character" || entry.kind === "look";
@@ -8,7 +12,7 @@ function isStudioAsset(entry: AssetEntry) {
 
 const studioRequirements = [
   "每个画格都使用均匀的纯白色（#FFFFFF）无缝影棚背景与白色地面，四周留明显白边。禁止黑底、灰底、渐变、纹理、场景、边框和文字。",
-  "大型漫射面光加柔和补光，光线均匀，肤色自然，低反差，面部五官和服装材质清晰。全身图只保留极浅的脚底接触阴影；禁止硬阴影、暗角、逆光、彩色灯光和电影调色。",
+  "在均匀柔光下清楚展示设定中的肤色、五官和服装材质。全身图只保留极浅的脚底接触阴影，保留角色本身的描边与明暗分色。避免暗角、逆光和彩色灯光。",
   "白底、柔光、画格数量和人物一致性是固定要求，优先于造型描述和参考图的背景光线。"
 ];
 
@@ -24,21 +28,49 @@ export function characterSheetGuidance(entry: AssetEntry) {
 }
 
 export const sceneOverviewGuidance = [
-  "交付一张横版、单画面、全幅连续的写实三维大场景鸟瞰图，供在总览图上选择摄影机位置和朝向。整个画面采用同一个斜上方视点、同一种透视和连续的空间比例。",
-  "外景用斜上方鸟瞰，像从低空航拍一个真实地点。完整呈现建筑、街路、河道、院落与出入口的相对位置。外景以及室内外混合场景中的建筑必须完整保留屋顶、屋檐和外墙。依据场景设定保留露天院落、天窗和明确存在的屋顶破损。",
-  "仅当场景明确以室内空间为主体时，可在总览中揭开妨碍观察室内布局的顶部和近侧墙，露出连续的地面、门窗、家具、通道和相邻房间。其他建筑保持完整。无法判断室内外时，默认保留屋顶。保留真实材质、光照和空间深度。",
+  "按作品美术设定交付一张横版、单画面、全幅连续的大场景鸟瞰图，供在总览图上选择摄影机位置和朝向。整个画面采用同一个斜上方视点、同一种透视和连续的空间比例。",
+  "外景用斜上方鸟瞰。完整呈现建筑、街路、河道、院落与出入口的相对位置。外景以及室内外混合场景中的建筑必须完整保留屋顶、屋檐和外墙。依据场景设定保留露天院落、天窗和明确存在的屋顶破损。",
+  "仅当场景明确以室内空间为主体时，可在总览中揭开妨碍观察室内布局的顶部和近侧墙，露出连续的地面、门窗、家具、通道和相邻房间。其他建筑保持完整。无法判断室内外时，默认保留屋顶。用与画风相符的材质、光照和层次交代空间深度。",
   "让可站立和走动的区域、建筑连接和通往下一空间的路线清晰。主体空间占据大部分画幅，边缘可留少量空位；室外自然地形和室内外轮廓都保持连贯。",
   "场景出现巨型主体时，在同一空间中保留能辨认大小的既有人物、建筑或地形。用真实遮挡、接触位置和远近透视交代体量。",
   "成图只包含这个地点的一张总览。禁止设定板、展示页、拼贴、多宫格、分栏、副图、平面图、立面图、示意图、标题栏、图例、注释、标签、箭头、角标、页框和水印。参考图只用于环境、结构、材质与风格；不得沿用参考图的版式或说明文字。",
 ].join("\n");
 
 export const cameraViewGuidance = [
-  "交付一张横版、单画面、满幅的写实电影场景图，视线从标记的摄影机位置朝向箭头目标，按给定焦段表现真实透视。",
-  "绿色框表示取景区域，橙点表示相机位置，箭头指向拍摄目标。带标记总览用于定位，局部图用于核对结构和材质。保留现场建筑、门窗、家具、光源以及前中后景的相对关系。",
-  "按真实建筑还原相机视野，恢复总览中为观察布局而隐藏的屋顶、天花板和墙面。相机从外部看到完整的建筑外观，从室内看到真实的天花板和围护结构；露天和破损结构按场景设定呈现。",
-  "巨型主体按焦段和取景范围选择完整轮廓或局部细节。保留自然可见的尺度参照，沿用同一总览的比例与方位。",
-  "成图只呈现相机所见。禁止复制总览图、揭顶剖视、版面拼图、取景框、箭头、文字、角标和水印。",
+  "从保存的摄影机位置生成一张符合成片美术设定的满幅画面。第一张参考图是片场定位图，橙点是摄影机所在的位置，箭头尖端是它看向的位置，绿框标出要拍摄的区域。",
+  "把镜头放在橙点所代表的现场位置，沿箭头建立新的视线。按照本镜要求的机位高度、俯仰角、画面左右关系和焦段，重新安排近处遮挡、地平线与远景，呈现指定主体和动作。箭头在参考图上的上下方向只表示图中位置。",
+  "依据参考图识别地标、材质和光线。只画从新机位确实可见的部分，室内恢复实际可见的天花板和墙面。成图是一张完整的新视角画面，不要裁切绿框、描摹参考图的透视或画出辅助标记。",
 ].join("\n");
+
+export function cameraSetupDescription(capture: CameraCapture) {
+  const percent = (value: number) => Math.round(value * 1000) / 10 + "%";
+  const location = ([x, y]: CameraCapture["point"]) => `距左 ${percent(x)}、距顶 ${percent(y)}`;
+  const [left, top, width, height] = capture.box;
+  const setup = capture.direction ? cameraDirectionText(capture.direction) + "\n" : `镜头焦段 ${capture.lens} mm。`;
+  return setup + `按总览定位：摄影机在${location(capture.point)}，拍向${location(capture.target)}。取景区域从${location([left, top])}到${location([left + width, top + height])}。`;
+}
+
+// 名称和实际提交顺序一致，首张始终是自动附带的机位定位图。
+export function cameraReferenceNames(references: AssetReference[]) {
+  const names = ["机位定位图"];
+  for (const reference of references) {
+    const base = reference.label?.replace(/[@＠]/gu, "").replace(/\s+/gu, " ").trim() || "参考图";
+    let name = base;
+    for (let suffix = 2; names.includes(name); suffix++) name = `${base}（${suffix}）`;
+    names.push(name);
+  }
+  return names;
+}
+
+export function replaceCameraMentions(prompt: string, names: string[], replace: (name: string, index: number) => string | undefined) {
+  const choices = names.map((name, index) => ({ name, index })).sort((a, b) => b.name.length - a.name.length);
+  return prompt.replace(/[@＠]([^@＠]*)/gu, (original, after: string) => {
+    const choice = choices.find(item => after.startsWith(item.name));
+    if (!choice) return original;
+    const replacement = replace(choice.name, choice.index);
+    return replacement === undefined ? original : replacement + after.slice(choice.name.length);
+  });
+}
 
 export function assetScaleGuidance(project: BoardProject, entry: AssetEntry) {
   const isOverview = entry.kind === "scene";
@@ -56,26 +88,63 @@ export function assetScaleGuidance(project: BoardProject, entry: AssetEntry) {
   ].filter(Boolean).join("\n");
 }
 
-export function assetGenerationInput(project: BoardProject, entry: AssetEntry) {
+function lookReferences(project: BoardProject, entry: AssetEntry) {
+  const parent = project.assetCatalog?.find(item => item.id === entry.parentId);
+  const original = adoptedRecord(parent);
+  const defaultLook = project.assetCatalog?.find(item => item.id === parent?.defaultChildId);
+  const originalViews = original && defaultLook?.records.find(record => belongsToCharacterSheet(record, original));
+  const viewRecord = originalViews ?? adoptedRecord(defaultLook);
+  return { viewRecord, first: viewRecord?.image ?? original?.image, portrait: viewRecord?.image && original?.image };
+}
+
+export function assetReferenceSources(project: BoardProject, entry: AssetEntry, model?: NodeMediaModel): ReferenceSource[] {
+  const look = entry.kind === "look" ? lookReferences(project, entry) : undefined;
+  const camera = entry.kind === "camera";
+  const offset = camera || look ? 2 : 1;
+  const sources: ReferenceSource[] = assetReferences(entry).map((image, index) => ({
+    id: image.path, image, number: index + offset, label: image.label,
+  }));
+  const first = camera ? entry.capture?.marked : look?.first;
+  if (first) sources.unshift({ id: first.path, image: first, label: camera ? "机位定位图" : "原角色参考", number: 1 });
+  const portrait = look?.portrait;
+  if (portrait && (!model || supportsImageInputs(model, sources.length + 1))) {
+    sources.push({ id: portrait.path, label: "原角色头像", image: portrait });
+  }
+  return sources;
+}
+
+export function assetGenerationInput(project: BoardProject, entry: AssetEntry, purpose: "draft" | "image" = "draft", model?: NodeMediaModel, override?: ArtStyleId) {
   const parent = project.assetCatalog?.find(item => item.id === entry.parentId);
   const adoptedParent = adoptedRecord(parent);
   const base = adoptedParent?.image;
   const usesStudio = isStudioAsset(entry);
+  const art = boardArt(project, override);
   const refs: AssetMedia[] = [];
-  const lines = usesStudio ? [entry.name, entry.prompt] : [project.stylePrompt, entry.name, entry.prompt];
+  const lines: string[] = [];
+  if (entry.kind !== "camera") {
+    if (!usesStudio) lines.push(art.prompt);
+    else if (art.prompt) lines.push("角色美术设定（只应用于角色造型和绘制方式，背景与布局遵循定妆表要求）：" + art.prompt);
+    lines.push(entry.name, entry.prompt);
+  }
   let portrait: AssetMedia | undefined;
   if (entry.kind === "camera") {
     const capture = entry.capture;
-    if (!base || !capture || capture.source !== adoptedParent.id) throw new Error("请在已采用的片场总览上重新取景");
+    if (!parent || !base || !capture || capture.source !== adoptedParent.id) throw new Error("请在已采用的片场总览上重新取景");
     refs.push(capture.marked);
-    lines.unshift(cameraViewGuidance);
-    lines.push("片场："+parent?.name+" "+parent?.prompt,
-      "归一化坐标（从左上角起）："+JSON.stringify({范围:capture.box,机位:capture.point,朝向目标:capture.target,焦段:capture.lens+" mm"}));
+    const names = cameraReferenceNames(assetReferences(entry));
+    const shotPrompt = purpose === "image"
+      ? replaceCameraMentions(entry.prompt, names, (name, index) => `第${index + 1}张参考图「${name}」`)
+      : entry.prompt;
+    // 总览提示词包含原摄影机的构图指令；同一地点由标记图定位。
+    lines.push("片场：" + parent.name + "。本镜拍摄要求：", entry.name, shotPrompt, cameraSetupDescription(capture), cameraViewGuidance);
+    if (names.length > 1) {
+      lines.push("补充参考：" + names.slice(1).map((name, i) => `第${i + 2}张「${name}」`).join("、") +
+        "。按本镜要求使用对应素材的外观与细节，拍摄位置、朝向和焦段仍以机位定位图和本镜描述为准。");
+    }
+    if (art.prompt) lines.push("作品美术设定（机位与构图以本镜为准）：", art.prompt);
   } else if (entry.kind === "look") {
     if (!parent || !base) throw new Error("请先为角色生成或导入定妆照");
-    const defaultLook = project.assetCatalog?.find(item => item.id === parent.defaultChildId);
-    const originalViews = defaultLook?.records.find(record => belongsToCharacterSheet(record, adoptedParent));
-    const viewRecord = originalViews ?? adoptedRecord(defaultLook);
+    const { viewRecord } = lookReferences(project, entry);
     const views = viewRecord?.image;
     if (!views && parent.defaultChildId !== entry.id) throw new Error("请先为原角色生成或导入默认妆造参考图");
     refs.push(views ?? base);
@@ -94,20 +163,40 @@ export function assetGenerationInput(project: BoardProject, entry: AssetEntry) {
   );
   else if (entry.kind === "scene") lines.unshift(sceneOverviewGuidance);
   else lines.push("制作单件影视道具定型参考图，清楚展示材质、结构与轮廓，纯净背景。");
+  if (art.follow) lines.push("保留资产的身份、形状和空间关系。原描述或参考图的表现技法与当前美术设定冲突时，按当前设定呈现。");
   if (usesStudio && !(entry.kind === "character" && entry.sheetOrientation === "portrait")) lines.push(...studioRequirements);
   if (entry.kind === "scene" || entry.kind === "camera") {
     lines.push(assetScaleGuidance(project, entry));
-    lines.push("剧本、参考图和风格描述用于还原实际地点、建筑、时代、材质与光照。屋顶、墙体与取景方式遵循开头对应的总览或机位规则。全幅只输出一张连续空间画面。");
+    if (entry.kind === "scene") lines.push("剧本、参考图和风格描述用于还原实际地点、建筑、时代、材质与光照。屋顶、墙体与取景方式遵循开头对应的总览规则。全幅只输出一张连续空间画面。");
   }
-  if (entry.reference) refs.push(entry.reference);
+  for (const { path, mimeType } of assetReferences(entry)) refs.push({ path, mimeType });
+  const uses = referenceUsePrompt(assetReferenceSources(project, entry, model), entry.referenceUses);
+  if (uses) {
+    lines.push(uses);
+    if (entry.kind === "camera") lines.push("图 1 的机位与朝向标记仍用于定位。图像外观按指定用途取舍。");
+    if (usesStudio) lines.push("按指定用途取舍参考图的外观，保留本任务规定的影棚背景、版式、视角和站姿。");
+  }
   return { prompt: lines.filter(Boolean).join("\n"), refs, portrait };
 }
 
-function supportsImageInputs(model: NodeMediaModel, count: number) {
+export function supportsImageInputs(model: NodeMediaModel, count: number) {
   return !model.mode?.length || model.mode.some(rule => (Array.isArray(rule) ? rule : [rule]).some(mode =>
     (mode === "text" && count === 0) || (mode === "singleImage" && count === 1) || (mode === "multiReference" && count > 0) ||
     (/^imageReference:\d+$/.test(mode) && count > 0 && count <= Number(mode.split(":")[1]))
   ));
+}
+
+export function supportsCameraGuide(model: NodeMediaModel | undefined, count: number) {
+  return !!model?.mode?.length && supportsImageInputs(model, count + 1);
+}
+
+export function prepareDirectedImage(request: NodeImageRequest, model: NodeMediaModel, direction: CameraDirection | undefined,
+  append: ReturnType<typeof useFilmMemory>["append"], match: string, target: string, skipArt = false) {
+  const count = request.images?.length ?? 0;
+  const guide = direction?.guide && supportsCameraGuide(model, count) ? direction : undefined;
+  const prompt = guide ? request.prompt + "\n" + cameraGuideText(count + 1) : request.prompt;
+  request.prompt = append(prompt, "media", match, model.modelId, target, skipArt);
+  return { request, guide };
 }
 
 export type AssetImageSettings = { ratio?: string; size?: string; count?: number };
@@ -121,12 +210,14 @@ function isLandscapeRatio(value: string) {
 }
 
 const pixelDimensions = /^(\d+)\s*[x×*]\s*(\d+)$/i;
-function isCharacterSheetSize(value: string, ratio: string) {
+export function fitsBoardImageRatio(value: string, ratio: string) {
   const dimensions = pixelDimensions.exec(value.trim());
   if (!dimensions) return true;
   const width = Number(dimensions[1]), height = Number(dimensions[2]);
   // 一些模型的固定分辨率会按像素对齐，实际比例略有偏差。
-  const target = ratio === "9:16" ? 9 / 16 : 16 / 9;
+  const parts = /^(\d+):(\d+)$/.exec(ratio);
+  if (!parts) return true;
+  const target = Number(parts[1]) / Number(parts[2]);
   return height > 0 && Math.abs(width / height / target - 1) <= 0.02;
 }
 
@@ -134,7 +225,7 @@ export function assetImageOptions(entry: AssetEntry, model: NodeMediaModel): { r
   const sizes = [...new Set(model.imageSizes)];
   if (isStudioAsset(entry)) {
     const ratio = characterSheetRatio(entry);
-    const compatibleSizes = sizes.filter(value => isCharacterSheetSize(value, ratio));
+    const compatibleSizes = sizes.filter(value => fitsBoardImageRatio(value, ratio));
     const supported = model.imageRatios?.length ? model.imageRatios.includes(ratio) : !sizes.length || compatibleSizes.length > 0;
     return { ratios: supported ? [ratio] : [], sizes: compatibleSizes, defaultRatio: supported ? ratio : undefined };
   }
@@ -147,15 +238,11 @@ export function assetImageOptions(entry: AssetEntry, model: NodeMediaModel): { r
   return { ratios, sizes, defaultRatio };
 }
 
-export function createAssetImageRequest(project: BoardProject, entry: AssetEntry, model: NodeMediaModel, directory: string, settings: AssetImageSettings = {}): NodeImageRequest {
+export function createAssetImageRequest(project: BoardProject, entry: AssetEntry, model: NodeMediaModel, directory: string, settings: AssetImageSettings = {}, override?: ArtStyleId): NodeImageRequest {
   if (!entry.name.trim() || (entry.kind !== "camera" && !entry.prompt.trim())) throw new Error(entry.kind==="camera" ? "请填写机位名称" : "请填写名称和提示词");
-  const { prompt, refs, portrait } = assetGenerationInput(project, entry);
-  if (entry.kind === "camera" && entry.capture) {
-    if (entry.capture.crop && supportsImageInputs(model, refs.length + 1)) refs.splice(1, 0, entry.capture.crop);
-    else refs[0] = entry.capture.composite ?? entry.capture.marked;
-  }
+  const { prompt, refs, portrait } = assetGenerationInput(project, entry, "image", model, override);
   if (portrait && supportsImageInputs(model, refs.length + 1)) refs.push(portrait);
-  if (!supportsImageInputs(model, refs.length)) throw new Error("所选模型不支持当前参考图数量，请更换图片模型");
+  if (!supportsImageInputs(model, refs.length)) throw new Error(`所选模型不支持本次的 ${refs.length} 张参考图，请减少参考图或更换模型`);
 
   const { ratios, sizes, defaultRatio } = assetImageOptions(entry, model);
   const ratio = settings.ratio || defaultRatio;

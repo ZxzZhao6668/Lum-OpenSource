@@ -1,11 +1,11 @@
 <template>
-  <el-dialog v-model="visible" title="快速打开" width="min(620px, 94vw)" top="12vh" :closeOnClickModal="false" @closed="cancel" @opened="input?.focus()">
+  <el-dialog v-model="visible" class="documentDialog" title="快速打开" width="min(620px, 94vw)" top="12vh" :closeOnClickModal="false" @closed="cancel" @opened="input?.focus()">
     <div class="quickOpen" @keydown.down.prevent="step(1)" @keydown.up.prevent="step(-1)" @keydown.enter.prevent="choose(selected)">
       <el-input ref="input" v-model="query" placeholder="输入文件路径或节点名称" aria-label="快速打开文件" clearable />
-      <p class="status" role="status">{{ loading ? '正在读取工作区…' : `已找到 ${entries.length} 个文件与节点` }}{{ results.length > 100 ? '，仅展示前 100 个匹配，请缩小范围' : '' }}</p>
+      <p class="status" role="status">{{ loading ? '正在读取工作区…' : `已找到 ${results.length} 个文件与节点` }}{{ results.length > 100 ? '，仅展示前 100 个匹配，请缩小范围' : '' }}</p>
       <el-alert v-if="error" :title="error" type="warning" :closable="false" />
       <div class="resultList" role="listbox" aria-label="快速打开结果">
-        <button v-for="(item, index) in results.slice(0, 100)" :key="item.key" class="resultItem" :class="{ selected: selected === index }" role="option" :aria-selected="selected === index" @click="choose(index)">
+        <button v-for="(item, index) in results.slice(0, 100)" :key="item.key" :title="item.path" class="resultItem" :class="{ selected: selected === index }" role="option" :aria-selected="selected === index" @click="choose(index)">
           <img v-if="icon(item)" :src="icon(item)" alt="" />
           <span class="label">{{ item.selection.label }}</span><small>{{ item.path }}</small>
         </button>
@@ -102,15 +102,18 @@ defineExpose({ open });
 
 <style scoped lang="scss">
 .quickOpen {
-  .status { color: var(--el-text-color-secondary); font-size: 12px; }
+  .status { color: var(--studio-muted); font-size: 12px; line-height: 1.65; }
   .resultList {
-    max-height: 50vh; overflow: auto; margin-top: 8px;
+    max-height: 50vh; overflow: auto; margin-top: 8px; overscroll-behavior: contain;
     .resultItem {
-      display: flex; align-items: center; gap: 8px; width: 100%; border: 0; padding: 9px; text-align: left; background: transparent; color: var(--el-text-color-primary); cursor: pointer;
-      &.selected, &:hover { background: var(--el-fill-color); }
-      img { width: 16px; height: 16px; object-fit: contain; }
+      display: flex; align-items: center; gap: 10px; width: 100%; border: 0; padding: 10px 12px; text-align: left; background: transparent; color: var(--studio-ink); cursor: pointer;
+      box-sizing: border-box; border-radius: 9px; font-size: 14px;
+      &:hover { background: var(--studio-hover); }
+      &.selected { background: var(--studio-tint); color: var(--studio-accent); font-weight: 600; }
+      &:focus-visible { outline: 2px solid var(--studio-accent); outline-offset: -2px; }
+      img { width: 16px; height: 16px; flex: none; object-fit: contain; }
       .label { flex-shrink: 0; max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-      small { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--el-text-color-secondary); }
+      small { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--studio-muted); font-size: 12px; font-weight: 400; }
     }
   }
 }

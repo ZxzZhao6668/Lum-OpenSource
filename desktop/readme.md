@@ -9,7 +9,7 @@
 - 无边框窗口采用轻薄磨砂顶栏，顶部可拖动，右上角提供最小化、最大化/还原、全屏和关闭。F11 切换全屏，Esc 退出全屏。
 - 启动时先在桌面显示透明 Logo，再进入主窗口。首页视频独立于界面动效开关，可单独暂停或恢复并记住选择。
 - 关闭窗口时显示随主题变化的半透明磨砂确认框，Esc 或“继续创作”返回；未保存内容仍受保存保护。
-- 首页“写作”进入项目导航；“无限画布”进入自由画布。
+- 首页点击「进入画布项目」后可新建或打开项目。顶部支持切换工作流、故事板、写作和文档。
 - AI 使用自己配置的 API。在设置中配置供应商、模型与密钥；订阅额度不会自动转换成 API 额度。
 - 软件数据位于 `%APPDATA%\Lum`：写作浏览器存储与画布 `data` 均在此目录。卸载默认保留此目录；请定期使用项目备份功能备份重要内容。
 - 原开发版浏览器中的项目和密钥不会自动迁入桌面版。可在原版导出项目备份，再到桌面版导入；API 配置需自行填写。
@@ -51,7 +51,7 @@ npm run dist -- --config.directories.output='C:\LumBuild'
 源码归档命令（源码根目录）：
 
 ```powershell
-python tools/packageSource.py 'E:\Gpt 文件\Lum\影纪Lum.zip'
+python tools/packageSource.py '..\Lum-source.zip'
 ```
 
 保留各组件随附的 LICENSE/NOTICE：Toonflow（MIT）、Electron、Bun、Blender 与 FFmpeg 各自遵循其开源许可。Blender 许可位于安装目录 `resources/payload/blender/license`，FFmpeg 许可位于 `resources/payload/mediaTools/LICENSE`。

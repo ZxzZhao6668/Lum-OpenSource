@@ -1,6 +1,10 @@
 <template>
   <div v-if="loaded" class="providerList">
     <tosSettings v-if="visible && isLocalWorkspacePage" />
+    <div class="providerActions">
+      <el-button class="addButton" :icon="IconPlus" @click="openAdd()">添加自定义供应商</el-button>
+      <mcpModelAccess kind="image" />
+    </div>
     <div class="itemList">
       <el-card v-for="item in providers" :key="item.fileName" class="providerItem" shadow="never">
         <div class="providerHeader">
@@ -30,10 +34,6 @@
           </el-space>
         </div>
       </el-card>
-    </div>
-    <div class="providerActions">
-      <el-button class="addButton" :icon="IconPlus" @click="openAdd()">添加自定义供应商</el-button>
-      <mcpModelAccess kind="image" />
     </div>
     <component :is="mediaProviderDialog" v-model="providerDialogVisible" :provider="editingSourceProvider" @added="onProviderAdded" @saved="saveProviderItem" />
     <component :is="editProviderDialog" v-model="editorVisible" :provider="editingProvider" @saved="saveProviderItem" />

@@ -122,7 +122,7 @@
         :disabled="!active || settingsVisible || !canvasReady || saveConflict" />
       <canvasFeedback v-if="feedbackActive && project?.directory && canvasId" :key="canvasId" :directory="project.directory" :canvasId="canvasId" :showAgent="showFeedbackAgent" @close="feedbackActive = false" />
       <nodeRelations v-if="!feedbackActive && active && !settingsVisible && canvasReady && !sidebarVisible && !assetsVisible" ref="relationsRef" :key="canvasId" />
-      <nodeSearch ref="nodeSearchRef" :directory="project?.directory" :canvasId="canvasId || undefined" :disabled="!active || settingsVisible || !canvasId || !project?.directory" @showRelations="focusRelations" />
+      <nodeSearch ref="nodeSearchRef" :nodeOptions="nodeOptions" :directory="project?.directory" :canvasId="canvasId || undefined" :disabled="!active || settingsVisible || !canvasId || !project?.directory" @showRelations="focusRelations" />
     </vue-flow>
     <el-dialog :modelValue="!!assetSelection" class="referenceAssetDialog" title="全局素材库" width="min(1200px, 88vw)" alignCenter appendToBody destroyOnClose @update:modelValue="finishAssetSelection()">
       <assetLibrary :modelValue="!!assetSelection" expanded :canSelect="canSelectAsset" :selecting="assetSelecting" @select="selectAsset" />
@@ -230,6 +230,7 @@ import useWorkspaceFiles, { type TextSnapshot } from "@/lib/workspaceFiles";
 import { galleryAttachments } from "./galleryMedia";
 import { prepareGalleryCanvas, type GalleryMetadata } from "./galleryCanvas";
 import { createClipboardMediaFile, dropCanvasFiles, getCanvasFileType, getClipboardMediaFiles, importCanvasFiles, isCanvasFileDrag } from "./canvasDrop";
+import { libtvImportType } from "./mediaNodeMenu";
 import "@vue-flow/core/dist/style.css";
 import "@vue-flow/core/dist/theme-default.css";
 import "@vue-flow/minimap/dist/style.css";
@@ -402,7 +403,7 @@ function assetConnection(type: string, selection: AssetSelection, source?: Graph
 
 function canSelectAsset(entry: { name: string; type: string }) {
   const selection = assetSelection.value;
-  const { type } = getCanvasFileType({ name: entry.name, type: "" });
+  const { type } = getCanvasFileType({ name: entry.name, type: "" }, availableNodes.value);
   return !!selection && entry.type === "file" && !!type && availableNodes.value.some(node => node.type === type) && !!assetConnection(type, selection);
 }
 
@@ -467,7 +468,16 @@ function getCanvasContext() {
 const canvasReady = computed(() => !!canvasId.value && !nodeListLoading.value && nodeLoads.size === 0);
 watch([() => props.active, () => props.settingsVisible, canvasId, () => project.value?.directory], () => { feedbackActive.value = false; }, { flush: "sync" });
 let importingMaterials = false;
-async function importWritingMaterials(value: unknown, productionValue?: unknown, imagesOnly = false, scene?: WritingScene) {
+async function sendWritingChapter(chapter: { id: string; title: string; text: string }) {
+  if (!props.active || !project.value?.directory) throw new Error("请先打开目标工作流");
+  if (!/^[\w-]{1,128}$/.test(chapter.id) || !chapter.title.trim() || !chapter.text.trim()) throw new Error("请先填写章节标题和正文");
+  if (chapter.text.length > 100000) throw new Error("每次最多送入 10 万个字符，请分章后重试");
+  if (!availableNodes.value.some(node => node.type === "remote-shotScriptNode")) throw new Error("请先启用「脚本」节点插件");
+  // 与写作端整稿的分段键区分。整章只绑定当前画布内的一对节点，复制出的副本不参与同步。
+  const sourceKey = `clip:manuscript:canvas:${chapter.id}`;
+  return importWritingMaterials([{ sourceKey, key: `${sourceKey}:text`, kind: "text", label: chapter.title, text: chapter.text }], undefined, false, undefined, true);
+}
+async function importWritingMaterials(value: unknown, productionValue?: unknown, imagesOnly = false, scene?: WritingScene, sendToScript = false) {
   if (importingMaterials || !canvasReady.value || savePaused) throw new Error("画布正在加载或保存，请稍后送入");
   const items = parseWritingMaterials(value);
   if (imagesOnly && items.some(item => item.kind !== "image")) throw new Error("剧情素材只能导入图片节点");
@@ -508,7 +518,7 @@ async function importWritingMaterials(value: unknown, productionValue?: unknown,
     const productionId = production ? await materialNodeId(`${production.clipId}:${key}`) : undefined;
     // 旧胶卷已连入的图片沿用原标识，避免让提示词里的 @ 引用失效。
     const sharedImage = sharedImageKeys.has(key);
-    const manuscript = key.endsWith(":text") && manuscriptPart.test(key.slice(0, -5));
+    const manuscript = sendToScript || (key.endsWith(":text") && manuscriptPart.test(key.slice(0, -5)));
     const existingId = productionId && (!sharedImage || findNode(productionId)) ? productionId
       : flow.getNodes.value.find(node => node.data.writingSource?.key === key
         && (!manuscript || node.id.startsWith("writing-"))
@@ -522,6 +532,7 @@ async function importWritingMaterials(value: unknown, productionValue?: unknown,
   const directory = project.value?.directory, target = canvasId.value, signal = canvasController.signal;
   const check = () => { signal.throwIfAborted(); if (!directory || project.value?.directory !== directory || target !== canvasId.value) throw new Error("画布已切换，请在目标画布重新送入"); };
   const report = { created: 0, updated: 0, unchanged: 0, conflicts: [] as string[], warnings: [] as string[], canvasId: target };
+  let chapterPair: { textId: string; scriptId: string } | undefined;
   const arrangeNewProduction = !!production && !production.batchId && flow.getNodes.value.length === 0;
   importingMaterials = true;
   try {
@@ -548,6 +559,16 @@ async function importWritingMaterials(value: unknown, productionValue?: unknown,
         if (existing) {
           const previous = existing.data.writingSource as typeof source | undefined;
           if (previous?.key !== item.key || existing.type !== `remote-${item.kind}Node`) { report.conflicts.push(item.label); continue; }
+          if (sendToScript) {
+            // 即使写作页没有改稿，也必须识别用户在画布或磁盘上改过的正文。
+            const baseline = previous.content.replace(/^\uFEFF/, "");
+            const disk = await useWorkspaceFiles(directory).readTextSnapshot(`assets/${id}/content.md`, { signal });
+            check();
+            if (findNode(id) !== existing || disk.text !== baseline || existing.data.outputs?.text?.value !== baseline) {
+              report.conflicts.push(item.label);
+              continue;
+            }
+          }
           if (imagesOnly && (previous.content !== content || existing.data.outputs?.image?.value?.url !== item.image?.path
             || existing.data.outputs?.image?.value?.mimeType !== item.image?.mimeType)) { report.conflicts.push(item.label); continue; }
           if (previous.content === content) {
@@ -563,7 +584,9 @@ async function importWritingMaterials(value: unknown, productionValue?: unknown,
           // File snapshots keep the UTF-8 signature in their encoding, outside the text output.
           const previousBody = item.kind === "text" ? previous.content.replace(/^\uFEFF/, "") : previous.content;
           if (current !== previousBody) { report.conflicts.push(item.label); continue; }
-          if (item.kind === "text") await getNodeTools().call({ nodeId: id, name: "node:setText", args: { text: item.text!.replace(/^\uFEFF/, "") } }, signal);
+          if (item.kind === "text") await getNodeTools().call({ nodeId: id, name: "node:setText", args: {
+            text: item.text!.replace(/^\uFEFF/, ""), ...(sendToScript ? { expectedText: previousBody } : {}),
+          } }, signal);
           else existing.data.outputs.image = { dataType: "IMAGE", value: { url: item.image!.path, mimeType: item.image!.mimeType } };
           check(); if (existing.data.label === previous.label) existing.data.label = item.label;
           existing.data.writingSource = source; report.updated++; continue;
@@ -586,6 +609,47 @@ async function importWritingMaterials(value: unknown, productionValue?: unknown,
       }
       await nextTick();
       await waitForControlValue(() => canvasReady.value ? true : undefined, AbortSignal.any([signal, AbortSignal.timeout(60000)])); check();
+      if (sendToScript) {
+        const item = items[0]!;
+        const scriptKey = `${item.sourceKey}:script`;
+        const textId = await nodeIdFor(item.key), scriptId = await nodeIdFor(scriptKey);
+        check();
+        chapterPair = { textId, scriptId };
+        if (report.conflicts.length) return;
+        const sourceNode = findNode(textId);
+        if (!sourceNode || sourceNode.data.outputs?.text?.value !== item.text!.replace(/^\uFEFF/, "")) {
+          report.conflicts.push(item.label);
+          return;
+        }
+        const script = findNode(scriptId);
+        if (script && script.type !== "remote-shotScriptNode") throw new Error("章节脚本标识冲突，请核对画布");
+        if (!script) {
+          addNodes({ id: scriptId, type: "remote-shotScriptNode",
+            position: { x: startX + (report.created ? 500 : 0), y: startY },
+            data: { label: `${item.label} · 脚本`, writingSource: { sourceKey: item.sourceKey, key: scriptKey } },
+          });
+          report.created++;
+          await nextTick();
+          await waitForControlValue(() => {
+            const node = findNode(scriptId);
+            return !node || nodeDocument.states.get(scriptId)?.error || (canvasReady.value && node.data.filePath && node.dimensions.width) ? true : undefined;
+          }, AbortSignal.any([signal, AbortSignal.timeout(60000)]));
+          check();
+        } else {
+          report.unchanged++;
+          if (report.updated && script.data.outputs?.text?.value) report.warnings.push("已保留原有分镜，请在脚本节点核对更新后的章节。");
+        }
+        const connection = { source: textId, sourceHandle: "text", target: scriptId, targetHandle: "in" };
+        const edges = flow.getEdges.value;
+        if (!edges.some(edge => edge.source === textId && edge.target === scriptId && edge.sourceHandle === "text" && edge.targetHandle === "in")) {
+          const targetNode = findNode(scriptId);
+          if (!targetNode || findNode(textId) !== sourceNode || !validateConnection(connection, { sourceNode, targetNode, nodes: flow.getNodes.value, edges })) {
+            throw new Error("文本与脚本暂时无法连线，请等节点加载完成后重新送入");
+          }
+          addEdges({ id: crypto.randomUUID(), ...connection });
+        }
+        return;
+      }
       let removedManuscriptParts = 0;
       if (sceneGroupId && newSceneNodes) {
         await waitForControlValue(() => flow.getNodes.value.filter(node => node.parentNode === sceneGroupId)
@@ -758,7 +822,18 @@ async function importWritingMaterials(value: unknown, productionValue?: unknown,
       }
     });
     await flushCanvasSave(); check();
-    if (sceneGroupId) {
+    if (chapterPair) {
+      if (props.active) {
+        const { textId, scriptId } = chapterPair;
+        const focus = findNode(report.conflicts.length ? textId : scriptId);
+        if (focus) {
+          flow.removeSelectedElements();
+          flow.addSelectedNodes([focus]);
+          await flow.fitView({ nodes: [textId, scriptId], padding: .25, maxZoom: .9 });
+          check();
+        }
+      }
+    } else if (sceneGroupId) {
       const group = findNode(sceneGroupId)!;
       flow.removeSelectedElements();
       flow.addSelectedNodes([group]);
@@ -906,6 +981,9 @@ async function adoptBoardVideo(
 }
 async function addStageOutput(output:VirtualStageOutput, prepare?: () => Promise<void>) {
   validateVirtualStageOutput(output);
+  return addMediaOutput(output, prepare);
+}
+async function addMediaOutput(output: { kind: "image" | "video"; label: string; url: string; mimeType: string; boardRetake?: import("./canvasFiles").BoardRetake }, prepare?: () => Promise<void>) {
   if(!canvasReady.value || savePaused)throw new Error("目标画布尚未就绪，请稍后重新导出");
   const type=`remote-${output.kind}Node`;
   if(!availableNodes.value.some(node=>node.type===type))throw new Error("请先启用基础图片/视频节点");
@@ -916,7 +994,9 @@ async function addStageOutput(output:VirtualStageOutput, prepare?: () => Promise
   const id=`stageOutput-${crypto.randomUUID()}`,x=flow.getNodes.value.reduce((end,node)=>Math.max(end,node.position.x+(node.dimensions?.width||360)),-440)+440;
   await canvasHistory.batch(async()=>{
     await prepare?.();
-    addNodes({id,type,position:{x,y:80},data:{label:output.label,outputs:{[output.kind]:{dataType:output.kind.toUpperCase(),value:{url:output.url,mimeType:output.mimeType}}}}});
+    signal.throwIfAborted();
+    if (project.value?.directory !== directory || canvasId.value !== target) throw new Error("目标画布已切换，请重新导出");
+    addNodes({id,type,position:{x,y:80},data:{label:output.label,...(output.boardRetake ? {boardRetake:output.boardRetake} : {}),outputs:{[output.kind]:{dataType:output.kind.toUpperCase(),value:{url:output.url,mimeType:output.mimeType}}}}});
     await nextTick();await waitForControlValue(()=>canvasReady.value?true:undefined,AbortSignal.any([signal,AbortSignal.timeout(60000)]));
     if(project.value?.directory!==directory || canvasId.value!==target)throw new Error("画布已切换，输出节点保留在原目标画布");
     await flushCanvasSave();
@@ -1026,7 +1106,8 @@ async function verifySceneImage(request: {groupId: string; nodeId: string}, read
   return { ...context, ...source, fingerprint, ...(readMedia ? {blob:new Blob([bytes])} : {}) };
 }
 
-defineExpose({ adoptBoardVideo, captureGallery, openScriptSetup, adoptionContext, verifyAdoption, verifySceneImage, canvasId, canvasReady, getCanvasContext, importWritingMaterials, importStorySources, closePrevisEditors, addStageOutput, addNodeAtPointer, readDocumentNode, saveDocumentNode, mountDocumentNode, observeDocumentNode, prepareCanvasDelete, flushSave: flushCanvasSave, cancelSave: cancelCanvasSave,
+defineExpose({ adoptBoardVideo, captureGallery, openScriptSetup, adoptionContext, verifyAdoption, verifySceneImage, canvasId, canvasReady, getCanvasContext, importWritingMaterials, importStorySources, closePrevisEditors, addStageOutput, addMediaOutput, addNodeAtPointer, readDocumentNode, saveDocumentNode, mountDocumentNode, observeDocumentNode, prepareCanvasDelete, flushSave: flushCanvasSave, cancelSave: cancelCanvasSave,
+  addLibtvImport, sendWritingChapter,
   openNodeSearch: () => nodeSearchRef.value?.open(),
   focusRelations,
   feedbackActive, toggleFeedback,
@@ -1270,6 +1351,38 @@ function createEmptyNode(type: string) {
   void nodeMenuRef.value?.addNode(type, { x: center.x - 200, y: center.y - 160 });
 }
 
+function freeToolbarPosition(x: number, y: number, width: number, height: number) {
+  for (const other of flow.getNodes.value.filter(node => !node.parentNode).sort((a, b) => a.computedPosition.y - b.computedPosition.y)) {
+    const box = other.computedPosition;
+    if (box.x < x + width && box.x + (other.dimensions.width || 320) > x && box.y < y + height && box.y + (other.dimensions.height || 300) > y) {
+      y = box.y + (other.dimensions.height || 300) + 60;
+    }
+  }
+  return { x, y };
+}
+
+async function addLibtvImport() {
+  if (!props.active || props.settingsVisible || !project.value?.directory || !canvasReady.value || !nodeMenuRef.value) return;
+  if (!availableNodes.value.some(node => node.type === libtvImportType)) {
+    ElMessage.warning("请先在设置中安装并启用「导入 LibTV 工作流」节点插件");
+    return;
+  }
+  const rect = canvasElement.value?.getBoundingClientRect();
+  if (!rect) return;
+  // 悬浮 Agent 不占画布布局宽度，按实际可见区域放置导入表单。
+  const panel = document.getElementById("agentPanel")?.getBoundingClientRect();
+  const visibleWidth = panel?.width && panel.left > rect.left ? Math.min(rect.width, panel.left - rect.left) : rect.width;
+  const center = screenToFlowCoordinate({ x: rect.left + visibleWidth / 2, y: rect.top + rect.height / 2 });
+  const position = freeToolbarPosition(center.x - 180, center.y - 100, 360, 200);
+  const signal = canvasController.signal;
+  await nodeMenuRef.value.addNode(libtvImportType, position);
+  if (signal.aborted || !props.active) return;
+  const zoom = Math.max(0.2, Math.min(viewport.value.zoom, (visibleWidth - 24) / 360, (rect.height - 144) / 240));
+  if (zoom !== viewport.value.zoom || (position.y + 200 - center.y) * zoom > rect.height / 2 - 60) {
+    await flow.setViewport({ x: visibleWidth / 2 - (position.x + 180) * zoom, y: rect.height / 2 - (position.y + 100) * zoom, zoom }, { duration: 180 });
+  }
+}
+
 // —— 剧本设定器：确认后先在画布放一个空剧本节点，再把设定交给 Agent ——
 const scriptSetupVisible = ref(false);
 function openScriptSetup() {
@@ -1286,14 +1399,7 @@ function createScriptFromSetup({ setup, value, extra }: { setup: Record<string, 
   while (taken.has(`剧本 ${index}`)) index++;
   const label = `剧本 ${index}`;
   const id = crypto.randomUUID();
-  let position = { x: center.x - 290, y: center.y - 160 };
-  // 避开已有节点：向下找一块空位。
-  for (const other of [...flow.getNodes.value].filter(node => !node.parentNode).sort((a, b) => a.computedPosition.y - b.computedPosition.y)) {
-    const box = other.computedPosition;
-    if (box.x < position.x + 600 && box.x + (other.dimensions.width || 320) > position.x && box.y < position.y + 360 && box.y + (other.dimensions.height || 300) > position.y) {
-      position = { x: position.x, y: box.y + (other.dimensions.height || 300) + 60 };
-    }
-  }
+  const position = freeToolbarPosition(center.x - 290, center.y - 160, 600, 360);
   canvasHistory.commit();
   addNodes({ id, type: "remote-scriptNode", position, data: { label, initialTitle: label, initialSetup: setup } });
   const prompt = ["/skill:scriptWriting 基于我的设定，帮我写个剧本。", `目标剧本节点：「${label}」（节点 ID：${id}），请把大纲、人物、场景、道具和每一集都写进这个节点。`, "", "【设定】", ...setupTags(value), ...(extra ? [`补充：${extra}`] : [])].join("\n");
@@ -1330,11 +1436,11 @@ let savePaused = false;
 let saveCancelled = false;
 let changedWhilePaused = false;
 let saveRevision = 0;
-type CanvasSaveSnapshot = Pick<TextSnapshot, "revision" | "encoding"> & { conflict?: boolean };
+type CanvasSaveSnapshot = Pick<TextSnapshot, "revision" | "encoding"> & { codexCanvasKey: string; conflict?: boolean };
 let saveSnapshot: CanvasSaveSnapshot | undefined;
 
-function setSaveSnapshot({ revision, encoding }: Pick<TextSnapshot, "revision" | "encoding">) {
-  saveSnapshot = { revision, encoding };
+function setSaveSnapshot({ revision, encoding }: Pick<TextSnapshot, "revision" | "encoding">, codexCanvasKey: string) {
+  saveSnapshot = { revision, encoding, codexCanvasKey };
   saveRevision++;
   saveError = undefined;
   saveConflict.value = false;
@@ -1351,7 +1457,7 @@ const saveCanvas = debounce((directory: string, fileName: string) => {
   const snapshot = saveSnapshot;
   if (!snapshot || snapshot.conflict) return;
   const { nodes, edges, viewport } = toObject();
-  const text = `${JSON.stringify({ lumCanvas: true, nodes, edges, viewport }, null, 2)}\n`;
+  const text = `${JSON.stringify({ lumCanvas: true, codexCanvasKey: snapshot.codexCanvasKey, nodes, edges, viewport }, null, 2)}\n`;
   const revision = saveRevision;
   saving = saving.then(async () => {
     if (saveCancelled || snapshot.conflict) return;

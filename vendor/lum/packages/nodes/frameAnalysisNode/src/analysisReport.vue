@@ -10,6 +10,21 @@
         </div>
         <el-button v-if="manifestUrl" class="downloadButton" tag="a" :href="manifestUrl" download="sceneManifest.json" :icon="IconDownload" text size="small">下载清单</el-button>
       </div>
+      <div v-if="result.scenes.length" class="reportToolbar">
+        <div class="reportFacts">
+          <span>镜头范围</span>
+          <el-input-number v-model="first" size="small" :min="1" :max="result.scenes.length" aria-label="起始镜号" />
+          <span>至</span>
+          <el-input-number v-model="last" size="small" :min="1" :max="result.scenes.length" aria-label="结束镜号" />
+          <span>保留时间码、景别、运镜与动作</span>
+        </div>
+        <div>
+          <el-button size="small" :disabled="busy || !selectedScene?.annotation" @click="selectedScene && emit('transfer', [selectedScene])">当前镜头转脚本</el-button>
+          <el-button size="small" :disabled="busy || !range.length || range.some(scene => !scene.annotation)" @click="emit('transfer', range)">范围转脚本</el-button>
+        </div>
+        <small v-if="!range.length || range.some(scene => !scene.annotation)">请选择已完成 AI 分析的连续镜头。</small>
+      </div>
+      <el-alert v-if="result.ai?.sceneError" :title="result.ai.sceneError" type="warning" :closable="false" showIcon />
       <el-alert v-if="manifestError" :title="manifestError" type="error" :closable="false" showIcon />
       <el-alert v-if="result.ai?.overviewError" :title="`整段归纳未完成：${result.ai.overviewError}`" type="warning" :closable="false" showIcon />
       <el-tabs v-model="activeTab" class="reportTabs" :class="{ singleView: !result.overview }">
@@ -86,14 +101,23 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
-import { ElAlert, ElButton, ElDialog, ElRadioButton, ElRadioGroup, ElScrollbar, ElTabPane, ElTabs } from "element-plus";
+import { ElInputNumber, ElAlert, ElButton, ElDialog, ElRadioButton, ElRadioGroup, ElScrollbar, ElTabPane, ElTabs } from "element-plus";
 import { IconClock, IconDownload, IconMovie, IconSparkles, IconWaveSine } from "@tabler/icons-vue";
 import { useNodeFiles } from "@lum/nodes-scaffold/workspaceFiles";
 import type { NodeMediaValue } from "@lum/nodes-scaffold/values";
-import type { AnalysisResult } from "./videoAnalysis";
+import type { AnalysisResult, AnalysisScene } from "./videoAnalysis";
 import { formatSceneTime } from "./resultNodes";
 
-const props = defineProps<{ result: AnalysisResult }>();
+const props = defineProps<{ result: AnalysisResult; busy: boolean }>();
+const emit = defineEmits<{ transfer: [scenes: AnalysisScene[]] }>();
+const first = ref(1);
+const last = ref(props.result.ai?.completed || props.result.scenes.length);
+watch(() => props.result.manifest, () => {
+  first.value = 1;
+  last.value = props.result.ai?.completed || props.result.scenes.length;
+});
+const range = computed(() => first.value && last.value && first.value <= last.value
+  ? props.result.scenes.slice(first.value - 1, last.value) : []);
 const visible = defineModel<boolean>({ required: true });
 const files = useNodeFiles();
 const activeTab = ref("scenes");

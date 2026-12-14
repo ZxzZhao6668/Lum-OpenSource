@@ -12,6 +12,6 @@ const inputSchema = z.object({
 export default Router().post("/", validateFields(inputSchema.shape), async (req, res) => {
   const { directory, runIds } = req.body as z.infer<typeof inputSchema>;
   const cwd = await u.workspace.resolveWorkspace(req, directory);
-  await u.agent.stopAgentRuns(cwd, runIds);
+  await u.agent.stopAgentRuns(cwd, runIds, !!u.workspace.isLocalWorkspaceRequest(req));
   res.json(success());
 });

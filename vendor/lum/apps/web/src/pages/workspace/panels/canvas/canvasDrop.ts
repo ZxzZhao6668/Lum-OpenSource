@@ -5,6 +5,8 @@ import { uploadNodeFile } from "@lum/nodes-scaffold/workspaceFiles";
 import type { NodeOutput } from "@lum/nodes-scaffold/values";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 import { getMediaMimeType, mediaMimeTypes } from "@lum/node-shared/mediaTypes";
+import { generalSettings } from "@/stores/settings";
+import { mediaNodeMenu } from "./mediaNodeMenu";
 
 const assetDragType = "application/lum-asset";
 const fileMimeTypes: Record<string, string> = {
@@ -27,13 +29,19 @@ function inferredMediaType(file: File) {
   return fileMimeTypes[extension] ?? "";
 }
 
-export function getCanvasFileType(file: Pick<File, "name" | "type">) {
+export function getCanvasFileType(file: Pick<File, "name" | "type">, availableNodes?: CanvasFileContext["availableNodes"]) {
   const fileType = getMediaMimeType(file);
   const extension = file.name.split(".").pop()!.toLowerCase();
   const mimeType = !fileType || fileType === "application/octet-stream" ? fileMimeTypes[extension] ?? fileType : fileType;
   const kind = mimeType.startsWith("image/") ? "image" : mimeType.startsWith("audio/") ? "audio" : mimeType.startsWith("video/") ? "video"
     : mimeType.startsWith("text/") || /^application\/(json|xml|javascript|x-ndjson)$/.test(mimeType) ? "text" : undefined;
-  return { mimeType, kind, type: kind ? `remote-${kind}Node` : undefined };
+  const base = kind ? `remote-${kind}Node` : undefined;
+  const type = availableNodes && kind && kind !== "text"
+    ? mediaNodeMenu(generalSettings.value.nodeMenu, availableNodes).media.find(item => item.kind === kind)?.type
+      ?? availableNodes.find(item => item.type === base)?.type
+      ?? availableNodes.find(item => item.type === `remote-${kind}GenerationNode`)?.type
+    : base;
+  return { mimeType, kind, type };
 }
 
 function clipboardMediaName(type: string, index: number) {
@@ -72,7 +80,7 @@ export function isCanvasFileDrag(event: DragEvent) {
 
 type CanvasFileContext = {
   directory: string;
-  availableNodes: { type: string }[];
+  availableNodes: { type: string; label: string }[];
   signal: AbortSignal;
   flow: Pick<ReturnType<typeof useVueFlow>, "addNodes" | "screenToFlowCoordinate">;
 };
@@ -105,9 +113,9 @@ export async function importCanvasFiles(droppedFiles: File[], position: { x: num
     const id = crypto.randomUUID();
     let copiedPath: string | undefined;
     try {
-      const { mimeType, kind, type } = getCanvasFileType(file);
-      if (!kind || !type) throw new Error(`${file.name}：该文件类型暂不支持导入画布`);
-      if (!availableNodes.some(node => node.type === type)) throw new Error(`${file.name}：请先安装并启用对应的基础节点`);
+      const { mimeType, kind, type } = getCanvasFileType(file, availableNodes);
+      if (!kind) throw new Error(`${file.name}：该文件类型暂不支持导入画布`);
+      if (!type || !availableNodes.some(node => node.type === type)) throw new Error(`${file.name}：请先启用对应的媒体或文本节点`);
       let output: NodeOutput | undefined;
       let textSnapshot: string | undefined;
       if (kind === "text") {
@@ -118,7 +126,7 @@ export async function importCanvasFiles(droppedFiles: File[], position: { x: num
       }
       signal.throwIfAborted();
       flow.addNodes({ id, type, position: { x: position.x + index * 32, y: position.y + index * 32 },
-        data: kind === "text" ? { label: file.name, textSnapshot } : { label: file.name, outputs: { [kind]: output } } });
+        data: kind === "text" ? { label: file.name, textSnapshot } : { label: file.name, mediaImported: true, outputs: { [kind]: output } } });
       importedIds.push(id);
     } catch (error) {
       if (copiedPath) await files.remove(copiedPath).catch(showError);

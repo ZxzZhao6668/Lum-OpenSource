@@ -127,7 +127,12 @@ watch(() => props.poster, poster => { if (player) player.poster = poster; });
 watch(() => props.loop, loop => { if (player) player.option.loop = loop; });
 watch(playerLabel, label => { player?.video.setAttribute("aria-label", label); });
 onBeforeUnmount(destroyPlayer);
-defineExpose({ pause });
+function seek(time: number) {
+  if (!player || !Number.isFinite(time)) return;
+  pause();
+  player.currentTime = Math.max(0, time);
+}
+defineExpose({ pause, seek });
 </script>
 
 <style scoped lang="scss">

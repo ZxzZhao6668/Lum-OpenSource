@@ -1318,7 +1318,37 @@ function removeRow(event: KeyboardEvent, row: Row) {
 <style lang="scss">
 .exportMenuPopover .videoQuality { flex-shrink: 0; height: 22px; padding: 0 8px; margin-right: auto; border: 1px solid var(--el-border-color); border-radius: 11px; background: transparent; color: var(--el-text-color-regular); font-size: 11px; font-weight: 600; cursor: pointer; &:hover { color: var(--el-color-primary); border-color: var(--el-color-primary); } }
 // 勾选式导出面板：每镜、整场两组，两列勾选；底部清晰度和导出按钮。
-.exportMenuPopover .exportPanel { display: flex; flex-direction: column; gap: 10px;
+.exportMenuPopover .exportPanel { display: flex; flex-direction: column; gap: 10px; max-height: calc(100vh - 110px); overflow-y: auto;
+  .castExport {
+    padding-top: 9px; border-top: 1px solid var(--el-border-color-lighter);
+    summary { cursor: pointer; color: var(--el-text-color-primary); font-size: 13px; font-weight: 600;
+      span { float: right; color: var(--el-text-color-secondary); font-weight: 400; font-variant-numeric: tabular-nums; }
+    }
+    .castRoster { max-height: 165px; overflow-y: auto; margin-top: 6px; }
+    .castRow { display: grid; grid-template-columns: 14px minmax(0, 1fr) auto; gap: 7px; align-items: center; min-height: 32px;
+      > label { display: inline-flex; width: 14px; height: 14px; border-radius: 50%; box-shadow: inset 0 0 0 1px #fff3;
+        input { opacity: 0; cursor: pointer; width: 100%; height: 100%; padding: 0; }
+        &:focus-within { outline: 2px solid var(--el-color-primary); }
+      }
+      > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 12px; }
+    }
+    .el-checkbox { height: 26px; margin-top: 4px; }
+    .el-checkbox__label { font-size: 12px; }
+    p { font-size: 12px; line-height: 1.45; margin: 0; color: var(--el-text-color-secondary); }
+  }
+  .blenderCopy {
+    summary { cursor: pointer; font-size: 12px; color: var(--el-text-color-regular); }
+    summary:hover { color: var(--el-color-primary); }
+    header { margin-top: 8px; overflow-wrap: anywhere; font-size: 12px; font-weight: 600; }
+    p { margin: 4px 0 8px; font-size: 12px; line-height: 1.5; color: var(--el-text-color-regular); }
+    .el-button { width: 100%; }
+    .el-button + .el-button { margin: 6px 0 0; }
+    .continuityList {
+      display: grid; gap: 4px; max-height: 180px; overflow-y: auto;
+      button { background: var(--el-fill-color-light); color: var(--el-text-color-primary); text-align: left; padding: 6px; border: 0; border-radius: 4px; font-size: 12px; cursor: pointer; overflow-wrap: anywhere; }
+      button:hover { color: var(--el-color-primary); }
+    }
+  }
   section > header { display: flex; align-items: baseline; gap: 6px; margin-bottom: 2px; color: var(--el-text-color-secondary); font-size: 11px; font-weight: 600; small { font-weight: 400; } }
   .exportChoices { display: grid; grid-template-columns: 1fr 1fr; column-gap: 8px;
     .el-checkbox { height: 28px; margin-right: 0; }

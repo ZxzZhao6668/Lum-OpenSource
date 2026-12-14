@@ -1,7 +1,7 @@
 <template>
   <el-dialog
     v-model="visible"
-    title="视频续写"
+    title="续写下一镜"
     width="560px"
     top="10vh"
     appendToBody
@@ -16,8 +16,19 @@
       <fieldset :disabled="creating || probing">
         <legend>续写方式</legend>
         <label class="option">
+          <input v-model="method" type="radio" value="tail" />
+          <span><b>尾部参考 · 自动跟随下一镜模型</b><br />下一镜可在「承接上一镜」里调整，模型不支持参考视频时只使用尾帧。</span>
+        </label>
+        <div v-if="method === 'tail'" class="tailOptions">
+          <label>末尾 {{ tailSeconds }} 秒
+            <input v-model.number="tailSeconds" type="range" min="0.5" max="10" step="0.5" aria-label="参考末尾几秒" />
+          </label>
+          <span v-if="info && tailSeconds > info.duration">按原片时长取 {{ Number(info.duration.toFixed(3)) }} 秒</span>
+          <label class="check"><input v-model="includeFrame" type="checkbox" />模型支持混合参考时同时提供尾帧</label>
+        </div>
+        <label class="option">
           <input v-model="method" type="radio" value="frame" />
-          <span><b>尾帧接首帧</b>（推荐）<br />取原片真正的最后一帧，作为下一段的首帧，画面从同一帧接着往下走。</span>
+          <span><b>尾帧接首帧</b>（单独创建尾帧图片）<br />取原片真正的最后一帧，作为下一段的首帧，画面从同一帧接着往下走。</span>
         </label>
         <label class="option" :class="{ unavailable: !referenceModels.length }">
           <input v-model="method" type="radio" value="video" :disabled="!referenceModels.length" />
@@ -56,7 +67,7 @@ import { nodeTools, useNodeAi, useNodeEvent, useNodeFfmpeg, useNodeFiles, z, typ
 import { useNodeToolsContext } from "@lum/nodes-scaffold/nodeTools";
 import { showNodeError } from "@lum/node-shared/showNodeError";
 import { probeMedia } from "../videoProcessing";
-import { concatVideoClips, extractVideoTailFrame, nearestVideoRatio, planVideoContinuation, readVideoClip, type VideoClipInfo, type VideoContinuationLink } from "../videoContinuation";
+import { prepareAdaptiveTail, concatVideoClips, extractVideoTailFrame, nearestVideoRatio, planVideoContinuation, readVideoClip, type VideoClipInfo, type VideoContinuationLink } from "../videoContinuation";
 
 const props = defineProps<{ file?: NodeMediaValue; disabled?: boolean }>();
 const { node } = useNode();
@@ -75,7 +86,9 @@ const probing = ref(false);
 const creating = ref(false);
 const composing = ref(false);
 const status = ref("");
-const method = ref<VideoContinuationLink["method"]>("frame");
+const method = ref<VideoContinuationLink["method"] | "tail">("tail");
+const tailSeconds = ref(3);
+const includeFrame = ref(true);
 const backFrames = ref(0);
 const prompt = ref("");
 const autoCompose = ref(true);
@@ -89,7 +102,7 @@ const frameRate = computed(() => info.value ? Number((1 / info.value.frameDurati
 const referenceModels = computed(() => models.value.filter(model => model.mode?.some(mode => Array.isArray(mode) && mode.some(item => /^videoReference:[1-9]/.test(item)))));
 const frameModels = computed(() => models.value.filter(model => model.mode?.some(mode => mode === "singleImage" || mode === "endFrameOptional")));
 const modelHint = computed(() => {
-  if (probing.value) return "";
+  if (probing.value || method.value === "tail") return "";
   if (!models.value.length) return "还没有配置视频模型：可以先创建续写节点，生成前到设置里添加视频模型。";
   if (method.value === "video") {
     const names = [...new Set(referenceModels.value.map(model => model.label))];
@@ -155,7 +168,9 @@ async function focusNode(nodeId: string, canvasId?: string, related: string[] = 
 async function open() {
   if (processing.value || props.disabled || !props.file) return;
   const source = props.file.url;
-  method.value = "frame";
+  method.value = "tail";
+  tailSeconds.value = 3;
+  includeFrame.value = true;
   backFrames.value = 0;
   prompt.value = "";
   autoCompose.value = true;
@@ -181,11 +196,12 @@ async function open() {
 
 function startCreate() {
   if (processing.value || props.disabled || !props.file) return;
-  job = create({ method: method.value, backFrames: backFrames.value, prompt: prompt.value, autoCompose: autoCompose.value })
+  job = create({ method: method.value === "frame" ? "frame" : "video", backFrames: backFrames.value, prompt: prompt.value, autoCompose: autoCompose.value,
+    tail: method.value === "tail" ? { seconds: tailSeconds.value, includeFrame: includeFrame.value } : undefined })
     .catch(error => showNodeError(error, "创建续写节点失败"));
 }
 
-async function create(options: { method: VideoContinuationLink["method"]; backFrames: number; prompt: string; autoCompose: boolean }) {
+async function create(options: { method: VideoContinuationLink["method"]; backFrames: number; prompt: string; autoCompose: boolean; tail?: { seconds: number; includeFrame: boolean } }) {
   const frame = options.method === "frame";
   if (!props.file) throw new Error("节点还没有视频");
   if (!flow.nodeTypes?.value?.[generationType]) throw new Error("请先启用视频生成节点插件");
@@ -218,6 +234,16 @@ async function create(options: { method: VideoContinuationLink["method"]; backFr
       ...(tail ? { tailFrameNodeId: imageId, tailFramePath: tail.path, tailPts: tail.pts, tailTime: tail.time } : {}),
       backFrames: tail?.backFrames ?? 0, dropFirstFrame: frame, autoCompose: options.autoCompose,
     };
+    if (options.tail) {
+      status.value = "正在准备末段和尾帧…";
+      await makeDirectory(workspace, "assets");
+      await workspace.mkdir(`assets/${generationId}`);
+      directory = `assets/${generationId}`;
+      continuation.previousShot = await prepareAdaptiveTail(ffmpeg, source, `${directory}/previousShot.mp4`, clip,
+        options.tail.seconds, options.tail.includeFrame, current.signal);
+      current.signal.throwIfAborted();
+      status.value = "正在创建下一镜…";
+    }
     const imageWidth = Math.max(180, 240 * clip.width / clip.height) + 18;
     const slot = findSlot(frame ? imageWidth + 80 + 380 : 380, 320);
     const text = options.prompt.trim();
@@ -388,6 +414,14 @@ defineExpose({ open, compose: startCompose, processing, composing });
   color: var(--el-text-color-primary);
   p { margin: 0; overflow-wrap: anywhere; }
   .sourceLine { font-size: 14px; }
+  .tailOptions {
+    display: grid;
+    gap: 7px;
+    padding-inline: 10px;
+    font-size: 13px;
+    label { display: flex; align-items: center; gap: 10px; }
+    input[type="range"] { flex: 1; accent-color: var(--el-color-primary); }
+  }
   .hint { color: var(--el-text-color-secondary); font-size: 12px; font-weight: normal; }
   fieldset {
     display: grid;

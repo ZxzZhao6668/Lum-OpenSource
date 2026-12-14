@@ -11,7 +11,7 @@
     <referenceCard
       v-for="(item, index) in items"
       :key="JSON.stringify([item.source, item.sourceHandle])"
-      :item="item"
+      :item="previewItem?.(item) ?? item"
       :index="index + 1"
       tabindex="0"
       aria-keyshortcuts="Alt+ArrowLeft Alt+ArrowRight"
@@ -27,6 +27,7 @@ import { VueDraggable } from "vue-draggable-plus";
 import type { NodeInputValue } from "@lum/nodes-scaffold/values";
 import referenceCard from "./referenceCard.vue";
 
+defineProps<{ previewItem?: (item: NodeInputValue) => NodeInputValue }>();
 const items = defineModel<NodeInputValue[]>({ required: true });
 const emit = defineEmits<{ remove: [item: NodeInputValue]; preview: [item: NodeInputValue, url: string] }>();
 

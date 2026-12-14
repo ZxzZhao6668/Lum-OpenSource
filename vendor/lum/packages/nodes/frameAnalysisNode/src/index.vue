@@ -40,6 +40,7 @@
         <span>{{ lastResult!.scenes.length }} 个镜头<span v-if="lastResult!.audio"> · 原音轨</span></span>
       </div>
       <p v-if="errorMessage" class="errorMessage nodrag nopan nowheel" role="alert">{{ errorMessage }}</p>
+      <p v-else-if="!isShortDrama && lastResultMatches && lastResult?.ai?.sceneError" class="warningMessage">{{ lastResult.ai.sceneError }}</p>
       <p v-else-if="!isShortDrama && lastResultMatches && lastResult?.ai?.overviewError" class="warningMessage">逐镜头分析已保存，整段归纳未完成：{{ lastResult.ai.overviewError }}</p>
       <p v-else-if="!isShortDrama && lastResultMatches && lastResult?.warning" class="warningMessage">{{ lastResult.warning }}</p>
     </div>
@@ -88,12 +89,13 @@
             </el-option-group>
           </el-select>
           <span v-else class="localLabel"><icon-scissors :size="17" />本地分析</span>
+          <codexThinking v-if="!isShortDrama && settings.aiEnabled" v-model="settings.thinkingLevel" :model="selectedModel" :disabled="busy" />
           <div class="promptActions">
             <el-switch v-if="!isShortDrama" v-model="settings.aiEnabled" :disabled="busy" activeText="AI 辅助" aria-label="AI 辅助拉片" />
             <el-button v-if="processing" :icon="IconPlayerStop" :disabled="cancelling" @click="cancel">{{ cancelling ? '正在取消' : '取消' }}</el-button>
             <el-button v-else-if="isShortDrama" class="sendButton" :icon="IconArrowUp" :disabled="busy || !source || !subtitleSource" @click="run">生成拆解草稿</el-button>
             <template v-else>
-              <el-button v-if="settings.aiEnabled && lastResultMatches" :icon="IconSparkles" text :disabled="busy || !selectedModel || settings.focus.length > 2000" @click="runAi">{{ retryOverview ? '重试归纳' : lastResult?.ai ? '重新分析' : '补充分析' }}</el-button>
+              <el-button v-if="settings.aiEnabled && lastResultMatches" :icon="IconSparkles" text :disabled="busy || !selectedModel || settings.focus.length > 2000" @click="runAi">{{ canResume ? lastResult?.ai?.sceneError ? '继续未完成镜头' : '重试归纳' : lastResult?.ai ? '重新分析' : '补充分析' }}</el-button>
               <el-button class="sendButton" :icon="IconArrowUp" :disabled="busy || !source || !hasDimensions || (settings.aiEnabled && (!selectedModel || settings.focus.length > 2000))" @click="run">{{ lastResultMatches ? '重新拉片' : '开始拉片' }}</el-button>
             </template>
           </div>
@@ -102,7 +104,7 @@
       </el-card>
     </template>
   </nodeSkeleton>
-  <analysisReport v-if="lastResultMatches && lastResult" v-model="reportVisible" :result="lastResult" />
+  <analysisReport v-if="lastResultMatches && lastResult" v-model="reportVisible" :result="lastResult" :busy="busy" @transfer="transferShots" />
   <shortDramaReview v-if="dramaDraft" v-model="dramaVisible" :draft="dramaDraft" :saving="savingDrama" :error="dramaError" :downloadUrl="dramaDownloadUrl" @save="saveDrama" />
 </template>
 
@@ -114,7 +116,9 @@ import {
   getTargetValues, isNodeOutput, nodeSkeleton, useNode, useNodeInputs, uploadNodeFile,
   type NodeHandle, type NodeMediaValue, type WorkspaceFiles, type NodeAiModel, type BrowserFfmpegFactory,
 } from "@lum/nodes-scaffold/runtime";
-import { analysisPath, analyzeVideo, type AnalysisResult } from "./videoAnalysis";
+import { addGroupedNodes, useNodeCaller } from "@lum/node-shared/canvasBatch";
+import { useVueFlow } from "@vue-flow/core";
+import { analysisPath, analyzeVideo, type AnalysisScene, type AnalysisResult } from "./videoAnalysis";
 import { useResultNodes } from "./resultNodes";
 import { analyzeSceneDescriptions } from "./aiAnalysis";
 import analysisReport from "./analysisReport.vue";
@@ -125,7 +129,9 @@ import {
 } from "./shortDrama";
 import videoPlayer from "@lum/node-video/videoPlayer";
 import promptInput from "@lum/node-shared/promptInput";
-import { groupNodeModels } from "@lum/node-shared/groupNodeModels";
+import { defaultTextModel, groupNodeModels } from "@lum/node-shared/groupNodeModels";
+import { codexThinkingLevel } from "@lum/node-shared/useTextModel";
+import codexThinking from "@lum/node-shared/codexThinking";
 import modelLabel from "@lum/node-shared/modelLabel";
 
 defineOptions({
@@ -146,6 +152,7 @@ type AnalysisSettings = {
   audio: boolean;
   aiEnabled: boolean;
   aiModel: string;
+  thinkingLevel?: string;
   focus: string;
 };
 type PromptModel = NonNullable<InstanceType<typeof promptInput>["$props"]["modelValue"]>;
@@ -176,6 +183,7 @@ const settings = reactive<AnalysisSettings>({
   audio: typeof saved?.audio === "boolean" ? saved.audio : true,
   aiEnabled: typeof saved?.aiEnabled === "boolean" ? saved.aiEnabled : false,
   aiModel: typeof saved?.aiModel === "string" ? saved.aiModel : "",
+  thinkingLevel: typeof saved?.thinkingLevel === "string" ? saved.thinkingLevel : undefined,
   focus: typeof saved?.focus === "string" ? saved.focus : "",
 });
 const focusModel = ref<PromptModel>([[{ type: "Write", text: settings.focus }]]);
@@ -231,7 +239,10 @@ const progress = ref(0);
 const progressLabel = ref("");
 const errorMessage = ref("");
 const previewUrl = files.useFileUrl(source, error => { previewFailed.value = true; errorMessage.value = readError(error, "视频读取失败"); });
-const busy = computed(() => processing.value || uploading.value || readingDrama.value || savingDrama.value || !!player.value?.capturing);
+const transferring = ref(false);
+const flow = useVueFlow();
+const callNode = useNodeCaller();
+const busy = computed(() => transferring.value || processing.value || uploading.value || readingDrama.value || savingDrama.value || !!player.value?.capturing);
 const hasDimensions = computed(() => settings.frames || settings.clips || settings.audio);
 const lastResultMatches = computed(() => !!lastResult.value && resultSource.value === source.value?.url);
 const nodeWidth = computed(() => metadata.width && metadata.height ? Math.max(180, 240 * metadata.width / metadata.height) + 18 : 240);
@@ -241,7 +252,7 @@ const modelsLoading = ref(false);
 const modelError = ref("");
 const selectedModel = computed(() => models.value.find(item => JSON.stringify([item.providerId, item.modelId]) === settings.aiModel));
 const modelGroups = computed(() => groupNodeModels(models.value));
-const retryOverview = computed(() => !!lastResult.value?.ai?.overviewError
+const canResume = computed(() => (lastResult.value?.ai?.overviewError || lastResult.value?.ai?.sceneError)
   && lastResult.value.ai.providerId === selectedModel.value?.providerId
   && lastResult.value.ai.modelId === selectedModel.value?.modelId
   && (lastResult.value.ai.focus ?? "") === settings.focus.trim());
@@ -325,7 +336,7 @@ async function loadModels() {
     const available = await ai.getModels();
     if (!disposed) {
       models.value = available;
-      const first = modelGroups.value[0]?.models[0];
+      const first = defaultTextModel(modelGroups.value.flatMap(group => group.models));
       if (!settings.aiModel && first) settings.aiModel = JSON.stringify([first.providerId, first.modelId]);
     }
   } catch (error) {
@@ -529,10 +540,40 @@ function runAi() {
   job = processAi();
 }
 
+async function transferShots(scenes: AnalysisScene[]) {
+  const result = lastResult.value;
+  if (!result || !lastResultMatches.value || busy.value || !scenes.length ||
+      !scenes.every(scene => result.scenes.includes(scene) && scene.annotation)) return;
+  transferring.value = true;
+  const origin = { ownerId: id, manifest: result.manifest };
+  const shots = scenes.map(scene => ({ index: scene.index, from: scene.start, to: scene.end, ...scene.annotation! }));
+  const label = `拉片脚本 · S${shots[0].index}–S${shots[shots.length - 1].index}`;
+  try {
+    await batchHistory(async () => {
+      const batch = addGroupedNodes(flow, node, label, [{
+        type: "remote-shotScriptNode", label, data: { frameAnalysisSource: origin },
+      }]);
+      try {
+        await callNode(batch.ids[0], "node:importFrameShots", { ...origin, shots }, 15000);
+      } catch (error) {
+        if (!disposed && flow.findNode(batch.groupId)) flow.removeNodes([...batch.ids, batch.groupId], true, false);
+        throw error;
+      }
+    });
+    reportVisible.value = false;
+    ElMessage.success(`已在右侧生成脚本，共 ${shots.length} 镜`);
+  } catch (error) {
+    ElMessage.error(readError(error, "转为脚本失败，拉片报告已保留"));
+  } finally {
+    transferring.value = false;
+  }
+}
+
 async function enhanceResult(result: AnalysisResult, workspace: WorkspaceFiles, ffmpeg: BrowserFfmpegFactory, signal: AbortSignal, model: NodeAiModel, focus: string) {
   const { directory: workspaceDirectory } = await workspace.list();
   signal.throwIfAborted();
   const annotated = await analyzeSceneDescriptions({
+    thinkingLevel: codexThinkingLevel(model, settings.thinkingLevel),
     ai, model, ffmpeg, workspace, workspaceDirectory, source: source.value!.url, result, focus, signal,
     onProgress: (value, label) => {
       if (signal.aborted) return;
@@ -570,7 +611,8 @@ async function processAi() {
     const ffmpeg = await loadFfmpeg(current.signal);
     await enhanceResult(result, workspace, ffmpeg, current.signal, model, focus);
     progress.value = 100;
-    if (lastResult.value?.ai?.overviewError) ElMessage.warning("逐镜头分析已保存，整段归纳未完成，可重试归纳");
+    if (lastResult.value?.ai?.sceneError) ElMessage.warning("分析中断，可从未完成的镜头继续");
+    else if (lastResult.value?.ai?.overviewError) ElMessage.warning("逐镜头分析已保存，整段归纳未完成，可重试归纳");
     else ElMessage.success("AI 拉片报告已生成");
   } catch (error) {
     if (!current.signal.aborted) errorMessage.value = `本地结果已保留；${readError(error, "AI 分析失败")}`;
@@ -684,7 +726,8 @@ async function processVideo() {
       await enhanceResult(result, workspace, ffmpeg, current.signal, model, options.focus);
     }
     progress.value = 100;
-    if (lastResult.value?.ai?.overviewError) ElMessage.warning("本地拉片及逐镜头分析已完成，整段归纳未完成");
+    if (lastResult.value?.ai?.sceneError) ElMessage.warning("本地拉片已保留，可继续未完成的镜头");
+    else if (lastResult.value?.ai?.overviewError) ElMessage.warning("本地拉片及逐镜头分析已完成，整段归纳未完成");
     else ElMessage.success(`拉片完成，已识别 ${result.scenes.length} 个镜头`);
   } catch (error) {
     if (!current.signal.aborted) errorMessage.value = `${committed ? "本地结果已保留；" : ""}${readError(error, subtitle ? "短剧拆解失败" : "逐帧拉片失败")}`;
@@ -763,7 +806,7 @@ async function processVideo() {
   .overLimit { color: var(--el-color-danger); }
   .localHint { margin: 12px 0 18px; color: var(--el-text-color-secondary); font-size: 12px; }
   .promptFooter {
-    display: flex; align-items: center; justify-content: space-between; gap: 16px;
+    display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
     .modelSelect { width: 190px; min-width: 0; flex-shrink: 0;
       :deep(.el-select__wrapper) { gap: 6px; padding: 0; box-shadow: none; background: transparent; }
     }

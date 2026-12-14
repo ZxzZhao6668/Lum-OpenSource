@@ -13,11 +13,11 @@
       :deletingId="deletingId"
       :branchingId="branchingId"
       :voiceActive="voiceActive"
-      :directorAvailable="!!createCanvasContext"
+      :codexChat="!!codexCanvasId"
+      :directorAvailable="!!createCanvasContext && (!codexCanvasId || !!selectedDirector)"
       :directorLabel="directorLabel"
       :directorChoosing="directorChoosing"
       @fillPrompt="input?.fillPrompt($event)"
-      @openSkills="input?.openSkills()"
       @startScript="openScriptSetup?.()"
       @importStory="input?.importStory()"
       @batchStoryboard="input?.chooseTask('batch')"
@@ -32,6 +32,7 @@
         <directorCarousel v-model="selectedDirector" v-model:expanded="directorChoosing" :profiles="input?.directorProfiles ?? []" :disabled="!active || locked || remoteRunning" />
       </template>
     </messageList>
+    <codexTaskList v-if="codexCanvasId" :tasks="tasks" />
     <projectProgressCard v-if="projectProgress" :key="projectProgress.runId" :progress="projectProgress" :active="progressActive" />
     <div v-if="compacting" class="compactionStatus" role="status">
       <el-icon class="is-loading" aria-hidden="true"><icon-loader-2 :size="14" /></el-icon>
@@ -51,19 +52,17 @@
         </div>
       </div>
     </section>
-    <canvasRevisionReview v-if="reviewRows.length" :rows="reviewRows" :disabled="busy || remoteRunning || !active || disabled" @running="applyingRevision = $event" @close="reviewRows = []" />
-    <div v-if="frozenScopeLabel" class="revisionScope" role="status">本轮范围 · {{ frozenScopeLabel }}</div>
-    <label v-else-if="canvasSelection" class="revisionScope">作用范围
-      <select v-model="scopeKind" aria-label="Agent 作用范围" :disabled="busy || remoteRunning || applyingRevision">
-        <option value="project">整个项目 · 完整工具</option>
-        <option value="canvas">当前画布 · {{ canvasLabel }}（修改预览）</option>
-        <option v-if="canvasSelection.selected.length" value="selection">已选节点 · {{ selectionLabel }}</option>
-        <option v-if="canvasSelection.scene" value="scene">当前场次 · {{ nodeTitle(canvasSelection.scene) }}</option>
-      </select>
-    </label>
+    <canvasRevisionReview v-if="reviewRows.length" :rows="reviewRows" :codexChat="!!codexCanvasId" :disabled="busy || remoteRunning || !active || disabled" @applied="onApplied" @running="applyingRevision = $event" @close="reviewRows = []" />
+    <div v-if="visualProgress" class="revisionScope" role="status">{{ visualProgress }}</div>
+    <div v-else-if="frozenScopeLabel" class="revisionScope" role="status">本轮范围 · {{ frozenScopeLabel }}</div>
     <messageInput
       ref="input"
-      v-model:selectedModel="selectedModel"
+      :initialDraft="savedDraft?.input"
+      :selectedModel="selectedModel"
+      :canvasCodex="canvasCodex"
+      :codexChat="!!codexCanvasId"
+      :allowModelChange="historyFailed && !!codexCanvasId"
+      @update:selectedModel="selectModel"
       v-model:reasoningEffort="reasoningEffort"
       v-model:editingId="editingId"
       v-model:voiceActive="voiceActive"
@@ -80,9 +79,41 @@
       :contextUsage="contextUsage"
       :stats="stats"
       :contextWindow="contextWindow"
-      :showShortcuts="!messages.length"
       @submit="submitMessage"
-      @stop="stopMessage" />
+      @stop="stopMessage">
+      <template v-if="canvasSelection && !visualProgress && !frozenScopeLabel" #scope>
+        <label class="scopePicker" :title="scopeTitle">
+          <icon-vector :size="15" aria-hidden="true" />
+          <span>{{ scopeLabel }}</span>
+          <icon-chevron-down :size="13" aria-hidden="true" />
+          <select v-model="scopeKind" aria-label="Agent 作用范围" :disabled="busy || remoteRunning || applyingRevision">
+            <option value="project">{{ codexCanvasId ? "当前画布" : "整个项目 · 完整工具" }}</option>
+            <option value="canvas">当前画布 · {{ canvasLabel }}（修改预览）</option>
+            <option v-if="canvasSelection.selected.length" value="selection">已选节点 · {{ selectionLabel }}</option>
+            <option v-if="canvasSelection.scene" value="scene">当前场次 · {{ nodeTitle(canvasSelection.scene) }}</option>
+          </select>
+        </label>
+        <el-popover v-if="codexCanvasId" trigger="click" placement="top" :width="290">
+          <template #reference>
+            <button class="directionButton" type="button" :aria-label="includeImages ? '画面与记忆' : '仅文字'" :title="includeImages ? '画面与记忆' : '仅文字，未附带画面'" :disabled="busy || remoteRunning || applyingRevision">
+              <icon-photo v-if="includeImages" :size="16" aria-hidden="true" />
+              <icon-photo-off v-else :size="16" aria-hidden="true" />
+              <span>{{ includeImages ? '画面与记忆' : '仅文字' }}</span>
+            </button>
+          </template>
+          <div class="directionOptions">
+            <label><input type="checkbox" v-model="includeImages" /> 附带相关画面</label>
+            <p>向 Codex 发送选中或 @ 的节点画面、相关镜头和参考图，最多 10 张。视频只抽帧，不含声音。</p>
+            <strong>本画布已确认的修改</strong>
+            <p v-if="!decisions.length">在修改预览中应用改动后，这里会保留最近 12 条摘要。再次引用对应节点时自动带入。</p>
+            <article v-for="item in decisions" :key="item.key">
+              <button type="button" :aria-label="'忘记' + item.label" @click="forget(item.key)">忘记</button>
+              <b>{{ item.label }}</b><p>{{ item.text }}</p>
+            </article>
+          </div>
+        </el-popover>
+      </template>
+    </messageInput>
   </div>
 </template>
 
@@ -90,7 +121,7 @@
 import { locale, translate } from "@lum/i18n/vue";
 import { computed, inject, onBeforeUnmount, reactive, ref, watch } from "vue";
 import axios from "axios";
-import { IconCornerDownRight, IconListDetails, IconLoader2, IconPencil, IconTrash } from "@tabler/icons-vue";
+import { IconChevronDown, IconCornerDownRight, IconListDetails, IconLoader2, IconPencil, IconPhoto, IconPhotoOff, IconTrash, IconVector } from "@tabler/icons-vue";
 import { ElMessage } from "element-plus";
 import { getReadableFileExtension, getReadableFileMimeType } from "@lum/server/documentFormats";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
@@ -98,7 +129,8 @@ import { syncLumAgentSkills } from "@/lib/lumAgentSkills";
 import { onAgentStopped, stopAgent } from "@/lib/agentControl";
 import { writeClipboardText } from "@/lib/clipboard";
 import { showNotification } from "@/lib/notification";
-import { modelChoices } from "@/stores/settings";
+import { codexTextModels, modelChoices, settings } from "@/stores/settings";
+import { codexDraftKey, isCanvasCodex, readConversation } from "./canvasCodex";
 import { useWorkspaceStore } from "@/stores/workspace";
 import type { AgentAttachment, AgentConversation, AgentMessage } from "./types";
 import type { AgentEvent, AgentMention, AgentQueue, AgentQueuedMessage } from "@lum/server/agent/types";
@@ -108,15 +140,37 @@ import { mentionPlainText } from "./mentionText";
 import { canvasRevisionScope, type CanvasContext, type CanvasRevisionScope } from "@lum/tool-canvas/runtime";
 import { createRevision, nodeTitle, revisionSelection, type RevisionCanvas, type RevisionFeedback, type RevisionRow } from "./canvasRevision";
 import canvasRevisionReview from "./conversation/canvasRevisionReview.vue";
+import { useCodexTasks } from "./codexTasks";
+import { prepareDirection, useDirectionHistory } from "./codexDirection";
+import codexTaskList from "./conversation/codexTaskList.vue";
 import messageList from "./conversation/messageList.vue";
 import messageInput from "./conversation/messageInput.vue";
 import directorCarousel from "./conversation/directorCarousel.vue";
 import projectProgressCard from "./conversation/projectProgressCard.vue";
 
-const props = defineProps<{ active: boolean; initialSession: AgentConversation | null; initialModel?: string; sessionFile?: string; disabled: boolean; branchingId?: string }>();
-const emit = defineEmits<{ session: [file: string]; sent: [prompt: string]; event: [event: AgentEvent]; branch: [message: AgentMessage] }>();
+const props = defineProps<{ active: boolean; initialSession: AgentConversation | null; initialModel?: string; preferredModel?: string; canvasCodex?: boolean; codexCanvasId?: string; sessionFile?: string; disabled: boolean; historyFailed?: boolean; branchingId?: string }>();
+const emit = defineEmits<{ selectModel: [value: string]; session: [file: string]; sent: [prompt: string]; event: [event: AgentEvent]; branch: [message: AgentMessage] }>();
 const workspaceStore = useWorkspaceStore();
 const directory = workspaceStore.project?.directory;
+type CodexDraft = {
+  canvasId: string;
+  director?: string;
+  includeImages: boolean;
+  input: ReturnType<InstanceType<typeof messageInput>["captureDraft"]>;
+};
+const drafts = inject<Map<string, CodexDraft> | undefined>("codexDrafts", undefined);
+// 只用服务端确认过的会话身份。相同路径重新建的画布不能拿到旧草稿。
+const draftKey = props.codexCanvasId && directory && props.sessionFile ? codexDraftKey(directory, props.sessionFile) : undefined;
+const savedDraft = draftKey ? drafts?.get(draftKey) : undefined;
+if (savedDraft && draftKey && props.codexCanvasId) {
+  drafts?.delete(draftKey);
+  if (savedDraft.canvasId !== props.codexCanvasId) {
+    for (const mention of [...savedDraft.input.mentions, ...savedDraft.input.nodes]) {
+      if (mention.source.kind !== "canvas" || mention.source.canvasId !== savedDraft.canvasId) continue;
+      mention.source = { ...mention.source, canvasId: props.codexCanvasId, canvasName: props.codexCanvasId.replace(/\.json$/i, "").slice(0, 255) };
+    }
+  }
+}
 const createCanvasContext = inject<(() => CanvasContext | undefined) | undefined>("canvas", undefined);
 const activeCanvas = computed(() => {
   const canvas = createCanvasContext?.() as RevisionCanvas | undefined;
@@ -129,9 +183,35 @@ const selectionLabel = computed(() => {
   return items.length === 1 ? nodeTitle(items[0]!) : items.length + " 个";
 });
 const scopeKind = ref<CanvasRevisionScope["kind"] | "project">("project");
+const scopeLabel = computed(() => {
+  if (scopeKind.value === "selection") return `已选 ${canvasSelection.value?.selected.length ?? 0} 个节点`;
+  if (scopeKind.value === "scene") return "当前场次";
+  if (scopeKind.value === "canvas") return "画布修改预览";
+  return props.codexCanvasId ? "当前画布" : "整个项目 · 完整工具";
+});
+const scopeTitle = computed(() => {
+  const scene = canvasSelection.value?.scene;
+  if (scopeKind.value === "scene" && scene) return "当前场次 · " + nodeTitle(scene);
+  if (scopeKind.value === "selection") return "已选节点 · " + selectionLabel.value;
+  return "作用范围 · " + scopeLabel.value;
+});
 const reviewRows = ref<RevisionRow[]>([]);
 const applyingRevision = ref(false);
 const frozenScopeLabel = ref("");
+const visualProgress = ref("");
+const includeImages = ref(savedDraft?.includeImages ?? true);
+const taskKey = () => directory && props.codexCanvasId && props.sessionFile && directory === workspaceStore.project?.directory
+  ? JSON.stringify([directory, props.codexCanvasId, props.sessionFile]) : undefined;
+const { tasks, track, summary } = useCodexTasks({ key: taskKey, canvas: () => activeCanvas.value, active: () => props.active });
+const { decisions, remember, forget, summarize } = useDirectionHistory(() => props.codexCanvasId && props.sessionFile);
+let revisionKey: string | undefined;
+function onApplied(row: RevisionRow, receipt: unknown) {
+  if (!revisionKey || revisionKey !== taskKey() || props.codexCanvasId !== activeCanvas.value?.id) return;
+  if (row.generation) {
+    const task = receipt as { result: unknown; previousTaskId: string | null };
+    track(row.nodeId, task.result, task.previousTaskId);
+  } else remember(row);
+}
 watch(() => JSON.stringify([activeCanvas.value?.id, canvasSelection.value?.selected.map(node => node.id), canvasSelection.value?.scene?.id]), () => {
   scopeKind.value = canvasSelection.value?.defaultKind ?? "project";
 }, { immediate: true, flush: "sync" });
@@ -152,7 +232,18 @@ const compacting = ref(false);
 const deletingId = ref<string>();
 const restoringAttachment = ref(false);
 const input = ref<InstanceType<typeof messageInput>>();
-const selectedDirector = ref<string>();
+const selectedDirector = ref<string | undefined>(savedDraft?.director);
+function currentDraft(): CodexDraft | undefined {
+  if (!draftKey || !props.codexCanvasId || !input.value) return;
+  const draft = input.value.captureDraft();
+  if (selectedDirector.value || !includeImages.value || draft.content || draft.nodes.length || draft.packageText || draft.quickTask) {
+    return { canvasId: props.codexCanvasId, director: selectedDirector.value, includeImages: includeImages.value, input: draft };
+  }
+}
+onBeforeUnmount(() => {
+  const draft = currentDraft();
+  if (draft && draftKey) drafts?.set(draftKey, draft);
+});
 const directorChoosing = ref(false);
 watch(selectedDirector, id => { if (!id) directorChoosing.value = false; });
 const directorLabel = computed(() => selectedDirector.value === "auto"
@@ -187,10 +278,60 @@ const pendingRunIds = new Set<string>();
 let connected = false;
 let receivingForwardedStream = false;
 const pendingMessage = props.initialSession?.parentFile ? undefined : workspaceStore.pendingAgentMessage;
-const selectedModel = ref(pendingMessage?.model ?? (props.initialSession?.providerId && props.initialSession.modelId
+const selectedModel = ref(props.codexCanvasId ? props.preferredModel || JSON.stringify(["lum-codex", "codex"]) : pendingMessage?.model ?? (props.initialSession?.providerId && props.initialSession.modelId
   ? JSON.stringify([props.initialSession.providerId, props.initialSession.modelId]) : props.initialModel ?? ""));
-const reasoningEffort = ref(pendingMessage?.reasoningEffort ?? props.initialSession?.thinkingLevel ?? "");
-const selectedModelChoice = computed(() => modelChoices.value.find(item => item.value === selectedModel.value));
+// 重开页面后原回复流属于另一个视图，只跟踪当前会话的结束状态。
+watch(() => props.codexCanvasId && props.active && remoteRunning.value && !busy.value && props.sessionFile, (sessionFile, _, onCleanup) => {
+  if (!sessionFile || !directory || !props.codexCanvasId) return;
+  const canvasId = props.codexCanvasId;
+  const polling = new AbortController();
+  let timer: ReturnType<typeof setTimeout>;
+  const refresh = async () => {
+    try {
+      const session = await readConversation({ directory, canvasId, sessionFile }, polling.signal);
+      if (polling.signal.aborted || busy.value) return;
+      messages.value = session.messages.map(message => ({ ...message }));
+      runId = session.runId;
+      remoteRunning.value = session.running ?? false;
+      if (!remoteRunning.value) return;
+    } catch { if (polling.signal.aborted) return; }
+    timer = setTimeout(refresh, 1800);
+  };
+  timer = setTimeout(refresh, 900);
+  onCleanup(() => { clearTimeout(timer); polling.abort(); });
+}, { immediate: true });
+const selectedModelChoice = computed(() => (props.codexCanvasId ? codexTextModels : modelChoices).value.find(item => item.value === selectedModel.value));
+const projectEffort = ref(pendingMessage?.reasoningEffort ?? props.initialSession?.thinkingLevel ?? "");
+const effortKey = computed(() => "lum.canvasAgent.effort." + JSON.stringify([directory, props.codexCanvasId, selectedModel.value]));
+const storedEffort = ref<string | null>(null);
+watch([effortKey, () => props.active], ([key, active]) => {
+  if (!props.codexCanvasId || !active) return;
+  try { storedEffort.value = localStorage.getItem(key); } catch { storedEffort.value = null; }
+}, { immediate: true, flush: "sync" });
+const reasoningEffort = computed({
+  get() {
+    if (!props.codexCanvasId) return projectEffort.value;
+    const defaults = settings.value.modelDefaults as { language?: { thinkingLevel?: string } } | undefined;
+    return storedEffort.value ?? (selectedModelChoice.value?.isDefault && defaults?.language?.thinkingLevel || "");
+  },
+  set(value: string) {
+    if (!props.codexCanvasId) { projectEffort.value = value; return; }
+    storedEffort.value = value;
+    try { localStorage.setItem(effortKey.value, value); } catch { /* 本次会话仍可使用 */ }
+  },
+});
+watch(() => props.preferredModel, value => {
+  if (props.codexCanvasId && value && isCanvasCodex(value)) selectedModel.value = value;
+  if (!props.codexCanvasId && value && modelChoices.value.some(item => item.value === value)) selectedModel.value = value;
+}, { immediate: true });
+function selectModel(value: string) {
+  if (props.codexCanvasId || isCanvasCodex(value)) {
+    if (props.canvasCodex && value !== selectedModel.value) emit("selectModel", value);
+    return;
+  }
+  selectedModel.value = value;
+  if (props.canvasCodex && props.active && value) emit("selectModel", value);
+}
 const contextWindow = computed(() => contextUsage.value?.contextWindow ?? selectedModelChoice.value?.contextWindow ?? 262144);
 function showSteeringMessage(message: AgentQueuedMessage) {
   if (messages.value.some(item => item.role === "user" && (item.queueId === message.id || item.id === message.id))) return;
@@ -273,11 +414,13 @@ function receiveEvent(event: AgentEvent) {
   }
 }
 
-defineExpose({ receiveEvent, beginProjectStop, getRunId: () => runId, getSelectedModel: () => selectedModel.value, setSelectedModel: (value: string) => { if (!modelChoices.value.some(item => item.value === value)) throw new Error("请选择已配置的模型"); if (locked.value || remoteRunning.value) throw new Error("总 Agent 正在运行，完成后可以切换模型"); selectedModel.value = value; },
+defineExpose({ receiveEvent, beginProjectStop, getRunId: () => runId, getSelectedModel: () => selectedModel.value, setSelectedModel: (value: string) => { if (!modelChoices.value.some(item => item.value === value)) throw new Error("请选择已配置的模型"); if (locked.value || remoteRunning.value) throw new Error("总 Agent 正在运行，完成后可以切换模型"); selectModel(value); },
+  hasDraft: () => !!currentDraft(),
   addNodeMention: (mention: AgentMention) => input.value?.addNodeMention(mention) ?? Promise.resolve(false),
 });
 
 function submitMessage(mode?: "steer" | "followUp") {
+  if (props.codexCanvasId && (busy.value || remoteRunning.value)) return;
   if ((busy.value || remoteRunning.value) && (frozenScopeLabel.value || activeCanvas.value && scopeKind.value !== "project")) return ElMessage.warning("请等当前回复结束后再发送新的画布范围请求");
   if (busy.value || remoteRunning.value) return sendQueuedMessage(mode ?? "followUp");
   return sendMessage(editingId.value ? messages.value.find(item => item.id === editingId.value) : undefined);
@@ -307,7 +450,7 @@ async function sendQueuedMessage(streamingBehavior: "steer" | "followUp") {
     const response = await fetch("/api/agent", {
       method: "POST",
       headers: { "Accept-Language": locale.value, "Content-Type": "application/json", "x-lum-workspace": "1" },
-      body: JSON.stringify({ prompt, useSkills, directory, sessionFile, runId: requestRunId, expectedRunId,
+      body: JSON.stringify({ prompt, useSkills, directorBrief: instance.getDirectorBrief(prompt), directory, sessionFile, runId: requestRunId, expectedRunId,
         providerId: model.providerId, modelId: model.modelId, thinkingLevel: reasoningEffort.value || undefined, streamingBehavior }),
       signal: requestController.signal,
     });
@@ -515,8 +658,14 @@ async function sendCanvasResult(event: Extract<AgentEvent, { type: "canvasCall" 
   let body: string;
   try {
     signal.throwIfAborted();
+    if (props.codexCanvasId && (canvasContext?.id !== props.codexCanvasId || activeCanvas.value?.id !== props.codexCanvasId || directory !== workspaceStore.project?.directory)) throw Object.assign(new Error("画布已不可用，请重新发送消息"), { code: "CANVAS_UNAVAILABLE" });
     if (!canvasContext) throw Object.assign(new Error("当前页面没有激活的画布"), { code: "CANVAS_UNAVAILABLE" });
+    const key = taskKey();
+    const nodeId = key && event.name === "nodeTools" && /^node:generate(Image|Video|Audio)$/.test(String(event.args.name))
+      ? String(event.args.nodeId) : undefined;
+    const previous = nodeId ? activeCanvas.value?.revisionGraph().nodes.find(item => item.id === nodeId)?.data.mediaTask?.taskId ?? null : null;
     const result = await canvasContext.call(event, signal);
+    if (nodeId && key === taskKey() && canvasContext.id === activeCanvas.value?.id && !signal.aborted) track(nodeId, result, previous);
     body = JSON.stringify({ directory, callId: event.callId, result: result ?? null });
   } catch (error) {
     body = JSON.stringify({ directory, callId: event.callId, error: (error instanceof Error && error.message ? error.message : translate("画布操作失败")).slice(0, 8000), unavailable: (error as { code?: string })?.code === "CANVAS_UNAVAILABLE" });
@@ -543,11 +692,13 @@ async function sendCanvasResult(event: Extract<AgentEvent, { type: "canvasCall" 
 
 async function sendMessage(source?: AgentMessage, nodeRequest?: { prompt: string; signal: AbortSignal; attachments?: AgentAttachment[] }, feedback?: RevisionFeedback, acknowledgeFeedback?: () => void) {
   const instance = input.value;
+  const sessionFile = props.sessionFile;
   const draft = instance?.getDraft();
   const editing = source && editingId.value === source.id;
   const prompt = (feedback?.prompt ?? nodeRequest?.prompt ?? (source && !editing ? source.content : (draft?.prompt ?? ""))).trim();
   const explicitSkill = /^\/skill:/.test(prompt);
-  const useSkills = !!nodeRequest || explicitSkill || !!draft?.useSkills;
+  let useSkills = props.codexCanvasId ? !feedback && !nodeRequest && (explicitSkill || !!draft?.useSkills)
+    : !!nodeRequest || explicitSkill || !!draft?.useSkills;
   const attachments = reactive((feedback ? [] : nodeRequest ? nodeRequest.attachments ?? [] : source && !editing ? source.attachments ?? [] : draft?.attachments ?? []).map(item => ({ ...item })));
   const mentionedIds = nodeRequest || feedback ? [] : source && !editing ? (source.mentions ?? []).filter(mention => prompt.includes(`{{mention:${mention.id}}}`)).map(mention => mention.id)
     : draft?.mentionedIds ?? [];
@@ -562,22 +713,42 @@ async function sendMessage(source?: AgentMessage, nodeRequest?: { prompt: string
   const model = selectedModelChoice.value;
   if (!directory) return ElMessage.warning("请先打开项目");
   if (!model) return ElMessage.warning("请先选择模型");
-  if (!source && !nodeRequest && !feedback && prompt) {
-    const director = instance.getDirectorBrief(prompt);
-    if (director && attachments.length >= 20) return ElMessage.warning("请移除一项附件，为导演指引留出空间");
-    if (director) attachments.push(director);
+  if (props.codexCanvasId) {
+    if (!sessionFile) return ElMessage.warning("对话正在准备，请稍后发送");
+    if (!nodeRequest && !feedback && scopeKind.value !== "project" && /^\/skill:scriptWriting\s/.test(prompt) && prompt.includes("目标剧本节点：")) {
+      return ElMessage.warning("修改预览无法写入剧本节点。请将作用范围切到「当前画布」后再发送，原创设定已保留。");
+    }
+    if (activeCanvas.value?.id !== props.codexCanvasId || directory !== workspaceStore.project?.directory) return ElMessage.warning("画布已不可用，请重新发送消息");
+    if (attachments.length || mentions.some(item => item.source.kind !== "canvas" || item.source.canvasId !== props.codexCanvasId)) {
+      return ElMessage.warning("Codex 支持文字和当前画布的节点引用");
+    }
   }
+  const directorBrief = !source && !nodeRequest && !feedback && prompt ? instance.getDirectorBrief(prompt) : undefined;
 
   let canvasContext = createCanvasContext?.();
+  const canvasId = canvasContext?.id;
+  const contextCanvas = props.codexCanvasId && !nodeRequest ? activeCanvas.value : undefined;
+  const key = taskKey();
+  const selected = canvasSelection.value;
+  const referenced = mentions.flatMap(item => item.source.kind === "canvas" ? [item.source.nodeId] : []);
+  const selection = scopeKind.value === "scene" ? selected?.sceneNodes : selected?.selected;
+  const selectedIds = selection?.map(node => node.id) ?? [];
+  const rawIds = [...new Set(feedback?.nodeIds ?? [...referenced, ...selectedIds])];
+  const review = !!contextCanvas && !feedback && !source && (draft?.review || (!!rawIds.length && /审片|检查穿帮|检查连戏/.test(prompt)));
+  if (review && !includeImages.value) return ElMessage.warning("请在「仅文字」中开启附带相关画面，再进行审片。");
+  if (review && !rawIds.length) return ElMessage.warning("请选中或 @ 要审看的图片、视频或分镜脚本节点。");
+  const idsForContext = !contextCanvas || (!review && !referenced.length && /^(你好|在吗|谢谢|hello|hi)[！!？?。.\s]*$/i.test(prompt)) ? [] : rawIds.slice(0, 24);
+  if (contextCanvas && rawIds.length > 24) ElMessage.info("本轮镜头资料仅取前 24 个节点，可缩小选区精确指定。");
   let revisionScope: CanvasRevisionScope | undefined;
-  if (!nodeRequest && (feedback || scopeKind.value !== "project") && activeCanvas.value && canvasSelection.value) {
+  if (!nodeRequest && (review || feedback || scopeKind.value !== "project") && activeCanvas.value && canvasSelection.value) {
     if (reviewRows.value.length) return ElMessage.warning("请先执行或关闭当前修改预览");
-    const kind = feedback ? "selection" : scopeKind.value as CanvasRevisionScope["kind"];
+    const kind = feedback || review ? "selection" : scopeKind.value as CanvasRevisionScope["kind"];
     const selection = canvasSelection.value;
-    const ids = feedback?.nodeIds ?? (kind === "scene" ? selection.sceneNodes : kind === "selection" ? selection.selected : selection.nodes).map(node => node.id);
+    const ids = review ? idsForContext.filter(id => !selectedIds.length || selectedIds.includes(id))
+      : feedback?.nodeIds ?? (kind === "scene" ? selection.sceneNodes : kind === "selection" ? selection.selected : selection.nodes).map(node => node.id);
     try {
-      revisionScope = canvasRevisionScope.parse({ kind, nodeIds: ids, groupId: kind === "scene" ? selection.scene?.id : undefined, textRange: feedback?.textRange });
-      canvasContext = createRevision(activeCanvas.value, revisionScope, rows => { reviewRows.value = rows; }, () => activeCanvas.value?.id);
+      revisionScope = canvasRevisionScope.parse({ kind, nodeIds: ids, groupId: kind === "scene" || (review && scopeKind.value === "scene") ? selection.scene?.id : undefined, textRange: feedback?.textRange });
+      canvasContext = createRevision(activeCanvas.value, revisionScope, rows => { revisionKey = key; reviewRows.value = rows; }, () => activeCanvas.value?.id, review);
       frozenScopeLabel.value = feedback?.textRange ? "所选文字" : kind === "selection" ? "已选节点 · " + ids.length + " 个" : kind === "scene" && selection.scene ? "当前场次 · " + nodeTitle(selection.scene) : "当前画布 · " + canvasLabel.value;
     } catch (error) { const message = error instanceof Error ? error.message : "画布范围已变化"; if (feedback) feedback.error = message; return ElMessage.warning(message); }
   }
@@ -622,18 +793,30 @@ async function sendMessage(source?: AgentMessage, nodeRequest?: { prompt: string
         await syncLumAgentSkills(directory, requestController.signal);
       } catch (error) {
         if (nodeRequest || explicitSkill || requestController.signal.aborted) throw error;
-        console.warn("Lum Skill 同步失败，继续使用已有技能", error);
+        useSkills = false;
+        queue.value.useSkills = false;
+        ElMessage.warning("技能同步失败，本轮已跳过自动匹配");
       }
     }
+    const direction = contextCanvas ? await prepareDirection({
+      directory, canvas: contextCanvas, ids: idsForContext, prompt, review, includeImages: includeImages.value,
+      signal: requestController.signal, progress: text => { visualProgress.value = text; },
+      current: () => !!key && key === taskKey() && canvasId === activeCanvas.value?.id && !isSuperseded(),
+      tasks: summary(), decisions: summarize(idsForContext),
+    }) : undefined;
+    visualProgress.value = "";
     if (!source && !nodeRequest && !feedback) await instance.clearDraft();
     requestController.signal.throwIfAborted();
     await uploadAttachments(attachments, directory, requestController.signal);
+    direction?.verify();
     if (!isSuperseded()) remoteRunning.value = true;
     pendingRunIds.add(requestRunId);
     const response = await fetch("/api/agent", {
       method: "POST",
       headers: { "Accept-Language": locale.value, "Content-Type": "application/json", "x-lum-workspace": "1" },
-      body: JSON.stringify({ prompt, useSkills, mentions, attachments: attachments.map(({ name, path, mimeType }) => ({ name, path, mimeType })), directory, runId: requestRunId, providerId: model.providerId, modelId: model.modelId, thinkingLevel: reasoningEffort.value || undefined, sessionFile: props.sessionFile, resendFrom, canvas: canvasContext ? { id: canvasContext.id, tools: canvasContext.tools, revisionScope } : undefined }),
+      body: JSON.stringify({ prompt, useSkills, directorBrief, mentions, attachments: attachments.map(({ name, path, mimeType }) => ({ name, path, mimeType })), directory, runId: requestRunId, providerId: model.providerId, modelId: model.modelId,
+        ...(props.codexCanvasId ? { codexEffort: reasoningEffort.value || undefined, codexContext: direction?.context } : { thinkingLevel: reasoningEffort.value || undefined }),
+        sessionFile, resendFrom, canvas: canvasContext ? { id: canvasId, tools: canvasContext.tools, revisionScope } : undefined }),
       signal: requestController.signal,
     });
     connected = response.ok;
@@ -713,6 +896,7 @@ async function sendMessage(source?: AgentMessage, nodeRequest?: { prompt: string
               stream.begin(reply);
             }
             userMessage.entryId = event.id;
+            if (props.codexCanvasId && messages.value.find(item => item.role === "user" && item.entryId) === userMessage) emit("sent", prompt);
             userMessage.queueId = event.queueId;
             userMessage.delivery = event.delivery;
             reply.replyTo = event.id;
@@ -742,13 +926,17 @@ async function sendMessage(source?: AgentMessage, nodeRequest?: { prompt: string
     pendingRunIds.delete(requestRunId);
     if (runId === requestRunId) runId = undefined;
     if (source && !accepted) throw new Error("服务端未确认重发，请重新打开对话后重试");
-    emit("sent", mentionPlainText(prompt, mentions) || attachments[0]?.name || "新对话");
+    if (!props.codexCanvasId) emit("sent", mentionPlainText(prompt, mentions) || attachments[0]?.name || "新对话");
     if (accepted && ownsStream && !forwarded && !isSuperseded() && !props.initialSession?.parentFile && !stopping.value && !projectStops.value
       && !requestController.signal.aborted && !stoppedRunIds.has(requestRunId)) {
       void showNotification({ title: "Lum", body: translate("Agent 已完成回复") })
         .catch(error => console.warn("系统通知发送失败", error));
     }
   } catch (error) {
+    if (!pendingRunIds.has(requestRunId) && !connected && !accepted && !wasRemoteRunning && runId === requestRunId) {
+      remoteRunning.value = false;
+      runId = undefined;
+    }
     if ((error as { terminal?: boolean })?.terminal) {
       pendingRunIds.delete(requestRunId);
       if (!isSuperseded() && (!wasRemoteRunning || runId === requestRunId)) {
@@ -792,6 +980,7 @@ async function sendMessage(source?: AgentMessage, nodeRequest?: { prompt: string
     controller = undefined;
     connected = false;
     frozenScopeLabel.value = "";
+    visualProgress.value = "";
   }
   // 节点必须拿到本次请求的最终回复，不能把“模型解释未执行”一律变成未知错误。
   if (nodeRequest) return { reply: reply.content.trim(), error: reply.error };
@@ -814,6 +1003,10 @@ const nodeRequests = new Map<string, { controller: AbortController; started: boo
 function handleNodeRequest(event: Event) {
   const detail = (event as CustomEvent).detail;
   if ((detail?.scope !== "lum.previs" && detail?.scope !== "toonflow.previs") || detail.accepted || detail.directory !== directory || !props.active || props.initialSession?.parentFile) return;
+  if (props.codexCanvasId && detail.attachments?.length) {
+    detail.error = "当前 Codex 片场编排不支持参考图附件。请在片场 AI 模型栏选择支持看图的模型后重试。";
+    return;
+  }
   if (!selectedModelChoice.value) { detail.error = "请在片场的 AI 模型栏选择已配置的模型"; return; }
   if (!createCanvasContext?.()) { detail.error = "当前画布尚未就绪，请等待加载完成再重试"; return; }
   if (editingId.value !== undefined) { detail.error = "总 Agent 正在编辑已有消息，请完成或取消该消息编辑后再重试"; return; }
@@ -841,7 +1034,8 @@ function handleNodeRequest(event: Event) {
   };
   void run().then(result => {
     const outcome = result && "reply" in result ? result : undefined;
-    window.dispatchEvent(new CustomEvent("lum:agentNodeResult", { detail: { scope: detail.scope, requestId: detail.requestId, reply: outcome?.reply.slice(0, 4000), error: controller.signal.aborted ? "已取消生成" : outcome?.error } }));
+    const error = controller.signal.aborted ? "已取消生成" : outcome ? outcome.error : "片场请求未提交，请检查总 Agent 会话和模型后重试。";
+    window.dispatchEvent(new CustomEvent("lum:agentNodeResult", { detail: { scope: detail.scope, requestId: detail.requestId, reply: outcome?.reply.slice(0, 4000), error } }));
   }, error => {
     window.dispatchEvent(new CustomEvent("lum:agentNodeResult", { detail: { scope: detail.scope, requestId: detail.requestId, error: error instanceof Error ? error.message : "总 Agent 请求失败" } }));
   }).finally(() => nodeRequests.delete(detail.requestId));
@@ -882,6 +1076,13 @@ onBeforeUnmount(abortRequest);
 </script>
 
 <style lang="scss">
+.directionOptions {
+  font-size:12px; line-height:1.6; max-height:min(400px,55vh); overflow:auto; overflow-wrap:anywhere;
+  label { display:flex; align-items:center; gap:5px; cursor:pointer; font-size:13px; }
+  p { margin:5px 0 10px; color:var(--el-text-color-secondary); }
+  article { margin-top:6px; padding-top:6px; border-top:1px solid var(--el-border-color); }
+  button { float:right; background:none; border:0; color:var(--lum-link); cursor:pointer; }
+}
 .agentConversation {
   display: flex;
   flex: 1;
@@ -890,8 +1091,51 @@ onBeforeUnmount(abortRequest);
   overflow: hidden;
 
   .revisionScope {
-    display: flex; align-items: center; gap: 8px; padding: 3px 16px; font-size: 12px; color: var(--el-text-color-secondary);
-    select { max-width: 75%; color: var(--el-text-color-primary); background: var(--el-bg-color); border: 1px solid var(--el-border-color); border-radius: 5px; padding: 3px; }
+    flex-shrink: 0;
+    margin: 4px 12px 8px;
+    font-size: 12px;
+    color: var(--el-text-color-secondary);
+    overflow-wrap: anywhere;
+  }
+
+  .scopePicker, .directionButton {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-height: 30px;
+    padding: 0 6px;
+    font: inherit;
+    color: inherit;
+    white-space: nowrap;
+    background: none;
+    border: 0;
+    border-radius: var(--lum-control-radius);
+    cursor: pointer;
+    svg { flex: none; }
+    &:hover { background: var(--el-fill-color); color: var(--lum-text); }
+    &:focus-visible, &:has(:focus-visible) { outline: 2px solid var(--lum-link); }
+    &:disabled, &:has(:disabled) { cursor: not-allowed; opacity: .65; }
+  }
+  .scopePicker {
+    position: relative;
+    min-width: 0;
+    span { overflow: hidden; text-overflow: ellipsis; }
+    select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: inherit; font: inherit; }
+  }
+  .directionButton { flex: none; margin-left: auto; }
+  @container composer (max-width: 354px) {
+    .scopePicker, .directionButton { padding: 0 3px; gap: 3px; }
+    .scopePicker svg:first-child { display: none; }
+  }
+  @container composer (max-width: 340px) {
+    .directionButton svg { display: none; }
+  }
+  @container composer (max-width: 305px) {
+    .directionButton { justify-content: center; min-width: 30px; span { display: none; } svg { display: block; } }
+  }
+  @container composer (max-width: 254px) {
+    .creationTools .toolsTrigger svg:first-child { display: none; }
+    .scopePicker svg { display: none; }
   }
 
   .compactionStatus {

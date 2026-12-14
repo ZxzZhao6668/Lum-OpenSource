@@ -6,7 +6,7 @@ import { usesNativeScale } from "./assetLibrary";
 import { getAssetItemType, getAssetPlacementScale } from "./assetMetadata";
 import { createModelGroup, type ModelDefinition } from "./modelGeometry";
 import { measureCollisionBounds } from "./sceneCollision";
-import { createSceneObject, type SceneAsset, type SceneDocument, type SceneObject } from "./sceneDocument";
+import { createSceneObject, isPerson, type SceneAsset, type SceneDocument, type SceneObject } from "./sceneDocument";
 import { disposeObject } from "./sceneResources";
 import { getTerrainHeight, worldSizeLimits } from "./terrainModel";
 
@@ -42,7 +42,6 @@ export function detectModelFront(definition: ModelDefinition, animal = false): {
   if (Math.hypot(vx, vz) < 0.05) return { front: { x: 0, z: -1 }, detected: false };
   return { front: Math.abs(vx) > Math.abs(vz) ? { x: Math.sign(vx), z: 0 } : { x: 0, z: Math.sign(vz) }, detected: true };
 }
-const isPerson = (asset: SceneAsset) => asset.shape === "person" || asset.shape === "seatedPerson" || asset.shape === "kneelingPerson" || asset.shape === "riggedPerson";
 /** 素材摆进场景后的真实占地和正面方向：和视口同一套造型、碰撞包围盒和缩放规则（视口按包围盒中心对齐摆放位置）。外部GLB无法测量时返回undefined。 */
 export function measureAssetFootprint(asset: SceneAsset): Footprint | undefined {
   const cached = footprints.get(asset.id);
@@ -590,6 +589,8 @@ export function replaceObjectsAsset(objects: SceneObject[], ids: ReadonlySet<str
     const oldFront = measureAssetFootprint(object.asset)?.front;
     const turn = oldFront && newFront ? angle(oldFront) - angle(newFront) : 0;
     const name = object.asset.name && object.name.includes(object.asset.name) ? object.name.replace(object.asset.name, asset.name).slice(0, 160) : object.name;
-    return { ...object, asset, name, rotation: { ...object.rotation, y: Math.round(((object.rotation.y + turn + 540) % 360 - 180) * 100) / 100 } };
+    const replaced = { ...object, asset, name, rotation: { ...object.rotation, y: Math.round(((object.rotation.y + turn + 540) % 360 - 180) * 100) / 100 } };
+    if (!isPerson(asset)) delete replaced.actorBinding;
+    return replaced;
   });
 }

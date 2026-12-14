@@ -15,7 +15,72 @@ export interface ScriptSetup {
   extra?: string;
 }
 
-export interface ScriptEpisode { id: string; title: string; content: string }
+export interface EpisodeDesign {
+  mode: "protect" | "polish" | "adapt";
+  summary: string;
+  relationships: { from: string; to: string; relation: string }[];
+  beats: { label: string; emotion: string; intensity: number }[];
+  foreshadowing: string[];
+  logic: string[];
+  dialogue: string[];
+  visual: string[];
+  assets: { name: string; kind: ScriptEntity["kind"]; description: string }[];
+}
+
+export interface EpisodeDraft {
+  id: string;
+  savedAt: string;
+  source: string;
+  content: string;
+  design: EpisodeDesign;
+}
+
+export interface EpisodeVersion {
+  id: string;
+  savedAt: string;
+  title: string;
+  content: string;
+  durationSeconds?: number;
+  design?: EpisodeDesign;
+  designSource?: string;
+}
+
+export interface ScriptEpisode {
+  id: string;
+  title: string;
+  content: string;
+  durationSeconds?: number;
+  design?: EpisodeDesign;
+  designSource?: string;
+  draft?: EpisodeDraft;
+  versions?: EpisodeVersion[];
+}
+
+export function episodeSeconds(document: ScriptDocument, episode?: ScriptEpisode) {
+  return episode?.durationSeconds ?? Math.max(1, Math.round((document.setup?.episodeMinutes ?? 3) * 60));
+}
+
+/** 正文变化时保留旧设计供对照，避免把失效设计送进拆镜。 */
+export function episodeSource(episode: Pick<ScriptEpisode, "title" | "content" | "durationSeconds">) {
+  const value = JSON.stringify([episode.title, episode.durationSeconds, episode.content]);
+  let hash = 2166136261;
+  for (let i = 0; i < value.length; i++) hash = Math.imul(hash ^ value.charCodeAt(i), 16777619);
+  return value.length + "-" + (hash >>> 0).toString(36);
+}
+
+export function episodeDesignPrompt(episode?: ScriptEpisode) {
+  const design = episode?.design;
+  if (!episode || !design || episode.designSource !== episodeSource(episode)) return "";
+  return [
+    "本集已采用的编剧设计（以剧本原文为准）",
+    design.summary,
+    ...design.relationships.map(item => "人物关系：" + item.from + " → " + item.to + " · " + item.relation),
+    ...design.beats.map((item, i) => "节拍 " + (i + 1) + "：" + item.label + " · " + item.emotion + " " + item.intensity + "/10"),
+    ...design.foreshadowing.map(item => "伏笔：" + item),
+    ...design.visual.map(item => "视觉化：" + item),
+    ...design.assets.map(item => "资产：" + item.name + " · " + item.description),
+  ].join("\n");
+}
 
 export interface ScriptDocument {
   lumScript: 1;
@@ -54,6 +119,48 @@ export function createScriptDocument(title = "未命名剧本", kind: ScriptDocu
 const text = (value: unknown, max = 2_000_000) => typeof value === "string" ? value.slice(0, max) : "";
 const strings = (value: unknown) => Array.isArray(value) ? value.filter(item => typeof item === "string").slice(0, 20) as string[] : [];
 
+export const episodeHistoryLimit = 12;
+
+function readDesign(input?: EpisodeDesign): EpisodeDesign | undefined {
+  if (!input || !["protect", "polish", "adapt"].includes(input.mode) || !text(input.summary).trim()) return;
+  const list = <T>(value: T[]) => Array.isArray(value) ? value.slice(0, 100) : [];
+  const notes = (value: string[]) => list(value).map(item => text(item, 4000)).filter(Boolean);
+  return {
+    mode: input.mode, summary: text(input.summary, 4000),
+    relationships: list(input.relationships).flatMap(item => item?.from && item.to && item.relation
+      ? [{ from: text(item.from, 120), to: text(item.to, 120), relation: text(item.relation, 4000) }] : []),
+    beats: list(input.beats).flatMap(item => item?.label && item.emotion && Number.isFinite(item.intensity)
+      ? [{ label: text(item.label, 4000), emotion: text(item.emotion, 120), intensity: Math.min(10, Math.max(0, item.intensity)) }] : []),
+    foreshadowing: notes(input.foreshadowing), logic: notes(input.logic), dialogue: notes(input.dialogue), visual: notes(input.visual),
+    assets: list(input.assets).flatMap(item => item?.name && ["character", "scene", "prop"].includes(item.kind)
+      ? [{ name: text(item.name, 120), kind: item.kind, description: text(item.description, 4000) }] : []),
+  };
+}
+
+function readStudio(episode: Partial<ScriptEpisode>) {
+  function readFields(value: Partial<ScriptEpisode>) {
+    const design = readDesign(value.design);
+    const seconds = value.durationSeconds;
+    return {
+      ...(seconds && Number.isFinite(seconds) ? { durationSeconds: Math.min(3600, Math.max(1, Math.round(seconds))) } : {}),
+      ...(design ? { design, designSource: text(value.designSource, 64) } : {}),
+    };
+  }
+  const draft = episode.draft;
+  const design = readDesign(draft?.design);
+  const versions = (Array.isArray(episode.versions) ? episode.versions : []).slice(0, episodeHistoryLimit).flatMap(item =>
+    text(item?.id) && typeof item.content === "string" ? [{
+      id: text(item.id, 64), savedAt: text(item.savedAt, 40), title: text(item.title, 200), content: text(item.content), ...readFields(item),
+    }] : []);
+  return {
+    ...readFields(episode),
+    ...(draft && design && text(draft.id) && text(draft.source) ? { draft: {
+      id: text(draft.id, 64), source: text(draft.source, 100), savedAt: text(draft.savedAt, 40), content: text(draft.content), design,
+    } } : {}),
+    ...(versions.length ? { versions } : {}),
+  };
+}
+
 /** 读入时宽松修正：缺字段补默认值，不认识的字段丢弃。 */
 export function normalizeScriptDocument(value: unknown): ScriptDocument {
   if (!value || typeof value !== "object") throw new Error("剧本文件格式无效");
@@ -79,7 +186,7 @@ export function normalizeScriptDocument(value: unknown): ScriptDocument {
     episodes: (Array.isArray(raw.episodes) ? raw.episodes : []).slice(0, 200).flatMap((item, index) => {
       if (!item || typeof item !== "object") return [];
       const episode = item as Partial<ScriptEpisode>;
-      return [{ id: text(episode.id, 64) || crypto.randomUUID(), title: text(episode.title, 200) || `第${index + 1}集`, content: text(episode.content) }];
+      return [{ id: text(episode.id, 64) || crypto.randomUUID(), title: text(episode.title, 200) || `第${index + 1}集`, content: text(episode.content), ...readStudio(episode) }];
     }),
   };
 }
@@ -134,7 +241,7 @@ export function scriptEntities(document: ScriptDocument) {
 
 /** 给图片模型的一段简短描述：优先取外形、设定类字段。 */
 export function entityBrief(entity: ScriptEntity, limit = 400) {
-  const preferred = ["外形", "外观", "形象", "造型", "人物设定", "类型", "空间对行动的限制", "戏剧作用", "使用边界", "材质"];
+  const preferred = ["视觉要点", "外形", "外观", "形象", "造型", "人物设定", "类型", "空间对行动的限制", "可复用动作位置", "戏剧作用", "使用边界", "材质"];
   const picked = preferred.flatMap(key => entity.fields[key] ? [`${key}：${entity.fields[key]}`] : []);
   const value = (picked.length ? picked.join("；") : entity.description.replace(/[*#>-]/g, " ")).replace(/\s+/g, " ").trim();
   return value.length > limit ? value.slice(0, limit) + "…" : value;

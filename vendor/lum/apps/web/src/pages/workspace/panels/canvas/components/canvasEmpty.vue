@@ -20,16 +20,19 @@
         @dblclick.stop
         @click.stop="emit('create', item.type)">
         <component :is="item.icon" class="actionIcon" :size="22" stroke="1.7" aria-hidden="true" focusable="false" />
-        <span>{{ item.label }}</span>
+        <span class="actionLabel" :title="item.label">{{ item.label }}</span>
       </button>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
+import { computed } from "vue";
 import { createVueComponent, IconBox, IconClick, IconFileText, IconPhoto, IconWaveSine } from "@tabler/icons-vue";
+import { generalSettings } from "@/stores/settings";
+import { mediaNodeMenu } from "../mediaNodeMenu";
 
-defineProps<{ availableNodes: { type: string }[] }>();
+const props = defineProps<{ availableNodes: { type: string; label: string }[] }>();
 const emit = defineEmits<{ create: [type: string] }>();
 const IconFilmSlate = createVueComponent("outline", "film-slate", "FilmSlate", [
   ["path", { d: "M4 11h16v7a2 2 0 0 1 -2 2H6a2 2 0 0 1 -2 -2z" }],
@@ -37,13 +40,14 @@ const IconFilmSlate = createVueComponent("outline", "film-slate", "FilmSlate", [
   ["path", { d: "m8 5.7 2.1 3m4.1 -4.6 2.1 3" }],
 ]);
 // scriptSetup 打开剧本设定器，确认后创建剧本节点。
-const actions: { type: string; label: string; nodeType?: string; icon: typeof IconFileText }[] = [
+const actions = computed<{ type: string; label: string; nodeType?: string; icon: typeof IconFileText }[]>(() => [
   { type: "scriptSetup", label: "剧本生成", nodeType: "remote-scriptNode", icon: IconFileText },
-  { type: "remote-imageGenerationNode", label: "图片生成", icon: IconPhoto },
-  { type: "remote-videoGenerationNode", label: "视频生成", icon: IconFilmSlate },
-  { type: "remote-audioGenerationNode", label: "音频生成", icon: IconWaveSine },
+  ...mediaNodeMenu(generalSettings.value.nodeMenu, props.availableNodes).media.map(item => ({
+    ...item,
+    icon: item.kind === "image" ? IconPhoto : item.kind === "video" ? IconFilmSlate : IconWaveSine,
+  })),
   { type: "remote-trumanMap", label: "白模预演", icon: IconBox },
-];
+]);
 
 function moveEdgeGlow(event: PointerEvent) {
   const button = event.currentTarget as HTMLButtonElement;
@@ -61,7 +65,7 @@ function clearEdgeGlow(event: PointerEvent) {
 <style scoped lang="scss">
 .canvasEmpty {
   position: absolute;
-  inset: 0;
+  inset: 0 var(--canvasFloatGutter, 0px) 0 0;
   z-index: 4;
   display: flex;
   flex-direction: column;
@@ -150,6 +154,12 @@ function clearEdgeGlow(event: PointerEvent) {
       &:disabled {
         opacity: 0.45;
         cursor: not-allowed;
+      }
+
+      .actionLabel {
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
       }
 
       .actionIcon {

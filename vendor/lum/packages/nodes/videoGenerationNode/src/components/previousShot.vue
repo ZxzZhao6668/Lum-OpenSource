@@ -1,5 +1,5 @@
 <template>
-  <el-dialog v-model="visible" title="承接上一镜" width="520px" appendToBody destroyOnClose>
+  <el-dialog v-model="visible" title="承接上一镜" width="min(540px, 94vw)" top="6vh" appendToBody destroyOnClose>
     <div class="previousShotPanel nodrag nopan nowheel" @pointerdown.stop @keydown.stop>
       <label>上一镜视频
         <select v-model="sourceKey" :disabled="busy">
@@ -11,23 +11,25 @@
       <template v-if="source">
         <label>衔接方式
           <select v-model="method" :disabled="busy">
-            <option value="video" :disabled="!!model && !videoSupported">参考末段动作</option>
+            <option value="auto">尾部参考 · 自动跟随模型</option>
+            <option value="video" :disabled="!!model && !videoSupported">参考末段动作 · 手动</option>
             <option value="frame" :disabled="!!model && !frameSupported">尾帧接首帧</option>
           </select>
         </label>
-        <p v-if="model && !videoSupported">当前模型没有视频参考模式。尾帧可以传递构图和姿势。</p>
-        <p v-if="model && !frameSupported && !videoSupported">请先在节点中选择支持视频参考或首帧输入的模型。</p>
+        <p v-if="!supported">请改选支持当前衔接方式的模型，或切换到自动跟随。</p>
+        <p v-else-if="method === 'auto'" role="status">本地准备末段和尾帧。{{ !model ? "选择模型后自动匹配。" : videoSupported ? (mixedSupported && includeFrame ? "当前使用末段视频和尾帧图。" : "当前仅使用末段视频。") : "当前仅使用尾帧，视频片段已停用。" }}</p>
+        <p v-else-if="method === 'frame' && model && !caps.frame">当前模型将尾帧作为图片参考，不能指定起始帧。</p>
         <p v-if="probeError" role="alert">{{ probeError }}</p>
         <p v-else-if="!info" role="status">正在读取视频时长…</p>
         <template v-else>
-          <template v-if="method === 'video'">
+          <template v-if="method !== 'frame'">
             <label class="rangeField">
               <span>参考末尾几秒 <strong>{{ secondsText(seconds) }} 秒</strong></span>
               <input v-model.number="sliderSeconds" type="range" :min="minSeconds" :max="maxSeconds" step="0.1" :disabled="busy"
                 :aria-valuetext="`末尾 ${secondsText(seconds)} 秒`" />
             </label>
             <p>原片选区 {{ secondsText(info.duration - seconds) }} – {{ secondsText(info.duration) }} 秒</p>
-            <label v-if="mixedSupported" class="check"><input v-model="includeFrame" type="checkbox" :disabled="busy" />同时提供最后一帧作为参考图</label>
+            <label v-if="method === 'auto' || mixedSupported" class="check"><input v-model="includeFrame" type="checkbox" :disabled="busy" />模型支持混合参考时同时提供尾帧</label>
           </template>
           <label v-else>衔接帧
             <select v-model.number="backFrames" :disabled="busy">
@@ -36,12 +38,13 @@
             </select>
           </label>
           <video v-if="sourceUrl" ref="player" :src="sourceUrl" muted playsinline preload="auto" @loadedmetadata="seekPreview" />
-          <el-button v-if="sourceUrl && method === 'video'" text @click="playSelection">播放所选末段</el-button>
+          <el-button v-if="sourceUrl && method !== 'frame'" text @click="playSelection">播放所选末段</el-button>
           <label class="check"><input v-model="matchRatio" type="checkbox" :disabled="busy" />使用接近上一镜的画面比例（{{ nearestVideoRatio(info.width, info.height) }}）</label>
           <p v-if="link && !link.previousShot">应用后会替换本镜原有的续写引用。</p>
         </template>
       </template>
-      <p v-if="busy" role="status">{{ method === 'video' ? '正在截取所选末段…' : '正在提取衔接帧…' }}</p>
+      <p v-if="hasBoundInput">解除承接会保留连线，原素材将恢复为普通参考。要同时移除连线，请点本镜引用缩略图上的 ×。</p>
+      <p v-if="busy" role="status">{{ method === 'auto' ? '正在准备末段和尾帧…' : method === 'video' ? '正在截取所选末段…' : '正在提取衔接帧…' }}</p>
     </div>
     <template #footer>
       <el-button v-if="link?.previousShot" :disabled="busy || disabled" @click="detach">解除承接</el-button>
@@ -60,7 +63,7 @@ import { computed, onScopeDispose, ref, shallowRef, watch } from "vue";
 import { useNode, useVueFlow } from "@vue-flow/core";
 import { ElButton, ElDialog, ElMessage } from "element-plus";
 import { useNodeFfmpeg, useNodeFiles, type NodeMediaModel, type NodeMediaValue, type WorkspaceFiles } from "@lum/nodes-scaffold/runtime";
-import { concatVideoClips, extractVideoTailClip, extractVideoTailFrame, nearestVideoRatio, readVideoClip, type VideoClipInfo, type VideoContinuationLink } from "@lum/node-video/videoContinuationPlan";
+import { adaptTail, prepareAdaptiveTail, tailCapabilities, concatVideoClips, extractVideoTailClip, extractVideoTailFrame, nearestVideoRatio, readVideoClip, type VideoClipInfo, type VideoContinuationLink } from "@lum/node-video/videoContinuationPlan";
 import { probeMedia } from "@lum/node-video/videoProcessing";
 import { showNodeError } from "@lum/node-shared/showNodeError";
 
@@ -74,8 +77,8 @@ const visible = ref(false);
 const seamVisible = ref(false);
 const busy = ref(false);
 const sourceKey = ref("");
-const method = ref<"frame" | "video">("video");
-const sliderSeconds = ref(2);
+const method = ref<"frame" | "video" | "auto">("auto");
+const sliderSeconds = ref(3);
 const backFrames = ref(0);
 const includeFrame = ref(false);
 const matchRatio = ref(true);
@@ -83,11 +86,12 @@ const info = shallowRef<VideoClipInfo>();
 const probeError = ref("");
 const player = ref<HTMLVideoElement>();
 const seamUrl = ref("");
-const videoSupported = computed(() => props.model?.mode?.some(mode => Array.isArray(mode) && mode.some(item => /^videoReference:[1-9]/.test(item))));
-const frameSupported = computed(() => props.model?.mode?.some(mode => ["singleImage", "startFrameOptional", "endFrameOptional", "startEndRequired"].includes(String(mode))));
-const mixedSupported = computed(() => props.model?.mode?.some(mode => Array.isArray(mode)
-  && mode.some(item => /^videoReference:[1-9]/.test(item)) && mode.some(item => /^imageReference:[1-9]/.test(item))));
-const supported = computed(() => !props.model || (method.value === "video" ? videoSupported.value : frameSupported.value));
+const caps = computed(() => tailCapabilities(props.model));
+const videoSupported = computed(() => caps.value.video);
+const mixedSupported = computed(() => caps.value.mixed);
+const frameSupported = computed(() => caps.value.frame || caps.value.image);
+const supported = computed(() => !props.model || (method.value === "auto" ? videoSupported.value || frameSupported.value
+  : method.value === "video" ? videoSupported.value : frameSupported.value));
 
 const sources = computed(() => {
   if (!visible.value) return [];
@@ -109,9 +113,9 @@ const sources = computed(() => {
 });
 const source = computed(() => sources.value.find(item => item.key === sourceKey.value));
 const sourceUrl = files.useFileUrl(() => source.value?.file, error => showNodeError(error, "上一镜预览失败"));
-const maxSeconds = computed(() => Math.ceil((info.value?.duration ?? 2) * 10) / 10);
+const maxSeconds = computed(() => Math.min(method.value === "auto" ? 10 : Infinity, Math.ceil((info.value?.duration ?? 3) * 10) / 10));
 const minSeconds = computed(() => Math.min(maxSeconds.value, Math.max(0.1, Math.ceil((info.value?.frameDuration ?? 0.1) * 10) / 10)));
-const seconds = computed(() => Math.min(info.value?.duration ?? 0, sliderSeconds.value));
+const seconds = computed(() => Math.min(info.value?.duration ?? 0, maxSeconds.value, sliderSeconds.value));
 const secondsText = (value: number) => Number(value.toFixed(3)).toString();
 let applyController: AbortController | undefined;
 let seamController: AbortController | undefined;
@@ -120,11 +124,13 @@ function open() {
   visible.value = true;
   const link = props.link;
   sourceKey.value = sources.value.find(item => item.id === link?.sourceNodeId && item.handle === link.sourceHandleId)?.key ?? sources.value[0]?.key ?? "";
-  method.value = link?.previousShot ? link.method : videoSupported.value || !props.model ? "video" : "frame";
+  const tail = link?.previousShot?.adaptiveTail;
+  method.value = tail || !link?.previousShot ? "auto" : link.method;
   backFrames.value = link?.backFrames ?? 0;
   matchRatio.value = !link?.previousShot;
-  includeFrame.value = link?.previousShot && link.method === "video" ? !!link.tailFramePath : !!mixedSupported.value;
-  sliderSeconds.value = link?.previousShot && link.method === "video" ? Math.ceil((link.previousShot.end - link.previousShot.start) * 10 - 1e-7) / 10 : 2;
+  includeFrame.value = tail?.includeFrame ?? (link?.previousShot && link.method === "video" ? !!link.tailFramePath : true);
+  const range = tail ?? (link?.method === "video" ? link.previousShot : undefined);
+  sliderSeconds.value = range ? Math.ceil((range.end - range.start) * 10 - 1e-7) / 10 : 3;
 }
 watch([sourceKey, () => source.value?.file.url], async ([, path], _, onCleanup) => {
   info.value = undefined;
@@ -144,7 +150,7 @@ watch([sourceKey, () => source.value?.file.url], async ([, path], _, onCleanup) 
 function seekPreview() {
   if (!player.value || !info.value) return;
   player.value.pause();
-  player.value.currentTime = Math.max(0, info.value.duration - (method.value === "video" ? seconds.value : (backFrames.value + 0.5) * info.value.frameDuration));
+  player.value.currentTime = Math.max(0, info.value.duration - (method.value !== "frame" ? seconds.value : (backFrames.value + 0.5) * info.value.frameDuration));
 }
 watch([seconds, backFrames, method, info], seekPreview, { flush: "post" });
 function playSelection() { seekPreview(); player.value?.play().catch(error => showNodeError(error, "无法播放所选末段")); }
@@ -158,6 +164,13 @@ async function createAssetDirectory(workspace: WorkspaceFiles) {
   await makeDirectory(workspace, directory);
   return directory;
 }
+const hasBoundInput = computed(() => {
+  const link = props.link, inherited = link?.previousShot?.inheritedReference;
+  return !!link?.previousShot && flow.getEdges.value.some(edge => edge.target === node.id && (
+    (edge.source === link.sourceNodeId && edge.sourceHandle === link.sourceHandleId)
+    || (inherited && edge.source === inherited.source && edge.sourceHandle === inherited.handle)
+  ));
+});
 function detach() { emit("apply", undefined); visible.value = false; }
 async function apply() {
   const item = source.value, clip = info.value, selectedMethod = method.value, length = seconds.value;
@@ -172,10 +185,13 @@ async function apply() {
     const ffmpeg = await loadFfmpeg(controller.signal);
     path = `${directory}/previousShot-${crypto.randomUUID()}.${selectedMethod === "frame" ? "png" : "mp4"}`;
     const link: VideoContinuationLink = {
-      version: 1, method: selectedMethod, sourceNodeId: item.id, sourceHandleId: item.handle, sourceLabel: item.label, sourcePath,
+      version: 1, method: selectedMethod === "frame" ? "frame" : "video", sourceNodeId: item.id, sourceHandleId: item.handle, sourceLabel: item.label, sourcePath,
       autoCompose: props.link?.autoCompose ?? false, dropFirstFrame: false, backFrames: 0,
     };
-    if (selectedMethod === "video") {
+    if (selectedMethod === "auto") {
+      framePath = path.slice(0, -4) + ".png";
+      link.previousShot = await prepareAdaptiveTail(ffmpeg, sourcePath, path, clip, length, includeFrame.value, controller.signal);
+    } else if (selectedMethod === "video") {
       const range = await extractVideoTailClip(ffmpeg, sourcePath, path, clip, length, controller.signal);
       link.previousShot = {referencePath: path, start: range.start, end: range.end, frameDuration: clip.frameDuration};
       if (includeFrame.value && mixedSupported.value) {
@@ -190,7 +206,7 @@ async function apply() {
     }
     controller.signal.throwIfAborted();
     if (props.disabled || source.value?.key !== item.key || source.value?.file.url !== sourcePath || !supported.value || flow.findNode(node.id) !== node) throw Error("原片或节点设置已变化，请重新选择");
-    emit("apply", link, matchRatio.value ? nearestVideoRatio(clip.width, clip.height) : undefined);
+    emit("apply", adaptTail(link, props.model), matchRatio.value ? nearestVideoRatio(clip.width, clip.height) : undefined);
     path = "";
     framePath = "";
     visible.value = false;
@@ -242,7 +258,7 @@ defineExpose({ open, previewSeam, busy });
 
 <style scoped lang="scss">
 .previousShotPanel {
-  display: grid; gap: 12px;
+  display: grid; gap: 12px; max-height: 68vh; overflow: auto; padding-inline: 2px;
   label { display: grid; gap: 6px; }
   .check { display: flex; align-items: center; }
   select { min-height: 32px; border-radius: 4px; border: 1px solid var(--el-border-color); padding: 4px 8px; color: inherit; background: var(--el-bg-color); }

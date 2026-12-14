@@ -9,6 +9,7 @@ export interface MediaPromptContext {
 }
 export interface MediaPromptAnalysisState {
   model:string;
+  thinkingLevel?:string;
   followDefaultModel?:boolean;
   skillId?:string;
   requirements?:string;

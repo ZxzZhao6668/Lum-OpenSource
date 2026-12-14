@@ -69,7 +69,7 @@ import { Panel, useVueFlow, type FlowExportObject } from "@vue-flow/core";
 import { ElMessage, ElMessageBox, type DropdownInstance, type FilterNodeMethodFunction, type InputInstance, type LoadFunction, type TreeInstance } from "element-plus";
 import { IconVector, IconCheck, IconChevronDown, IconChevronUp, IconChevronRight, IconDots, IconFolder, IconFolderOpen, IconFolderPlus, IconPlus, IconSearch } from "@tabler/icons-vue";
 import { useWorkspaceStore } from "@/stores/workspace";
-import useWorkspaceFiles, { type TextSnapshot } from "@/lib/workspaceFiles";
+import useWorkspaceFiles, { newCanvasKey, type TextSnapshot } from "@/lib/workspaceFiles";
 import { getCanvasAssetDirectories, isCanvasFile } from "@/pages/workspace/canvasFile";
 import { findRemainingCanvas } from "../canvasFiles";
 import { isolateWritingTextNodes } from "../writingMaterials";
@@ -79,7 +79,7 @@ const props = defineProps<{
   initialCanvasId?: string;
   activateCanvas?: (id: string, signal?: AbortSignal) => Promise<void>;
   flushSave: (action?: () => Promise<void>) => Promise<void>;
-  setSaveSnapshot: (snapshot: Pick<TextSnapshot, "revision" | "encoding">) => void;
+  setSaveSnapshot: (snapshot: Pick<TextSnapshot, "revision" | "encoding">, codexCanvasKey: string) => void;
 }>();
 const workspaceStore = useWorkspaceStore();
 const workspaceName = computed(() => workspaceStore.project?.name || translate("未命名工作区"));
@@ -371,15 +371,18 @@ async function applyCanvas(canvasId: string, directory: string, signal?: AbortSi
   if (!reload) await props.flushSave();
   checkCanvasDirectory(directory, signal);
   const files = useWorkspaceFiles(directory);
-  const snapshot = await files.readTextSnapshot(nextCanvas.id, { signal });
-  const data = JSON.parse(snapshot.text) as Partial<Pick<FlowExportObject, "nodes" | "edges" | "viewport">> & { lumCanvas?: boolean; toonflowCanvas?: boolean } | null;
+  const snapshot = await files.readTextSnapshot(nextCanvas.id, { signal, canvasIdentity: true });
+  const data = JSON.parse(snapshot.text) as Partial<Pick<FlowExportObject, "nodes" | "edges" | "viewport">> & { lumCanvas?: boolean; toonflowCanvas?: boolean; codexCanvasKey?: string } | null;
   checkCanvasDirectory(directory, signal);
   if ((data?.lumCanvas !== true && data?.toonflowCanvas !== true) || !Array.isArray(data.nodes) || !Array.isArray(data.edges) || !data.viewport
     || ![data.viewport.x, data.viewport.y, data.viewport.zoom].every(Number.isFinite) || data.viewport.zoom <= 0) throw new Error("画布文件格式无效");
+  const codexCanvasKey = typeof data.codexCanvasKey === "string" && /^[a-f0-9]{64}$/.test(data.codexCanvasKey) ? data.codexCanvasKey
+    : snapshot.canvasFileKey ?? newCanvasKey();
   // 旧画布可能保存了临时导出进度，重新打开时任务已不存在。
   for (const node of data.nodes) if (node.type === "remote-videoNode" && node.data) delete node.data.exportProgress;
   if (await isolateWritingTextNodes(files, { nodes: data.nodes, edges: data.edges }, signal)) {
     checkCanvasDirectory(directory, signal);
+    data.codexCanvasKey = codexCanvasKey;
     snapshot.revision = await files.writeTextSnapshot(nextCanvas.id, JSON.stringify(data), snapshot);
     checkCanvasDirectory(directory, signal);
   }
@@ -392,7 +395,7 @@ async function applyCanvas(canvasId: string, directory: string, signal?: AbortSi
   await nextTick();
   checkCanvasDirectory(directory);
   boundCanvas.value = nextCanvas;
-  props.setSaveSnapshot(snapshot);
+  props.setSaveSnapshot(snapshot, codexCanvasKey);
   activeCanvasId.value = nextCanvas.id;
   signal?.throwIfAborted();
 }

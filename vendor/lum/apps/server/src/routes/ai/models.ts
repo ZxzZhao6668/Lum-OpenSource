@@ -1,9 +1,8 @@
 import { Router } from "express";
 import { success } from "@/lib/responseFormat";
 import u from "@/utils";
-import { refreshEnabledSubscriptions } from "@/utils/mcp/subscriptions";
 
-export default Router().get("/", async (_req, res) => {
-  await refreshEnabledSubscriptions();
-  res.json(success(u.ai.listAiModels()));
+export default Router().get("/", async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  res.json(success(await u.ai.listAiModels(u.workspace.isLocalCodexRequest(req))));
 });

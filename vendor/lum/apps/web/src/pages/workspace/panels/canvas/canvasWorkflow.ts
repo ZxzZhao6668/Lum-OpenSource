@@ -22,9 +22,12 @@ function safeText(value: unknown, limit: number) {
 
 export function workflowInputs(node: Node): WorkflowInputKind[] {
   if (node.type === "remote-textNode") return ["text", ...(node.data?.prompt ? ["prompt" as const] : [])];
-  if (node.type === "remote-imageNode") return ["image"];
-  if (node.type === "remote-audioNode") return ["audio"];
-  if (node.type === "remote-videoNode") return ["video"];
+  for (const kind of ["image", "audio", "video"] as const) {
+    if (node.type === `remote-${kind}Node`) return [kind];
+    if (node.type === `remote-${kind}GenerationNode` && node.data?.mediaImported === true) {
+      return node.data.prompt ? [kind, "prompt"] : [kind];
+    }
+  }
   return node.type?.endsWith("GenerationNode") ? ["prompt"] : [];
 }
 
@@ -38,6 +41,7 @@ function generationData(node: Node, incoming: Edge[], allIncoming: Edge[]) {
   const source = node.data ?? {};
   const data: Record<string, unknown> = {};
   if (node.type !== "remote-textNode" && !node.type?.endsWith("GenerationNode")) return data;
+  if (source.mediaImported === true && node.type?.endsWith("GenerationNode")) data.mediaImported = true;
   // 用户可改写提示词；跨选区的旧参考编号不能指向另一个素材。
   const prompt = safeText(source.prompt, 60000);
   if (prompt && (allIncoming.length === incoming.length || !/\{\{ref\s+\d+\}\}/.test(prompt))) data.prompt = prompt;

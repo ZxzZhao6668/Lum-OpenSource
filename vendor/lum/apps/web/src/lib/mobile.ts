@@ -8,7 +8,7 @@ type MobileConnection = { mode: "local" | "remote"; name?: string; url?: string;
 export const mobileConnection = ref<MobileConnection>({ mode: actualPlatform.isRemoteConnection ? "remote" : "local" });
 export const deviceLinkGuideUrl = `${import.meta.env.repositoryUrl}/blob/main/docs/device-link.md`;
 export const deviceHubEnabled = ref(false);
-export const deviceConnectionSupported = ref(true);
+export const deviceConnectionSupported = ref(actualPlatform.isMobile || actualPlatform.isDesktop);
 export function getDeviceVersionWarning(appVersion?: string, remoteAppVersion?: string) {
   if (!appVersion || !remoteAppVersion) return t`无法确认设备版本（本机：${appVersion || translate("未知")}，对方：${remoteAppVersion || translate("未知")}），建议双方升级到同一版本。`;
   return appVersion === remoteAppVersion ? "" : t`设备版本不一致（本机：${appVersion}，对方：${remoteAppVersion}），可能影响部分功能，建议双方升级到同一版本。`;
@@ -35,11 +35,8 @@ export async function refreshMobileConnection() {
       let data: MobileConnection = { mode: "local" };
       if (deviceConnectionSupported.value) {
         const response = await fetch("/api/connection/connection", { cache: "no-store", signal: request.signal });
-        if (response.status === 404 && !actualPlatform.isMobile && !actualPlatform.isDesktop) deviceConnectionSupported.value = false;
-        else {
-          if (!response.ok) throw new Error("无法读取设备连接状态，请重试");
-          data = await response.json() as MobileConnection;
-        }
+        if (!response.ok) throw new Error("无法读取设备连接状态，请重试");
+        data = await response.json() as MobileConnection;
       }
       if (data.mode !== "local" && data.mode !== "remote") throw new Error("设备连接状态无效，请重试");
       mobileConnection.value = data;

@@ -1,8 +1,12 @@
 import { concatImagePrompt, concatVideoPrompt, dialogueText, normalizeShotDocument, type ShotDocument } from "@lum/node-shot-script/shotData";
 import { resolveTracks, shotConstraint } from "@lum/node-shot-script/shotBlocking";
+import { directionError, directionText, promptSource, type ShotDirection } from "@lum/node-shot-script/shotDirection";
+import type { BoardFrame } from "./boardTimelineModel";
 import { gridFrameBlocking, gridFrames, gridShotDuration, gridTransitionLabel, gridViewLabel } from "@lum/node-shot-script/storyboardGrid";
 import { prepareScriptAssets, type AssetEntry } from "./boardAssetCatalog";
 import { createBoardShot, isBoardAssetPath, type BoardAsset, type BoardProject, type BoardScene } from "./boardProject";
+import { originalBoardFrames, originalClipIdentity, originalShotTemplates } from "./boardOriginalFrames";
+import { makeScriptSource } from "./boardScriptSync";
 
 export type BoardImport = {
   scenes: BoardScene[];
@@ -62,9 +66,50 @@ export function importShortDramaDocument(raw: unknown, source: { sourcePath: str
   return { scenes, assets: [], shortDramaTitle: document.title.trim() };
 }
 
-export function importShotDocument(raw: unknown, project: BoardProject, label: string): BoardImport {
+// 默认提示词已包含导演设计，自填提示词只补充尚未写入的内容。
+function withDirection(prompt: string, direction: string) {
+  if (!direction || prompt.includes(direction)) return prompt;
+  const existing = new Set(prompt.split("\n").map(line => line.trim()));
+  const extra = direction.split("\n").filter(line => line.trim() && !existing.has(line.trim()));
+  return [prompt, ...extra].filter(Boolean).join("\n");
+}
+
+// 原稿与分镜格已有时间轴。保留它们的边界并按动作节拍细分，台词和转场只在原格起点出现一次。
+function importDirectionBeats(frames: BoardFrame[], direction: ShotDirection, duration: number, name: string, rewrite: (text: string) => string) {
+  if (!direction.beats.length) return frames;
+  const issue = directionError(direction, duration);
+  if (issue) throw Error(name + " 的导演节拍无效，" + issue + "。请在脚本节点校正后再同步。");
+  const result: BoardFrame[] = [];
+  let beatIndex = 0;
+  for (const frame of frames) {
+    let from = frame.from;
+    while (from < frame.to) {
+      const beat = direction.beats[beatIndex];
+      if (!beat) throw Error(name + " 的导演节拍没有覆盖原有分段。");
+      const beatEnd = beatIndex === direction.beats.length - 1 ? duration : beat.to;
+      const to = Math.min(frame.to, beatEnd);
+      if (to <= from) throw Error(name + " 的导演节拍出现空段，请在脚本节点校正。");
+      const opening = from === frame.from;
+      const note = withDirection(frame.note ?? "", beat.sound.trim() ? "节拍声音：" + rewrite(beat.sound) : "");
+      result.push({
+        ...frame, from, to,
+        ...(opening ? {} : { id: crypto.randomUUID(), dialogue: "", cut: "延续" }),
+        scene: withDirection(frame.scene, rewrite(beat.acting)),
+        camera: withDirection(frame.camera, rewrite(beat.camera)),
+        ...(note && { note }),
+      });
+      if (result.length > 120) throw Error(name + " 的原分段与导演节拍合并后超过 120 格，请在脚本节点精简。");
+      if (to === beatEnd) beatIndex++;
+      from = to;
+    }
+  }
+  return result;
+}
+
+export function importShotDocument(raw: unknown, project: BoardProject, label: string, origin?: { canvasPath: string; nodeId: string }): BoardImport {
   const doc = normalizeShotDocument(raw);
   if (!doc.shots.length) throw Error("此脚本还没有镜头");
+  const templates = originalShotTemplates(doc);
   const { assets, assetCatalog, references, names, addedCount } = prepareScriptAssets(project, doc.assets);
   const result: BoardImport = { scenes: [], assets, assetCatalog,
     script: { assetCount: doc.assets.length, addedAssets: addedCount, imageAssets: references.size } };
@@ -95,19 +140,32 @@ export function importShotDocument(raw: unknown, project: BoardProject, label: s
 
   let previousScene: string | undefined;
   for (const [index, source] of doc.shots.entries()) {
+    if (source.promptSource && (source.imagePrompt || source.videoPrompt) && source.promptSource !== promptSource(source,doc)) {
+      throw Error("第 " + (index+1) + " 镜已改稿，请在脚本的「合成提示词」中重新合成或核对后沿用。");
+    }
     const stage = doc.blocking?.shots[source.id];
     const stageScene = doc.blocking?.scenes.find(scene => scene.id === stage?.sceneId);
-    if (!result.scenes.length || previousScene !== stageScene?.id) {
-      previousScene = stageScene?.id;
+    const clip = doc.mode === "original" ? originalClipIdentity(source) : undefined;
+    const template = clip && templates.get(clip.key);
+    const sourceScene = source.originalScene || template?.originalScene;
+    const sceneKey = stageScene?.id ?? sourceScene;
+    if (!result.scenes.length || previousScene !== sceneKey) {
+      previousScene = sceneKey;
       const openingBlocking = importedOpeningBlocking(doc, source.id);
-      result.scenes.push({ id: crypto.randomUUID(), name: stageScene?.name || doc.episodeTitle || label, shots: [],
+      result.scenes.push({ id: crypto.randomUUID(), name: stageScene?.name || sourceScene || doc.episodeTitle || label, shots: [],
         ...(openingBlocking && { openingBlocking: rewrite(openingBlocking) }) });
     }
-    const shot = createBoardShot("镜头 " + (index + 1));
+    const originalFrames = doc.mode === "original" && !doc.grid ? originalBoardFrames(source, template, rewrite, doc.style) : undefined;
+    const shot = createBoardShot(clip?.header ?? "镜头 " + (index + 1));
     shot.duration = gridShotDuration(source);
     const blocking = doc.blocking && shotConstraint(doc.blocking, doc.shots, source.id);
-    shot.prompt = rewrite([source.videoPrompt.trim() || concatVideoPrompt(source, doc), blocking?.video].filter(Boolean).join("\n"));
-    shot.imagePrompt = rewrite([source.imagePrompt.trim() || concatImagePrompt(source, doc), !doc.grid ? blocking?.image : ""].filter(Boolean).join("\n"));
+    const videoPrompt = originalFrames && template?.videoPrompt === source.videoPrompt ? doc.style
+      : source.videoPrompt.trim() || concatVideoPrompt(source, doc);
+    const imagePrompt = originalFrames && template?.imagePrompt === source.imagePrompt ? doc.style
+      : source.imagePrompt.trim() || concatImagePrompt(source, doc);
+    const direction = source.direction;
+    shot.prompt = rewrite([withDirection(videoPrompt, directionText(direction)), blocking?.video].filter(Boolean).join("\n"));
+    shot.imagePrompt = rewrite([withDirection(imagePrompt, directionText(direction, true)), !doc.grid ? blocking?.image : ""].filter(Boolean).join("\n"));
     const description = rewrite(source.description);
     const dialogue = rewrite(dialogueText(source));
     if (doc.grid) {
@@ -120,20 +178,30 @@ export function importShotDocument(raw: unknown, project: BoardProject, label: s
         note: rewrite([frame.focalLength && "焦距 " + frame.focalLength, frame.aperture && "光圈 " + frame.aperture,
           gridFrameBlocking(doc.blocking, doc.shots, source, frame)].filter(Boolean).join(" · ")),
       }));
+    } else if (originalFrames) {
+      shot.segments = originalFrames;
     } else {
+      const note = rewrite([source.lens && "镜头参数：" + source.lens, source.lighting && "光影：" + source.lighting,
+        source.sound && "声音设计：" + source.sound].filter(Boolean).join("\n"));
       shot.segments = [{ id: crypto.randomUUID(), from: 0, to: shot.duration, scene: description,
-        shotSize: source.shotSize, camera: source.camera, dialogue, cut: "起始" }];
+        shotSize: source.shotSize, camera: source.camera, dialogue, cut: "起始", ...(note && { note }) }];
     }
-    const referenceText = [shot.prompt, shot.imagePrompt, description, ...shot.segments.flatMap(frame => [frame.scene, frame.note])].join("\n");
-    const referencedIds = referenceText.split("@").slice(1).flatMap(part => {
+    if (direction) shot.segments = importDirectionBeats(shot.segments, direction, shot.duration, shot.name, rewrite);
+    const referenceText = [shot.prompt, shot.imagePrompt, description, ...shot.segments.flatMap(frame => [frame.scene, frame.camera, frame.dialogue, frame.note])].join("\n");
+    const linkedNames = new Set((source.originalAssets ?? []).map(name => scriptNames.get(name) ?? name));
+    for (const part of referenceText.split("@").slice(1)) {
       const name = canonicalNames.find(candidate => part.startsWith(candidate));
-      const id = name && referencesByName.get(name);
+      if (name) linkedNames.add(name);
+    }
+    if (linkedNames.size) shot.scriptAssets = [...linkedNames];
+    shot.refs = [...new Set([...linkedNames].flatMap(name => {
+      const id = referencesByName.get(name);
       return id ? [id] : [];
-    });
-    shot.refs = [...new Set(referencedIds)];
+    }))];
     if (shot.refs.length > 64) throw Error(shot.name + "超过 64 个引用素材，请先精简脚本引用。");
     if (stage?.startFrame) shot.frames.first = importKeyframe(shot.name + "首帧", stage.startFrame.url, stage.startFrame.mimeType);
     if (stage?.endFrame) shot.frames.last = importKeyframe(shot.name + "尾帧", stage.endFrame.url, stage.endFrame.mimeType);
+    if (origin) shot.scriptSource = makeScriptSource({ canvasPath: origin.canvasPath, nodeId: origin.nodeId }, clip?.key ?? source.id, shot);
     result.scenes.at(-1)!.shots.push(shot);
   }
   return result;

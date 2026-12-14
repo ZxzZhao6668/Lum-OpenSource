@@ -13,6 +13,7 @@
     :style="{ width: previewUrl && imageWidth ? `${imageWidth + 2}px` : undefined }">
     <template v-if="editor?.mode" #top><div ref="paintToolbar" /></template>
     <template #topActions>
+      <mediaUpgrade kind="图片" :disabled="!!replacementBusy" />
       <el-button text title="图像工具" aria-label="图像工具" :disabled="workbenchUnavailable" @click.stop="openWorkbench">图像工具</el-button>
       <el-button class="panoramaButton" :icon="IconPanoramaHorizontal" :disabled="uploading || editor?.busy || lighting?.generating || multiAngle?.generating || gridSplit?.splitting || inpaintPrompt?.creating || panorama?.busy || !previewUrl" text title="全景图" aria-label="全景图" @click.stop="panorama?.open($event)">全景图<icon-chevron-down class="menuChevron" :size="14" /></el-button>
       <el-button :icon="IconBrush" :disabled="uploading || lighting?.generating || multiAngle?.generating || panorama?.busy || !previewUrl || gridSplit?.splitting" text title="局部重绘" aria-label="局部重绘" @click.stop="startEditor('inpaint')">局部重绘</el-button>
@@ -22,16 +23,16 @@
       <el-button
         :icon="IconTransfer"
         :loading="uploading"
-        :disabled="workbenchPanel?.busy || lighting?.generating || multiAngle?.generating || panorama?.busy"
+        :disabled="replacementBusy"
         text
         title="替换图片"
         aria-label="替换图片"
-        @click.stop="fileInput?.click()">替换图片</el-button>
+        @click.stop="chooseReplacement">替换图片</el-button>
     </template>
     <template #topRightActions>
       <el-button :icon="IconPencil" :disabled="uploading || lighting?.generating || multiAngle?.generating || panorama?.busy || !previewUrl || gridSplit?.splitting" text title="标记" aria-label="标记" @click.stop="startEditor('mark')" />
     </template>
-    <div class="imageContent nopan" :class="{ empty: !outputFile }">
+    <div class="imageContent nopan">
       <imageEditor
         v-if="previewUrl"
         ref="editor"
@@ -42,17 +43,7 @@
         @preview="previewVisible = true"
         @load="resizeImage"
         @error="ElMessage.error('无法预览该图片')" />
-      <input ref="fileInput" class="fileInput" type="file" accept="image/*" aria-label="选择图片" :disabled="uploading || lighting?.generating || multiAngle?.generating || panorama?.busy" @change="uploadImage" />
-      <el-button
-        v-if="!outputFile"
-        class="nodrag nopan"
-        :icon="IconUpload"
-        text
-        :loading="uploading"
-        title="上传图片"
-        aria-label="上传图片"
-        @dblclick.stop
-        @click.stop="fileInput?.click()">上传</el-button>
+      <input ref="fileInput" class="fileInput" type="file" accept="image/*" aria-label="选择图片" :disabled="replacementBusy" @change="uploadImage" />
     </div>
     <template v-if="lightingVisible || multiAngleVisible || editor?.mode === 'inpaint'" #bottom>
       <div v-if="lightingVisible" ref="lightingTarget" />
@@ -75,10 +66,11 @@
 
 <script setup lang="ts">
 import { computed, nextTick, ref } from "vue";
-import { IconPhoto, IconUpload, IconTransfer, IconLayoutGrid, IconBrush, IconPencil, IconSun, IconCameraRotate, IconPanoramaHorizontal, IconChevronDown } from "@tabler/icons-vue";
+import { IconPhoto, IconTransfer, IconLayoutGrid, IconBrush, IconPencil, IconSun, IconCameraRotate, IconPanoramaHorizontal, IconChevronDown } from "@tabler/icons-vue";
 import { ElButton, ElImageViewer, ElMessage } from "element-plus";
-import { nodeSkeleton, nodeTools, useNode, z, type NodeHandle } from "@lum/nodes-scaffold/runtime";
-import { getMediaMimeType } from "@lum/node-shared/mediaTypes";
+import { nodeSkeleton, useNode, type NodeHandle } from "@lum/nodes-scaffold/runtime";
+import mediaUpgrade from "@lum/node-shared/mediaUpgrade";
+import { useImageReplacement } from "./useImageReplacement";
 import imageGridSplit from "./components/imageGridSplit.vue";
 import imageEditor from "./components/imageEditor.vue";
 import imageInpaintPrompt from "./components/imageInpaintPrompt.vue";
@@ -99,7 +91,6 @@ defineOptions({
 const { node, nodeProps, outputs, nodeEvent, files, updateNodeInternals } = useNode({
   label: "图片",
 });
-const fileInput = ref<HTMLInputElement>();
 const gridSplit = ref<InstanceType<typeof imageGridSplit>>();
 const editor = ref<InstanceType<typeof imageEditor>>();
 const paintToolbar = ref<HTMLElement>();
@@ -114,11 +105,14 @@ const multiAngleVisible = ref(false);
 const panorama = ref<InstanceType<typeof imagePanorama>>();
 const workbenchPanel = ref<InstanceType<typeof imageWorkbench>>();
 const workbenchVisible = ref(false);
-const uploading = ref(false);
 const previewVisible = ref(false);
 const imageWidth = ref(0);
-
-const outputFile = computed(() => outputs.value.image?.dataType === "IMAGE" ? outputs.value.image.value : undefined);
+const { fileInput, uploading, replacementBusy, outputFile, chooseReplacement, uploadImage } = useImageReplacement(
+  { node, files, outputs },
+  () => !!(workbenchVisible.value || workbenchPanel.value?.busy || editor.value?.busy || editor.value?.mode || inpaintPrompt.value?.creating
+    || lightingVisible.value || lighting.value?.generating || multiAngleVisible.value || multiAngle.value?.generating
+    || panorama.value?.visible || panorama.value?.busy || gridSplit.value?.splitting),
+);
 const workbenchSource = computed(() => {
   const image = outputFile.value;
   return image && { nodeId: node.id, handleId: "image", path: image.url, mimeType: image.mimeType };
@@ -143,30 +137,6 @@ nodeEvent.on("delete", () => {
   return files.removeNodeFiles().finally(() => {
     uploading.value = false;
   });
-});
-
-nodeTools.register({
-  name: "setImage",
-  description: "选择工作区内已有的图片文件作为此节点的输出，path 使用工作区相对路径",
-  parameters: z.strictObject({
-    path: z.string().min(1).max(4096),
-    mimeType: z.string().regex(/^image\/[a-zA-Z0-9.+-]+$/),
-  }),
-  async execute({ path, mimeType }, { signal }) {
-    signal?.throwIfAborted();
-    if (workbenchPanel.value?.busy) throw new Error("图像工作台处理中，请稍后替换图片");
-    if (uploading.value || editor.value?.busy || inpaintPrompt.value?.creating || lighting.value?.generating || multiAngle.value?.generating || panorama.value?.busy) throw new Error("图片处理中，请稍后重试");
-    uploading.value = true;
-    try {
-      const content = await files.getWorkspaceFiles().read(path);
-      signal?.throwIfAborted();
-      if (!content.byteLength || content.byteLength > 100 * 1024 * 1024) throw new Error("图片不能为空且不能超过 100 MB");
-      outputs.value.image = { dataType: "IMAGE", value: { url: path, mimeType } };
-      return outputs.value.image;
-    } finally {
-      uploading.value = false;
-    }
-  },
 });
 
 async function resizeImage(event: Event) {
@@ -220,26 +190,6 @@ async function createInpaint(input: InpaintDraftInput, signal: AbortSignal) {
   await editor.value.createInpaint(input, signal);
 }
 
-async function uploadImage(event: Event) {
-  const input = event.target as HTMLInputElement;
-  const file = input.files?.[0];
-  input.value = "";
-  if (!file || workbenchPanel.value?.busy || uploading.value || editor.value?.busy || inpaintPrompt.value?.creating || lighting.value?.generating || multiAngle.value?.generating || panorama.value?.busy) return;
-  const mimeType = getMediaMimeType(file);
-  if (!mimeType.startsWith("image/")) return void ElMessage.error("请选择图片文件");
-  if (!file.size || file.size > 100 * 1024 * 1024) return void ElMessage.error("图片不能为空且不能超过 100 MB");
-  uploading.value = true;
-  try {
-    const url = await files.uploadFile(file);
-    // ACT: 复制节点可能仍引用旧图片，替换输出不删除共享文件。
-    outputs.value.image = { dataType: "IMAGE", value: { url, mimeType } };
-  } catch (error) {
-    showError(error, "图片替换失败");
-  } finally {
-    uploading.value = false;
-  }
-}
-
 function showError(error: unknown, fallback: string) {
   const message = (error as { response?: { data?: { message?: string } } })?.response?.data?.message;
   ElMessage.error(message || (error instanceof Error ? error.message : fallback));
@@ -257,12 +207,6 @@ function showError(error: unknown, fallback: string) {
   .nodeSkeleton.resized & {
     height: 100%;
     min-height: 0;
-  }
-
-  &.empty {
-    display: flex;
-    align-items: center;
-    justify-content: center;
   }
 
   .fileInput {

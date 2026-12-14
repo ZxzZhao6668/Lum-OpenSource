@@ -1,4 +1,4 @@
-import { inject, nextTick } from "vue";
+import { computed, inject, nextTick } from "vue";
 import { useNode, useVueFlow, type Edge, type Node } from "@vue-flow/core";
 
 export interface ImportGraph {
@@ -83,6 +83,45 @@ export function useImportGraph() {
       skippedEdges: graph.edges.length - edges.length, emptyMediaNodes, convertedTextNodes, unsupportedKinds: [...unsupportedKinds] } };
   }
 
+  async function hashes({mapped, edges}: ReturnType<typeof plan>) {
+    const signature = [
+      [...mapped.values()].map(({ input, mapping }) => [input.id, mapping.kind, input.title || "", input.text || "", input.x, input.y, input.parentId, input.width, input.height, localMedia(input, mapping.output)?.path, localMedia(input, mapping.output)?.mimeType]),
+      edges.map(({ source, target }) => [source, target]).sort(([a, b], [c, d]) => a.localeCompare(c) || b.localeCompare(d)),
+    ];
+    const [rows, links] = signature;
+    const [key, legacyKey, emptyLegacyKey] = await Promise.all([
+      signatureHash([rows.map(row => row.slice(0, -2)), links]),
+      signatureHash(signature),
+      signatureHash([rows.map(row => [...row.slice(0, -2), null, null]), links]),
+    ]);
+    return [key,legacyKey,emptyLegacyKey] as const;
+  }
+  function destinationOf(entry:MissingMedia) {
+    const target = entry?.id && flow.findNode(entry.id);
+    if (!target || target.data.libtvMediaOwner!==node.id || target.data.libtvMediaSource!==entry.sourceId) return;
+    const match = mappings.find(m=>target.type==="remote-"+m.kind+"Node");
+    if (!match || !["image","audio","video"].includes(match.output) || target.data.outputs?.[match.output]?.value?.url) return;
+    return target;
+  }
+  const pending = computed(()=>Object.values<MissingMedia[]>(node.data.libtvMissingMedia || {}).flatMap(list=>
+    !Array.isArray(list) ? [] : list.flatMap(entry=>{
+      const target=destinationOf(entry);
+      return target ? [{id:target.id, title:target.data.label || entry.sourceId}] : [];
+    })));
+  async function mediaPlan(graph:ImportGraph) {
+    const mapping = plan(graph);
+    const keys = await hashes(mapping);
+    if (!isActive() || flow.findNode(node.id)!==node) throw Error("画布已切换");
+    const known:string[] = node.data.libtvImported || [];
+    const repeat = keys.some(key=>known.includes(key));
+    const missing: MissingMedia[] = node.data.libtvMissingMedia?.[keys[0]] || [];
+    const sources = repeat ? missing.flatMap(entry=>{
+      const row=mapping.mapped.get(entry.sourceId);
+      return row && destinationOf(entry)?.type==="remote-"+row.mapping.kind+"Node" ? [entry.sourceId] : [];
+    }) : [...mapping.mapped.values()].filter(row=>["image","audio","video"].includes(row.mapping.output)).map(row=>row.input.id);
+    return {repeat, ids:new Set(sources)};
+  }
+
   async function importGraph(graph: ImportGraph, ownerId = node.id) {
     const context = persistence?.();
     if (!batch || !context || flow.findNode(ownerId) !== node) throw new Error("当前画布尚未就绪");
@@ -91,16 +130,7 @@ export function useImportGraph() {
     try {
       const { mapped, edges, stats } = plan(graph);
       if (!mapped.size) return stats;
-      const signature = [
-        [...mapped.values()].map(({ input, mapping }) => [input.id, mapping.kind, input.title || "", input.text || "", input.x, input.y, input.parentId, input.width, input.height, localMedia(input, mapping.output)?.path, localMedia(input, mapping.output)?.mimeType]),
-        edges.map(({ source, target }) => [source, target]).sort(([a, b], [c, d]) => a.localeCompare(c) || b.localeCompare(d)),
-      ];
-      const [rows, links] = signature;
-      const [key, legacyKey, emptyLegacyKey] = await Promise.all([
-        signatureHash([rows.map(row => row.slice(0, -2)), links]),
-        signatureHash(signature),
-        signatureHash([rows.map(row => [...row.slice(0, -2), null, null]), links]),
-      ]);
+      const [key, legacyKey, emptyLegacyKey] = await hashes({ mapped, edges, stats });
       if (!isActive() || flow.findNode(ownerId) !== node) throw new Error("画布已切换");
       const known: string[] = node.data.libtvImported || [];
       if ([key, legacyKey, emptyLegacyKey].some(hash => known.includes(hash))) {
@@ -218,5 +248,5 @@ export function useImportGraph() {
     } finally { importing = false; }
   }
 
-  return { previewGraph: (graph: ImportGraph) => plan(graph).stats, importGraph };
+  return { mediaPlan, pending, previewGraph: (graph: ImportGraph) => plan(graph).stats, importGraph };
 }

@@ -4,17 +4,24 @@
       ref="sourceImage"
       :src="previewSrc"
       :alt="alt"
-      :class="{ previewReady: canPreview }"
-      :role="canPreview ? 'button' : undefined"
-      :tabindex="canPreview ? 0 : -1"
-      :aria-label="canPreview ? `放大查看${alt}` : alt"
-      :title="canPreview ? '点击放大查看' : undefined"
       draggable="false"
-      @pointerdown="beginPreview"
-      @click.stop="clickPreview"
-      @keydown="keyPreview"
+      @dblclick.stop
       @load="imageLoaded"
       @error="handleError" />
+    <button
+      v-if="canPreview"
+      type="button"
+      class="previewButton nodrag nopan"
+      :aria-label="`放大查看${alt}`"
+      title="放大查看"
+      @pointerdown.stop
+      @mousedown.stop
+      @dblclick.stop
+      @keydown.enter.stop
+      @keydown.space.stop
+      @click.stop="emit('preview')">
+      <icon-zoom-in :size="16" aria-hidden="true" />
+    </button>
     <div v-if="preparingPreview || previewError" class="previewStatus" role="status">{{ preparingPreview ? "正在生成兼容预览…" : previewError }}</div>
     <canvas
       v-if="mode"
@@ -71,7 +78,7 @@
 import { computed, inject, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { useNode, useVueFlow } from "@vue-flow/core";
 import { ElButton, ElMessage } from "element-plus";
-import { IconBrush, IconEraser, IconSquare, IconCircle, IconTypography, IconArrowBackUp, IconArrowForwardUp, IconTrash, IconCheck, IconX } from "@tabler/icons-vue";
+import { IconBrush, IconEraser, IconSquare, IconCircle, IconTypography, IconArrowBackUp, IconArrowForwardUp, IconTrash, IconCheck, IconX, IconZoomIn } from "@tabler/icons-vue";
 import { uploadNodeFile, useNodeFiles } from "@lum/nodes-scaffold/runtime";
 import { showNodeError } from "@lum/node-shared/showNodeError";
 import { useMediaPreview } from "@lum/node-shared/mediaPreview";
@@ -95,50 +102,7 @@ const mode = ref<"inpaint" | "mark">();
 const busy = ref(false);
 const imageReady = ref(false);
 const canPreview = computed(() => imageReady.value && !mode.value && !busy.value && !props.disabled && !preparingPreview.value && !previewError.value);
-let previewPointer: { id: number; x: number; y: number; moved: boolean } | undefined;
-let previewGesture: AbortController | undefined;
-
-function clearPreviewGesture() {
-  previewGesture?.abort();
-  previewGesture = undefined;
-  previewPointer = undefined;
-}
-
-function beginPreview(event: PointerEvent) {
-  clearPreviewGesture();
-  if (!canPreview.value || event.button !== 0) return;
-  previewPointer = { id: event.pointerId, x: event.clientX, y: event.clientY, moved: false };
-  previewGesture = new AbortController();
-  const options = { capture: true, signal: previewGesture.signal };
-  window.addEventListener("pointermove", move => {
-    if (previewPointer?.id === move.pointerId && Math.hypot(move.clientX - previewPointer.x, move.clientY - previewPointer.y) > 5) previewPointer.moved = true;
-  }, options);
-  window.addEventListener("pointerup", up => {
-    if (previewPointer?.id !== up.pointerId) return;
-    if (Math.hypot(up.clientX - previewPointer.x, up.clientY - previewPointer.y) > 5) previewPointer.moved = true;
-    previewGesture?.abort();
-  }, options);
-  window.addEventListener("pointercancel", clearPreviewGesture, options);
-}
-
-function clickPreview(event: MouseEvent) {
-  const clicked = event.detail === 0 || previewPointer && !previewPointer.moved;
-  clearPreviewGesture();
-  if (canPreview.value && clicked) {
-    sourceImage.value?.focus({ preventScroll: true });
-    emit("preview");
-  }
-}
-
-function keyPreview(event: KeyboardEvent) {
-  if (!canPreview.value || !["Enter", " "].includes(event.key)) return;
-  event.preventDefault();
-  event.stopPropagation();
-  emit("preview");
-}
-
-watch(previewSrc, () => { imageReady.value = false; clearPreviewGesture(); }, { flush: "sync" });
-onBeforeUnmount(clearPreviewGesture);
+watch(previewSrc, () => { imageReady.value = false; }, { flush: "sync" });
 const tool = ref<"brush" | "eraser" | "rectangle" | "circle" | "text">("brush");
 const color = ref("#ff4545");
 const brushSize = ref(16);
@@ -512,8 +476,23 @@ defineExpose({ mode, busy, start, cancel, createInpaint, previewSrc });
 
   img {
     display: block; width: 100%; max-height: 240px; object-fit: contain; border-radius: var(--el-border-radius-base);
-    &.previewReady { cursor: zoom-in; }
-    &:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: 2px; }
+    user-select: none;
+  }
+  .previewButton {
+    position: absolute;
+    top: 8px;
+    left: 8px;
+    display: grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border: 1px solid rgb(255 255 255 / 28%);
+    border-radius: 8px;
+    background: rgb(20 20 20 / 76%);
+    color: white;
+    cursor: pointer;
+    &:focus-visible { outline: 2px solid white; outline-offset: 2px; }
   }
   .paintCanvas { position: absolute; max-width: 100%; max-height: 100%; height: 100%; touch-action: none; cursor: crosshair; }
   .paintCanvas.inpaint { opacity: 0.55; }

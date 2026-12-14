@@ -15,10 +15,15 @@ export default Router().post("/", validateFields({
     res.status(400).json(error("参数错误", parsed.error.issues.map(issue => ({ ...issue, message: translateMessage(issue.message) })), 400));
     return;
   }
+  const codexImage = parsed.data.providerId === u.mediaGeneration.codexImageModel.providerId;
+  if (codexImage && !u.workspace.isLocalCodexRequest(req)) {
+    res.status(403).json(error("请在本机 Lum 中使用 Codex 生图", null, 403));
+    return;
+  }
   const cwd = await u.workspace.resolveWorkspace(req, directory);
   if (taskId) {
     if (req.aborted || res.destroyed) return;
-    await u.mediaTasks.start(cwd, taskId, mediaType, parsed.data, { nodeId, canvasPath });
+    await u.mediaTasks.start(cwd, taskId, mediaType, parsed.data, { nodeId, canvasPath }, codexImage);
     res.set("Cache-Control", "no-store").json(success({ taskId }));
     return;
   }
@@ -33,7 +38,7 @@ export default Router().post("/", validateFields({
     res.flushHeaders();
     // ACT: JSON 允许前导空白，保活时保留现有 response.json() 契约。
     heartbeat = setInterval(() => { if (!res.destroyed && !res.writableEnded && !res.writableNeedDrain) res.write("\n"); }, 20000);
-    const files = await u.mediaGeneration.generateMedia(cwd, mediaType, parsed.data, controller.signal);
+    const files = await u.mediaGeneration.generateMedia(cwd, mediaType, parsed.data, controller.signal, undefined, codexImage);
     if (!res.destroyed) res.write(JSON.stringify(success(files)));
   } catch (err) {
     if (!res.destroyed) res.write(JSON.stringify(errorFromCause(err)));

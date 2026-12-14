@@ -1,17 +1,26 @@
 import type { Edge, Node, ViewportTransform } from "@vue-flow/core";
+import type { InjectionKey } from "vue";
 import axios from "axios";
-import type useWorkspaceFiles from "@/lib/workspaceFiles";
+import useWorkspaceFiles, { newCanvasKey } from "@/lib/workspaceFiles";
 import { isCanvasFile } from "@/pages/workspace/canvasFile";
 
 type Files = ReturnType<typeof useWorkspaceFiles>;
-type CanvasFile = { lumCanvas?: true; toonflowCanvas?: true; nodes: Node[]; edges: Edge[]; viewport: ViewportTransform };
+type CanvasFile = { codexCanvasKey?: string; lumCanvas?: true; toonflowCanvas?: true; nodes: Node[]; edges: Edge[]; viewport: ViewportTransform };
 export type DocumentNode = {
   canvasPath: string; nodeId: string; label: string; nodeType?: string; parentNode?: string;
+  textOutput?: string;
+  fileSnapshot?: string;
+  imageOutput?: { path: string; mimeType: string };
   shortDramaArtifact?: { sourcePath: string; subtitlePath: string };
 };
-export type DocumentNodeOptions = { canvasPath?: string; includeGroups?: boolean; signal?: AbortSignal; onError?: (path: string, error: unknown) => void };
+export type CanvasImageChoice = Pick<DocumentNode, "canvasPath" | "nodeId" | "label"> & NonNullable<DocumentNode["imageOutput"]>;
+export type ListCanvasImages = (signal: AbortSignal, canvasPath?: string) => Promise<CanvasImageChoice[]>;
+export const addBoardImageKey: InjectionKey<(directory: string, image: { path: string; mimeType: string }, label: string) => Promise<string>> = Symbol("addBoardImage");
+export type BoardRetake = { path: string; sha256: string; start: number; end: number; prompt: string };
+export const addBoardRetakeKey: InjectionKey<(directory: string, draft: BoardRetake, mimeType: string, label: string) => Promise<void>> = Symbol("addBoardRetake");
+export type DocumentNodeOptions = { canvasPath?: string; textNodeId?: string; includeImageOutputs?: boolean; includeGroups?: boolean; signal?: AbortSignal; onError?: (path: string, error: unknown) => void };
 
-export function remapNodeReferences(node: Pick<Node, "data">, ids: ReadonlyMap<string, string>, copying = true) {
+export function remapNodeReferences(node: Pick<Node, "data">, ids: ReadonlyMap<string, string>, copying = true, remapPath?: (path: string) => string) {
   // 复制产生新节点，不能继承原节点的供应商任务身份。
   if (copying && node.data) {
     delete node.data.mediaTask;
@@ -31,6 +40,57 @@ export function remapNodeReferences(node: Pick<Node, "data">, ids: ReadonlyMap<s
     } catch { /* 普通文本不是节点参考标识。 */ }
     return value;
   };
+  // 参考图用途和前镜版本均以 [来源节点, 端口或镜头, 素材路径] 标识。画布内复制仍共用素材。
+  const remapMediaReference = (value: string) => {
+    try {
+      const parts = JSON.parse(value);
+      if (Array.isArray(parts) && parts.length === 3) {
+        const source = ids.get(parts[0]) ?? parts[0];
+        const path = remapPath && typeof parts[2] === "string" ? remapPath(parts[2]) : parts[2];
+        if (source !== parts[0] || path !== parts[2]) return JSON.stringify([source, parts[1], path]);
+      }
+    } catch { /* 保留旧版的普通文字标识。 */ }
+    return value;
+  };
+  const uses = node.data?.referenceUses;
+  if (uses && typeof uses === "object" && !Array.isArray(uses)) {
+    node.data.referenceUses = Object.fromEntries(Object.entries(uses).map(([key, use]) => [remapMediaReference(key), use]));
+  }
+  const performance = node.data?.performance;
+  if (typeof performance?.source === "string") performance.source = remapMediaReference(performance.source);
+  const remapIds = (target: Record<string, unknown> | undefined, ...keys: string[]) => {
+    if (!target || typeof target !== "object") return;
+    for (const key of keys) {
+      const id = target[key];
+      if (typeof id === "string" && ids.has(id)) target[key] = ids.get(id);
+    }
+  };
+  remapIds(node.data?.frameAnalysisSource, "ownerId");
+  remapIds(node.data, "libtvMediaOwner");
+  if (node.data?.libtvMissingMedia && typeof node.data.libtvMissingMedia === "object") {
+    for (const list of Object.values(node.data.libtvMissingMedia)) {
+      if (Array.isArray(list)) for (const item of list) remapIds(item, "id");
+    }
+  }
+  if (remapPath && node.data?.castPictures && typeof node.data.castPictures === "object") {
+    for (const [id,path] of Object.entries(node.data.castPictures)) {
+      if (typeof path === "string") node.data.castPictures[id]=remapPath(path);
+    }
+  }
+  remapIds(node.data?.shotSource, "ownerId", "nodeId", "previousNodeId");
+  remapIds(node.data?.scriptSource, "id", "nodeId");
+  remapIds(node.data?.shotGridSource, "ownerId");
+  remapIds(node.data?.shotEndSource, "ownerId");
+  if (Array.isArray(node.data?.shotBatchReferences)) for (const ref of node.data.shotBatchReferences) {
+    remapIds(ref, "source");
+    if (remapPath && typeof ref?.path === "string") ref.path = remapPath(ref.path);
+  }
+  remapIds(node.data?.shotBlocking, "storyboardNodeId");
+  const cast = node.data?.trumanCast;
+  remapIds(cast, "videoNodeId");
+  if (Array.isArray(cast?.actors)) for (const actor of cast.actors) remapIds(actor, "imageNodeId");
+  remapIds(node.data?.continuation, "sourceNodeId", "tailFrameNodeId", "composedNodeId");
+  remapIds(node.data?.continuation?.previousShot?.inheritedReference, "source");
   if (Array.isArray(node.data?.identityReferences)) node.data.identityReferences = node.data.identityReferences.map((value: unknown) => typeof value === "string" ? remapReference(value) : value);
   if (node.data?.referenceOrder && typeof node.data.referenceOrder === "object") {
     for (const [handle, order] of Object.entries(node.data.referenceOrder)) {
@@ -157,10 +217,11 @@ export async function copyCanvasFiles(files: Files, path: string, target: string
           }
           node.data.textPath = destination;
         }
-        remapNodeReferences(node, ids);
+        remapNodeReferences(node, ids, true, remapPath);
       }
       for (const edge of canvas.data.edges) Object.assign(edge, { id: crypto.randomUUID(), source: ids.get(edge.source)!, target: ids.get(edge.target)!, selected: false });
       const suffix = canvas.id.slice(path.length);
+      canvas.data.codexCanvasKey = newCanvasKey();
       await files.writeJson(temporary + suffix, canvas.data);
       canvas.id = target + suffix;
       canvas.name = canvas.id.split("/").at(-1)!.slice(0, -5);

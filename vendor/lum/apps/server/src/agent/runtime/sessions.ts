@@ -83,7 +83,7 @@ const queuedMessageIds = new WeakMap<object, string>();
 const queuedMessageContents = new WeakMap<object, string>();
 const sessionKey = (path: string) => process.platform === "win32" ? resolve(path).toLowerCase() : resolve(path);
 type ActiveAgentRun = {
-  runId: string; directory: Promise<string | undefined>;
+  runId: string; directory: Promise<string | undefined>; localOnly?: boolean;
   abort(): void; finished: Promise<void>;
 };
 // ACT: 请求进入时即登记，停止操作也覆盖工作区授权和 SDK 初始化期间；进程退出后不恢复任务。
@@ -95,11 +95,11 @@ export function registerAgentRun(run: ActiveAgentRun) {
   return () => { activeRuns.delete(run.runId); };
 }
 
-export async function stopAgentRuns(cwd: string, runIds: string[]) {
+export async function stopAgentRuns(cwd: string, runIds: string[], local = false) {
   const directory = sessionKey(cwd);
   await Promise.all([...new Set(runIds)].map(async runId => {
     const run = activeRuns.get(runId);
-    if (!run) return;
+    if (!run || (run.localOnly && !local)) return;
     const path = await run.directory;
     if (!path || sessionKey(path) !== directory || activeRuns.get(runId) !== run) return;
     run.abort();

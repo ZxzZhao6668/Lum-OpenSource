@@ -84,51 +84,68 @@ function thumbnail(shot?: BoardShot) {
 <style scoped lang="scss">
 .sceneTree {
   display:flex; flex-direction:column; overflow:hidden; min-width:0;
-  header { display:flex; justify-content:space-between; align-items:center; gap:6px; padding:13px 12px; border-bottom:1px solid var(--lum-glass-line); }
+  header { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:6px; min-height:58px; box-sizing:border-box; padding:12px; border-bottom:1px solid var(--studio-line); }
   h2 { font-size:15px; margin:0; }
   button,select { font:inherit; color:inherit; cursor:pointer; background:transparent; border:1px solid transparent; }
   header button,.caption,.tile,.joint button { display:flex; align-items:center; justify-content:center; }
-  header button { gap:3px; font-size:12px; }
-  button:hover,button:focus-visible { color:var(--lum-link); }
-  select:not(.transition) { margin:8px; }
-  nav { padding:15px 8px; min-height:0; overflow:auto; scrollbar-width:thin; }
-  .sceneBranch { --gap:clamp(21px,2.5vw,39px); --tile:clamp(59px,5.5vw,88px); display:grid; grid-template-columns:var(--tile) var(--gap) var(--tile); justify-content:center; position:relative; }
+  header button {
+    gap:4px; min-height:30px; padding:4px 8px; font-size:12px; color:var(--studio-accent);
+    background:var(--studio-tint); border-radius:8px;
+  }
+  button:enabled:hover {background:var(--studio-hover);}
+  @container storyWork (max-width:1120px) {header {padding-inline:9px;}}
+  :is(button,select):focus-visible {outline:2px solid var(--studio-accent);outline-offset:1px;}
+  button:enabled:hover,button:focus-visible { color:var(--studio-accent); }
+  select:not(.transition) {
+    margin:12px 12px 0; min-width:0; padding:7px 8px; text-overflow:ellipsis; font-size:13px;
+    border:1px solid var(--studio-line); border-radius:8px; background:var(--studio-paper);
+  }
+  option {background:var(--studio-solid);color:var(--studio-ink);}
+  nav { container-type:inline-size; padding:16px 8px; min-height:0; overflow:auto; scrollbar-width:thin; }
+  .sceneBranch { --gap:clamp(24px,17cqw,40px); --tile:min(88px,calc((100cqw - var(--gap)) / 2)); display:grid; grid-template-columns:var(--tile) var(--gap) var(--tile); justify-content:center; position:relative; }
   .sceneNode,.shotNode,.joint { position:relative; }
-  .sceneNode::before { content:""; position:absolute; top:var(--tile); bottom:0; left:50%; border-left:1px dashed var(--lum-faint); opacity:.6; }
-  .tile { position:relative; flex-direction:column; gap:3px; width:100%; aspect-ratio:1; border:1px solid var(--lum-line); border-radius:8px; background:var(--lum-input); color:var(--lum-muted); overflow:hidden; padding:0;
-    &:hover { border-color:var(--lum-link); }
-    &[aria-current="true"] { outline:2px solid var(--board-mark,var(--lum-accent)); outline-offset:-2px; }
-    &[aria-current="true"]::after { content:""; position:absolute; inset:0; border:2px solid var(--board-mark,var(--lum-accent)); border-radius:inherit; pointer-events:none; }
+  .sceneNode::before { content:""; position:absolute; top:var(--tile); bottom:0; left:50%; border-left:1px dashed color-mix(in srgb,var(--studio-muted) 70%,transparent); opacity:.6; }
+  .tile { position:relative; flex-direction:column; gap:3px; width:100%; aspect-ratio:1; border:1px solid var(--studio-line); border-radius:10px; background:var(--studio-soft); color:var(--studio-muted); overflow:hidden; padding:0;
+    &:hover { border-color:var(--studio-accent); }
+    &[aria-current="true"] { background:var(--studio-tint);color:var(--studio-accent); }
+    &[aria-current="true"]::after { content:""; position:absolute; inset:0; border:2px solid var(--board-mark,var(--studio-accent)); border-radius:inherit; pointer-events:none; }
+    &[aria-current="true"] + .caption {color:var(--studio-accent);font-weight:600;}
     :deep(.mentionThumbnail) { width:100%;height:100%; }
   }
   .removeScene {
     position:absolute; z-index:1; top:3px; right:3px; width:24px; height:24px; padding:0; display:grid; place-items:center;
-    border-radius:6px; border-color:var(--lum-line); color:var(--lum-text); background:var(--lum-panel);
+    border-radius:6px; border-color:var(--studio-line); color:var(--studio-ink); background:var(--studio-paper);
+    &:enabled:hover {background:var(--studio-solid);}
     svg {pointer-events:none;}
     &:not(:disabled):is(:hover,:focus-visible) {color:var(--el-color-danger);}
-    &:focus-visible {outline:2px solid var(--lum-link);outline-offset:2px;}
+    &:focus-visible {outline:2px solid var(--studio-accent);outline-offset:2px;}
     &:disabled {opacity:.55;cursor:not-allowed;}
   }
   .tileDuration { position:absolute; right:4px; bottom:4px; font-size:10px; font-variant-numeric:tabular-nums; color:white; background:#101216ca; border-radius:3px; padding:1px 4px; }
-  .caption { position:relative; width:100%; margin:3px 0 12px; padding:2px 0; gap:2px; font-size:11px; background:var(--lum-panel); border-radius:3px;
+  .caption { position:relative; width:100%; margin:4px 0 12px; min-height:24px; padding:2px 0; gap:3px; font-size:12px; background:transparent; border-radius:6px;
     b {flex:none;font-weight:600} span {white-space:nowrap;text-overflow:ellipsis;overflow:hidden;} svg {flex:none;opacity:.65}
   }
   .sceneNode .caption { margin-bottom:3px; }
-  .openingBlocking,.transition { position:relative; display:block; width:100%; font-size:10px; background:var(--lum-panel); border:1px solid var(--lum-line); border-radius:5px; }
+  .openingBlocking,.transition { position:relative; display:block; width:100%; min-height:24px; font-size:11px; background:var(--studio-paper); border:1px solid var(--studio-line); border-radius:5px; }
   .openingBlocking {
     padding:3px 0;
     &:disabled {opacity:.55;cursor:not-allowed;}
-    &:focus-visible {outline:2px solid var(--lum-link);outline-offset:2px;}
+    &:focus-visible {outline:2px solid var(--studio-accent);outline-offset:2px;}
   }
   .transition { margin:7px 0 9px; padding:1px 5px; white-space:nowrap; }
-  .joint::before,.shotNode::after { content:""; position:absolute; top:calc(var(--tile) / 2); height:1px; background:var(--lum-faint); opacity:.68; }
+  .joint::before,.shotNode::after { content:""; position:absolute; top:calc(var(--tile) / 2); height:1px; background:color-mix(in srgb,var(--studio-muted) 70%,transparent); opacity:.68; }
   .joint::before { left:0; right:0; }
-  .joint button,.insert { position:absolute; z-index:1; top:calc(var(--tile) / 2); left:50%; transform:translate(-50%,-50%); width:17px; height:17px; padding:0; border-radius:50%; background:var(--lum-panel); border:1px solid var(--lum-faint); }
+  .joint button,.insert { position:absolute; z-index:1; top:calc(var(--tile) / 2); left:50%; transform:translate(-50%,-50%); width:22px; height:22px; padding:0; border-radius:50%; background:var(--studio-solid); border:1px solid color-mix(in srgb,var(--studio-muted) 55%,transparent); }
   .shotNode { padding-bottom:7px; }
   .shotNode::after { left:calc(-1 * var(--gap) / 2); width:calc(var(--gap) / 2); }
-  .shotNode:not(:last-child)::before { content:"";position:absolute;left:calc(-1 * var(--gap) / 2);top:calc(var(--tile) / 2);height:100%;border-left:1px solid var(--lum-faint);opacity:.68; }
-  .insert { left:calc(-1 * var(--gap) / 2); top:auto; bottom:0; transform:translateX(-50%); font-size:12px; line-height:14px; color:var(--lum-link); }
-  .add,.folded { font-size:11px; }
+  .shotNode:not(:last-child)::before { content:"";position:absolute;left:calc(-1 * var(--gap) / 2);top:calc(var(--tile) / 2);height:100%;border-left:1px solid color-mix(in srgb,var(--studio-muted) 70%,transparent);opacity:.68; }
+  .insert { left:calc(-1 * var(--gap) / 2); top:auto; bottom:0; transform:translateX(-50%); font-size:12px; line-height:14px; color:var(--studio-accent); }
+  .add,.folded { font-size:12px; }
+  .tile.add {border-style:dashed;border-color:color-mix(in srgb,var(--studio-accent) 36%,var(--studio-line));}
+  @container (max-width:170px) {
+    .caption,.add,.folded {font-size:11px;}
+    .transition {font-size:10px;padding-inline:1px;}
+  }
   .shotBranch { padding-bottom:25px; }
   .addScene { padding-top:2px; }
 }

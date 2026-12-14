@@ -1,7 +1,12 @@
 .providerList {
   .itemList {
     .providerItem {
-      margin-bottom: 12px;
+      margin-bottom: 10px;
+      border-color: var(--lum-line);
+      background: var(--lum-surface);
+
+      :deep(.el-card__body) { padding: 14px 16px 12px; }
+      .el-alert { margin-top: 10px; }
 
       .providerHeader {
         display: flex;
@@ -13,7 +18,8 @@
           place-items: center;
           flex: 0 0 40px;
           height: 40px;
-          background: var(--el-fill-color-light);
+          background: var(--lum-panel);
+          border: 1px solid var(--lum-line);
           border-radius: var(--el-border-radius-base);
 
           .providerLogo {
@@ -35,6 +41,7 @@
             flex-wrap: wrap;
             align-items: center;
             gap: 8px;
+            max-width: 100%;
 
             .providerName {
               color: var(--el-text-color-primary);
@@ -46,6 +53,14 @@
 
           .providerId {
             overflow-wrap: anywhere;
+            max-width: 100%;
+            color: var(--el-text-color-secondary);
+            &[title] {
+              display: block;
+              white-space: nowrap;
+              overflow: hidden;
+              text-overflow: ellipsis;
+            }
             line-height: 1.5;
           }
         }
@@ -57,7 +72,9 @@
         align-items: center;
         justify-content: space-between;
         gap: 8px 16px;
-        margin-top: 16px;
+        margin-top: 10px;
+        border-top: 1px solid var(--lum-line);
+        padding-top: 8px;
 
         .providerMeta {
           display: flex;
@@ -69,6 +86,7 @@
         .itemActions {
           max-width: 100%;
           margin-left: auto;
+          :deep(.el-button) { padding-inline: 7px; font-size: 13px; }
         }
       }
     }
@@ -76,9 +94,9 @@
 
   .providerActions {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    gap: 12px;
-    padding-top: 16px;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 164px), 1fr));
+    gap: 8px;
+    margin-bottom: 14px;
 
     .addButton {
       width: 100%;

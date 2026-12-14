@@ -1,0 +1,269 @@
+import { z } from "@lum/nodes-scaffold/runtime";
+import { Euler, Vector3 } from "three";
+import { builtinAssets } from "./assetLibrary";
+import { createSceneDocument, createSceneObject, isPerson, nextActorColor, type SceneDocument, type SceneObject, type Vector3Value } from "./sceneDocument";
+import { actorBindingSchema, parseSceneDocument } from "./sceneValidation";
+import { buildSetTemplate, matchSetTemplate } from "./setTemplates";
+import { applyTakeAngle, applyTakeMove, describeCameraAngle, filmFormatKeys, filmFormats, getFilmFrameHeight, getProgramSegments, sampleCameraTake, sampleSceneCamera, toFraming, type CameraTake, type SceneCamera } from "./cameraDocument";
+import { createTerrain } from "./terrainModel";
+import { getSceneTime } from "./worldTime";
+import { describeMovement } from "./shotList";
+import { getSceneLife } from "./lifeDocument";
+import { capsuleGesture, capsuleTransition, type CapsuleGesture, type CapsuleState } from "./capsulePoses";
+import type { PerformanceTrack, PerformancePoint } from "./performanceDocument";
+import { getPerformanceClipSourceTime, type PerformanceClip } from "./performanceClips";
+
+const identifier = z.string().trim().min(1).max(160);
+const fileId = identifier.regex(/^[a-zA-Z0-9_-]+$/);
+export const scriptSourceSchema = z.strictObject({
+  id: fileId, nodeId: fileId, canvasPath: z.string().min(1), shotIds: z.array(identifier).min(1).max(120),
+});
+type Link = z.infer<typeof scriptSourceSchema>;
+const point = z.strictObject({ x: z.number().min(0).max(100), y: z.number().min(0).max(100) });
+const personSchema = z.strictObject({
+  id: identifier, name: identifier, assetId: identifier.optional(), points: z.array(point).min(2).max(64),
+  facing: z.string(), look: point.optional(),
+});
+const shotSchema = z.strictObject({
+  shotId: identifier, duration: z.number().min(.2).max(86400), size: z.string(), lens: z.string(), camera: z.string(),
+  side: z.enum(["north", "south", "east", "west"]), focus: z.string(), sceneId: identifier, scene: z.string(),
+  environment: z.string(), description: z.string(), action: z.string(), note: z.string(),
+  beats: z.array(z.strictObject({ from: z.number(), to: z.number(), acting: z.string(), camera: z.string() })).max(120),
+  people: z.array(personSchema).max(240),
+});
+const planSchema = z.strictObject({ ratio: z.string(), shots: z.array(shotSchema).min(1).max(120) });
+type Shot = z.infer<typeof shotSchema>;
+type Person = z.infer<typeof personSchema>;
+type Stage = { x: number; z: number; width: number; depth: number };
+const scriptSchema = z.object({
+  lumShots: z.literal(1), previsNodeId: z.string().optional(),
+  shots: z.array(z.object({ id: identifier, duration: z.number() })),
+  assets: z.array(z.object({ id: identifier, kind: z.string(), name: z.string(), image: z.object({ path: z.string(), mimeType: z.string() }).nullable() })),
+});
+const bindingId = (link: Link, id: string) => "script:" + link.id + ":" + id;
+
+// 脚本里实际采用的工作区图片才可用作绑定，计划和场景文件均不能自行指定图片路径。
+export function scriptCharacters(value: unknown, link: Link) {
+  const script = scriptSchema.parse(value);
+  if (new Set(script.assets.map(a => a.id)).size !== script.assets.length) throw new Error("脚本资产 ID 重复，请检查角色表");
+  return script.assets.flatMap(asset => {
+    if (asset.kind !== "character" || !asset.image) return [];
+    const parsed = actorBindingSchema.safeParse({ id: bindingId(link, asset.id), name: asset.name, ...asset.image });
+    return parsed.success ? [parsed.data] : [];
+  });
+}
+
+function position(stage: Stage, p: z.infer<typeof point>): Vector3Value {
+  return { x: stage.x + (p.x - 50) * stage.width / 100, y: .04, z: stage.z + (p.y - 50) * stage.depth / 100 };
+}
+const sides = { south: [0, 1], north: [0, -1], east: [1, 0], west: [-1, 0] } as const;
+function movement(text: string): Parameters<typeof applyTakeMove>[1] | undefined {
+  return /环绕|环拍/.test(text) ? "orbitRight" : /左移|向左平移/.test(text) ? "truckLeft" : /右移|横移|平移/.test(text) ? "truckRight" :
+    /摇左|左摇/.test(text) ? "panLeft" : /摇右|右摇|摇镜/.test(text) ? "panRight" : /升起|上升/.test(text) ? "craneUp" :
+    /下降/.test(text) ? "craneDown" : /变焦/.test(text) ? "zoomIn" : /拉远|后拉|拉镜/.test(text) ? "pull" : /推/.test(text) ? "push" : undefined;
+}
+function animateCamera(take: CameraTake, shot: Shot, text: string): CameraTake {
+  if (shot.beats.length < 2 || !shot.beats.some(beat => movement(beat.camera))) {
+    const move = movement(text);
+    return move ? applyTakeMove(take, move, () => crypto.randomUUID()) : take;
+  }
+  // 每段从上一段的实际落幅继续。没有运镜要求的区间停在原位，保留脚本切点。
+  const samples = [{ at: 0, frame: take.frame }];
+  for (const beat of shot.beats) {
+    const last = samples.at(-1)!;
+    const from = Math.max(last.at, beat.from / shot.duration), to = Math.min(1, beat.to / shot.duration);
+    if (to <= from + .000001) continue;
+    if (from > last.at) samples.push({ at: from, frame: last.frame });
+    const move = movement(beat.camera);
+    if (!move) { samples.push({ at: to, frame: last.frame }); continue; }
+    const part = applyTakeMove({ frame: last.frame }, move, () => crypto.randomUUID());
+    for (let step = 1; step <= 8; step++) {
+      const at = step === 8 ? to : from + (to - from) * step / 8;
+      const frame = toFraming(sampleCameraTake(part, step / 8));
+      samples.push({ at, frame });
+    }
+  }
+  if (samples.at(-1)!.at < 1) samples.push({ at: 1, frame: samples.at(-1)!.frame });
+  return { ...take, samples };
+}
+function framing(shot: Shot, stage: Stage, aspect: number, actors: Map<string, SceneObject>) {
+  const focus = shot.people.find(p => p.id === shot.focus) ?? shot.people[0];
+  const targets = (focus && (shot.focus || /近景|特写/.test(shot.size)) ? [focus] : shot.people).map(p => position(stage, p.points[0]!));
+  if (!targets.length) targets.push(position(stage, { x: 50, y: 50 }));
+  const mean = (axis: "x" | "z") => targets.reduce((sum, p) => sum + p[axis], 0) / targets.length;
+  const [dx, dz] = sides[shot.side];
+  const height = /大特写/.test(shot.size) ? .32 : /特写/.test(shot.size) ? .52 : /中近景/.test(shot.size) ? 1 :
+    /近景/.test(shot.size) ? .78 : /远景/.test(shot.size) ? 4.6 : /全景/.test(shot.size) ? 2.35 : 1.48;
+  const focalLength = Math.min(200, Math.max(12, Number(shot.lens.match(/(\d{1,3})\s*(?:mm|毫米|$)/i)?.[1]) || (height < 1 ? 65 : height > 2 ? 28 : 40)));
+  const target = { x: mean("x"), y: height < 1 ? 1.5 : height < 2 ? 1.25 : .96, z: mean("z") };
+  const span = Math.max(...targets.map(p => Math.abs((p.x - target.x) * dz - (p.z - target.z) * dx)));
+  const distance = Math.max(height, (2 * span + .46) / aspect) * focalLength / getFilmFrameHeight(aspect);
+  let take: CameraTake = { frame: { target, position: { x: target.x + dx * distance, y: target.y + .08, z: target.z + dz * distance }, focalLength } };
+  const text = [shot.camera, shot.lens, ...shot.beats.map(b => b.camera)].join(" ");
+  const angle = /顶拍|鸟瞰/.test(text) ? "overhead" : /俯/.test(text) ? "high" : /仰/.test(text) ? "low" : /荷兰|倾斜/.test(text) ? "dutch" : undefined;
+  if (angle) take = applyTakeAngle(take, angle);
+  take = animateCamera(take, shot, text);
+  if (/手持/.test(text)) take.shake = .15;
+  if (focus && /跟随|跟拍|跟移/.test(text)) take.track = { mode: "follow", objectId: actors.get(focus.assetId || focus.id)!.id, point: { x: 0, y: target.y, z: 0 } };
+  return take;
+}
+
+function performance(text: string, duration: number) {
+  const state: CapsuleState = /坐下|坐着|落座/.test(text) ? "sit" : /蹲/.test(text) ? "crouch" : /跪/.test(text) ? "kneel" : /躺|倒地/.test(text) ? "lie" : undefined;
+  if (state) return capsuleTransition(undefined, state, duration);
+  const gesture: CapsuleGesture | undefined = /点头|颔首/.test(text) ? "nod" : /摇头/.test(text) ? "shake" : /鞠躬|行礼/.test(text) ? "bow" :
+    /跳起|跃起/.test(text) ? "jump" : /前倾|探身|伸手|指向/.test(text) ? "lean" : /说|问|答|喊|开口/.test(text) ? "talk" : undefined;
+  return gesture && capsuleGesture(undefined, gesture, duration);
+}
+const clipFields = (start: number, duration: number, name: string) => ({
+  id: crypto.randomUUID(), name, start, sourceDuration: duration, sourceIn: 0, sourceOut: duration, rate: 1,
+});
+function route(person: Person | undefined, actor: SceneObject, stage: Stage, shot: Shot, start: number): PerformanceClip {
+  const path = person?.points.map(p => position(stage, p)) ?? [actor.position, actor.position];
+  const look = person?.look && position(stage, person.look);
+  const keyframes = path.map((p, i) => {
+    const next = look ?? path[i + 1];
+    const [dx, dz] = sides[shot.side];
+    const yaw = next && (next.x !== p.x || next.z !== p.z) ? Math.atan2(next.x - p.x, next.z - p.z) : Math.atan2(dx, dz);
+    const delta: PerformancePoint = [p.x - actor.position.x, person ? p.y - actor.position.y : -60, p.z - actor.position.z];
+    return { time: shot.duration * (i / (path.length - 1)), position: delta, rotation: [0, yaw * 180 / Math.PI, 0] as PerformancePoint };
+  });
+  return { ...clipFields(start, shot.duration, person ? (person.name + "走位").slice(0, 160) : "画外"), kind: "transform", keyframes };
+}
+
+export async function buildScriptPrevis(plan: unknown, link: Link, script: unknown, signal: AbortSignal) {
+  const source = scriptSchema.parse(script), { shots, ratio } = planSchema.parse(plan);
+  const durations = new Map(source.shots.map(shot => [shot.id, shot.duration]));
+  if (durations.size !== source.shots.length || shots.length !== link.shotIds.length || new Set(link.shotIds).size !== shots.length ||
+    shots.some((shot, i) => shot.shotId !== link.shotIds[i] || shot.duration !== durations.get(shot.shotId))) throw new Error("镜头或时长已变化，请重新生成白模预演");
+  const catalog = scriptCharacters(source, link);
+  const scene = createSceneDocument();
+  const format = filmFormatKeys.find(key => key === ratio) ?? "16:9";
+  scene.film = { format };
+  const stages = new Map<string, Stage>(), actors = new Map<string, SceneObject>();
+  const stageCount = new Set(shots.map(shot => shot.sceneId)).size;
+  const columns = Math.ceil(Math.sqrt(stageCount)), rows = Math.ceil(stageCount / columns);
+  if (columns > 1) scene.terrain = { ...createTerrain(), size: 84 * columns };
+  for (const shot of shots) {
+    signal.throwIfAborted();
+    if (!stages.has(shot.sceneId)) {
+      const template = matchSetTemplate([shot.scene, shot.environment, shot.description].join("\n"));
+      const stage = { x: (stages.size % columns - (columns - 1) / 2) * 84,
+        z: (Math.floor(stages.size / columns) - (rows - 1) / 2) * 84, width: 8, depth: 6 };
+      if (template) {
+        const set = await buildSetTemplate({ ...template, walkers: undefined, milling: undefined, drivers: undefined }, createSceneDocument(), signal);
+        stage.width = Math.min(8, template.half[0] * 1.35);
+        stage.depth = Math.min(6, template.half[1] * 1.35);
+        if (!stages.size) scene.time = set.time;
+        const props = set.objects.filter(obj => !isPerson(obj.asset));
+        for (const prop of props) { prop.position.x += stage.x; prop.position.z += stage.z; }
+        scene.objects.push(...props);
+        if (props.length > 1) (scene.objectGroups ??= []).push({ id: crypto.randomUUID(), name: template.name, objectIds: props.map(p => p.id) });
+      }
+      stages.set(shot.sceneId, stage);
+    }
+    for (const person of shot.people) {
+      const key = person.assetId || person.id;
+      if (actors.has(key)) continue;
+      const actor = createSceneObject(builtinAssets.find(a => a.shape === "person")!, position(stages.get(shot.sceneId)!, person.points[0]!));
+      actor.gravityEnabled = false;
+      actor.name = person.name;
+      actor.color = nextActorColor(scene.objects);
+      if (person.assetId) actor.actorBinding = catalog.find(a => a.id === bindingId(link, person.assetId!));
+      scene.objects.push(actor);
+      actors.set(key, actor);
+    }
+  }
+  const tracks = new Map<string, PerformanceTrack>();
+  for (const [key, actor] of actors) tracks.set(key, { id: crypto.randomUUID(), objectId: actor.id, name: actor.name,
+    points: [[actor.position.x, actor.position.y, actor.position.z]], controller: "object", clips: [] });
+  const cameras: SceneCamera[] = [];
+  let start = 0;
+  for (const [i, shot] of shots.entries()) {
+    const stage = stages.get(shot.sceneId)!;
+    const take = framing(shot, stage, filmFormats[format], actors);
+    // 相邻镜头交替上两路机位，使成片切点与逐镜导出一致。
+    const camera = cameras[i % 2] ??= { id: crypto.randomUUID(), name: "脚本机位 " + (i % 2 + 1), frame: take.frame, shots: [] };
+    camera.shots!.push({ id: shot.shotId, start, end: start + shot.duration, ...take, note: (shot.note || shot.description).slice(0, 500).trim() || undefined });
+    for (const [key, actor] of actors) {
+      const person = shot.people.find(p => (p.assetId || p.id) === key);
+      const clips = tracks.get(key)!.clips!;
+      const previous = clips.at(-1);
+      if (!person && previous?.kind === "transform" && previous.name === "画外") {
+        previous.sourceDuration = previous.sourceOut = previous.keyframes[1]!.time = start + shot.duration - previous.start;
+        continue;
+      }
+      clips.push(route(person, actor, stage, shot, start));
+      if (!person) continue;
+      for (const beat of shot.beats.some(b => b.acting.trim()) ? shot.beats : [{ from: 0, to: shot.duration, acting: shot.action }]) {
+        const from = Math.max(0, beat.from), duration = Math.min(shot.duration, beat.to) - from;
+        if (duration < .05 || shot.people.some(other => other.id !== person.id && beat.acting.includes(other.name)) && !beat.acting.includes(person.name)) continue;
+        const clauses = beat.acting.split(/[，。；、\n]+/);
+        const acting = clauses.filter(text => text.includes(person.name)).join(" ") || beat.acting;
+        const motion = performance(acting, Math.min(duration, 300));
+        if (motion) clips.push({ ...clipFields(start + from, duration, beat.acting.trim().slice(0, 160)), kind: "pose", motion });
+      }
+      if (clips.length > 128) throw new Error(actor.name + "的动作片段超过 128 个，请分批选择镜头");
+    }
+    start += shot.duration;
+  }
+  scene.life = { ...getSceneLife(), enabled: true, running: true, tracks: [...tracks.values()] };
+  scene.time = { ...getSceneTime(scene), paused: true };
+  scene.cameras = cameras;
+  const target = cameras[0]!.frame.target;
+  scene.view = { target, position: { x: target.x + 5, y: 5, z: target.z + 7 } };
+  return parseSceneDocument(scene);
+}
+
+function atTime(actor: SceneObject, track: PerformanceTrack | undefined, time: number) {
+  const position = new Vector3().copy(actor.position);
+  if (!track || track.enabled === false) return position;
+  const clip = (track.clips ?? []).filter(c => c.enabled !== false && c.kind === "transform" && c.start <= time)
+    .sort((a, b) => a.start - b.start).at(-1);
+  if (clip?.kind !== "transform") return position;
+  const t = getPerformanceClipSourceTime(clip, time - clip.start);
+  const keys = clip.keyframes;
+  let i = 1;
+  while (i < keys.length - 1 && keys[i]!.time < t) i++;
+  const a = keys[i - 1]!, b = keys[i]!;
+  const before = new Vector3(...(keys.slice(0, i).reverse().find(k => k.position)?.position ?? [0, 0, 0]));
+  const offset = before.lerp(new Vector3(...(b.position ?? before.toArray())), Math.min(1, (t - a.time) / (b.time - a.time)));
+  return position.add(offset.multiply(actor.scale).applyEuler(new Euler(actor.rotation.x, actor.rotation.y, actor.rotation.z)));
+}
+
+const coords = (v: Vector3Value) => [v.x, v.y, v.z].map(n => Number(n.toFixed(2))).join(", ");
+export function readScriptPrevis(scene: SceneDocument, link: Link, value: unknown) {
+  const source = scriptSchema.parse(value);
+  if (source.previsNodeId !== link.nodeId) throw new Error("该预演已不再关联当前脚本");
+  const shots = scene.cameras?.flatMap(camera => (camera.shots ?? []).map(shot => ({ camera, shot }))) ?? [];
+  const segments = getProgramSegments(scene.cameras ?? [], Math.max(0, ...shots.map(item => item.shot.end)));
+  const people = scene.objects.filter(actor => actor.visible && isPerson(actor.asset));
+  const tracks = new Map(scene.life?.tracks?.map(track => [track.objectId, track]));
+  const aspect = filmFormats[scene.film?.format ?? "16:9"];
+  return link.shotIds.map(shotId => {
+    const matches = shots.filter(item => item.shot.id === shotId);
+    if (matches.length !== 1 || matches[0]!.camera.enabled === false || !source.shots.some(s => s.id === shotId)) throw new Error("预演中的镜头已删除、重复或停用，请先核对脚本对应关系");
+    const { shot, camera } = matches[0]!;
+    if (segments.some(s => s.start < shot.end && s.end > shot.start && s.cameraId !== camera.id)) throw new Error("脚本镜头被其他机位覆盖，请确认成片行的机位后再回传");
+    const sample = (time: number) => sampleSceneCamera(camera, time, track => {
+      if (!track.objectId) return track.point;
+      const actor = people.find(p => p.id === track.objectId);
+      if (!actor) return;
+      const p = atTime(actor, tracks.get(actor.id), time);
+      return p.add(track.point ?? { x: 0, y: 1.25, z: 0 });
+    });
+    const frame = sample(shot.start), end = sample(shot.end - .00001);
+    const height = new Vector3().copy(frame.position).distanceTo(frame.target) * getFilmFrameHeight(aspect) / frame.focalLength;
+    const shotSize = height < .42 ? "大特写" : height < .65 ? "特写" : height < .9 ? "近景" : height < 1.2 ? "中近景" : height < 1.9 ? "中景" : height < 3.5 ? "全景" : "远景";
+    const path = (a: Vector3Value, b: Vector3Value) => coords(a) + (coords(a) === coords(b) ? "" : " → " + coords(b));
+    const lens = Math.round(frame.focalLength) + (Math.round(end.focalLength) === Math.round(frame.focalLength) ? "" : " → " + Math.round(end.focalLength)) + "mm";
+    const blocking = people.flatMap(actor => {
+      const track = tracks.get(actor.id);
+      const locations = [shot.start, (shot.start + shot.end) / 2, shot.end - .00001].map(t => atTime(actor, track, t)).filter(v => v.y > -40).map(coords);
+      return locations.length ? [actor.name + "（" + locations.filter((s, i) => i === 0 || s !== locations[i - 1]).join(" → ") + "）"] : [];
+    }).join("，");
+    const rhythm = shot.samples?.length ? "分段运镜" : describeMovement(camera, shot);
+    return { shotId, lens, shotSize, camera: describeCameraAngle(frame) + "，" + rhythm +
+      "，机位 XYZ 米（" + path(frame.position, end.position) + "），朝向（" + path(frame.target, end.target) + "）", blocking: blocking ? "走位 XYZ 米 " + blocking : "无人物走位" };
+  });
+}

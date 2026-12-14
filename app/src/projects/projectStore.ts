@@ -47,11 +47,11 @@ export async function getProject(id: string) {
   return entry && withCurrentProjectName(entry);
 }
 /** Project selector options without loading manuscript or media payloads. */
-export async function listWritingProjectChoices(): Promise<Project[]> {
+export async function listWritingProjectChoices(includeTrash = false): Promise<Project[]> {
   await initializeProjects();
   const choices: Project[] = [];
   for (const project of await catalog.projects.orderBy('openedAt').reverse().toArray()) {
-    if (!project.trashedAt) choices.push(await withCurrentProjectName(project));
+    if (includeTrash || !project.trashedAt) choices.push(await withCurrentProjectName(project));
   }
   return choices;
 }
@@ -109,7 +109,7 @@ export async function createProject(name: string, kind: ProjectKind): Promise<Pr
 }
 export async function requireOpenableProject(id: string) {
   const project = await getProject(id);
-  if (!project || project.trashedAt) throw Error('项目不存在或已移入回收站，请在首页检查。');
+  if (!project || project.trashedAt) throw Error('项目不存在或已移入回收站，请在画布项目列表中检查。');
   const data = new DataDB(projectDatabaseName(id));
   try {
     if (!await Dexie.exists(data.name)) throw Error(`项目“${project.name}”的数据不可用，请保留备份后检查浏览器存储。`);
@@ -117,12 +117,11 @@ export async function requireOpenableProject(id: string) {
   } finally { data.close(); }
   return project;
 }
-export async function openProject(id: string, view: 'writing' | 'production' | 'canvas' = 'writing') {
+export async function openProject(id: string, view: 'writing' | 'production' | 'canvas' = 'canvas') {
   await requireOpenableProject(id);
   await catalog.projects.update(id, { openedAt:Date.now() });
-  const query = new URLSearchParams({ project: id });
-  if (view !== 'writing') query.set('view', 'production');
-  if (view === 'canvas') query.set('panel', 'canvas');
+  const query = new URLSearchParams({ project: id, view:'canvas' });
+  if (view === 'writing') query.set('panel', 'writing');
   location.assign(`/?${query}`);
 }
 export async function renameProject(id: string, name: string) {

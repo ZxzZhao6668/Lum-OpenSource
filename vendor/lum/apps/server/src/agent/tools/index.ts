@@ -23,6 +23,11 @@ import { createAssetContext } from "@/agent/assets";
 import { readDocument } from "@/utils/documents";
 import { createMcpAgentTools } from "@/utils/mcp/servers";
 
+export function assertAgentNodeToolAllowed(name: string) {
+  const permissions = nodeToolPermissionsSchema.parse(conf.get("settings", {}).agentNodeTools ?? {});
+  if (!isNodeToolAllowed(name, permissions)) throw new Error(t`Agent 已禁用节点函数 ${name}，请在顶部节点工具控制中开启后再调用`);
+}
+
 export function createAgentToolContext(cwd: string, config: Record<string, unknown> = {}, canvas?: CanvasContext, question?: QuestionContext, workspaceAvailable = true): ToolContext {
   const sourceCanvas = canvas;
   if (sourceCanvas) {
@@ -33,10 +38,7 @@ export function createAgentToolContext(cwd: string, config: Record<string, unkno
       call(request, signal) {
         if (request.name === "nodeTools") {
           const { name } = canvasSchemas.nodeTools.parse(request.args);
-          const permissions = nodeToolPermissionsSchema.parse(conf.get("settings", {}).agentNodeTools ?? {});
-          if (!isNodeToolAllowed(name, permissions)) {
-            throw new Error(t`Agent 已禁用节点函数 ${name}，请在顶部节点工具控制中开启后再调用`);
-          }
+          assertAgentNodeToolAllowed(name);
         }
         return sourceCanvas.call(request, signal);
       },
@@ -102,7 +104,7 @@ export function createAgentToolContext(cwd: string, config: Record<string, unkno
       protectWorkspaceRoot(cwd, destination);
       protectStoryboardStorage(cwd, source);
       protectStoryboardStorage(cwd, destination);
-      await renameWorkspaceFile(source, resolve(dirname(destination), basename(resolve(cwd, target))));
+      await renameWorkspaceFile(source, resolve(dirname(destination), basename(resolve(cwd, target))), cwd);
     }),
     remove: (path, recursive = false) => withWritePaths([path], async ([target]) => {
       protectWorkspaceRoot(cwd, target);

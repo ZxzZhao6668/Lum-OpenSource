@@ -7,6 +7,7 @@
   </teleport>
   <teleport :to="historyTarget">
     <boardVideoHistory ref="historyPanel" v-show="stage === 'video'" :video="video" :directory="directory" :busy="busy" :adopting="adopting" :actionError="error"
+      :shot="shot" :previousShot="previousShot" :assets="assets" :referenceIds="referenceIds"
       :persist="persist" @recover="recover" @adopt="adopt" />
     <section v-if="stage !== 'video'" class="frameHistory">
       <h3>图片生成记录</h3>
@@ -18,7 +19,7 @@
           <strong>{{ choice.label }}</strong>
         </button>
       </div>
-      <p v-if="!stageChoices.length">请选择或上传彩色关键帧。</p>
+      <p v-if="!stageChoices.length">请选择或上传符合成片风格的关键帧。</p>
     </section>
   </teleport>
   <section class="boardVideo" aria-label="视频生成设置">
@@ -59,7 +60,7 @@
           </optgroup>
         </select>
       </label>
-      <p v-if="legacyStoryboardFrame" class="referenceCount" role="status">此前选用的是分镜图，请另选或上传彩色{{ stageName }}图。</p>
+      <p v-if="legacyStoryboardFrame" class="referenceCount" role="status">此前选用的是分镜图，请另选或上传符合成片风格的{{ stageName }}图。</p>
       <div class="actions">
         <button type="button" :disabled="busy" @click="frameUpload?.click()">上传{{ stageName }}图</button>
         <input ref="frameUpload" type="file" accept="image/*" hidden @change="uploadFrame" />
@@ -69,6 +70,27 @@
       </div>
     </template>
     <template v-else>
+      <div class="videoPromptField">
+        <div class="promptHeading">
+          <label for="boardVideoPrompt">视频提示词</label>
+          <button v-if="video.promptOverride !== undefined" type="button" :disabled="busy" @click="delete video.promptOverride">恢复分镜提示词</button>
+          <span v-else>随分镜更新</span>
+        </div>
+        <textarea id="boardVideoPrompt" v-model="generationPrompt" rows="5" :disabled="busy" placeholder="填写本镜的视频提示词" />
+        <small v-if="video.promptOverride !== undefined && shot.segments.some(frame => frame.direction || frame.directing)" role="status">当前使用独立视频提示词，导演设计和分格构图变更不会自动写入。恢复分镜提示词后可随分镜更新。</small>
+      </div>
+      <div class="actions">
+        <button type="button" :disabled="busy" @click="film.direct('shot:' + shot.id, '当前分镜')">视觉导演</button>
+        <performancePanel v-model="video.performance" :artId="artId" :original="generationPrompt" :duration="shot.duration" :segments="shot.segments" :previous="previousPerformance"
+          :model="model" :disabled="busy" :baseInput="submission?.input" :extra="submission?.directionText"
+          :previousImage="previousImage" :reason="problem || submission?.error">
+          <template #previous>
+            <boardContinuityClip v-if="adoptedPrevious?.path && adoptedPrevious.mimeType" :key="directory + adoptedPrevious.id" :directory="directory"
+              :path="adoptedPrevious.path" :mimeType="adoptedPrevious.mimeType" />
+          </template>
+        </performancePanel>
+      </div>
+      <referenceUseEditor v-model="video.referenceUses" :sources="imageSources" :disabled="busy" :onDirect="directImage" />
       <details v-if="workflow === 'multi' && (cardChoices.length || video.cardRefs?.length)" class="cardReferences">
         <summary>参考分镜卡 <span>{{ ordinaryCards.length }} 张</span></summary>
         <p class="referenceCount">{{ supportsStoryboardReferences ? storyboardReferenceGuidance : '当前模型没有独立的图片参考模式。' }}</p>
@@ -84,14 +106,14 @@
       <label v-if="modes.length > 1">模型模式<select v-model="video.mode" :disabled="busy"><option v-for="item in modes" :key="JSON.stringify(item)" :value="JSON.stringify(item)">{{ modeLabel(item) }}</option></select></label>
       <modelForm v-if="model" v-model="video.other" :rules="model.rules" />
       <p v-if="problem" class="error" role="status">{{ problem }}</p>
-      <teleport :to="submitTarget"><button type="button" class="generateShot" :disabled="!!problem || !model || busy || !prompt.trim()" :title="problem || (!model ? '请先配置视频模型' : undefined)" @click="review">{{ busy ? '正在处理…' : '生成分镜视频' }}</button></teleport>
+      <teleport :to="submitTarget"><button type="button" class="generateShot" :disabled="!!problem || !model || busy" :title="problem || (!model ? '请先配置视频模型' : undefined)" @click="review">{{ busy ? '正在处理…' : '生成分镜视频' }}</button></teleport>
     </template>
     <p v-if="error" class="error" role="alert">{{ error }}</p>
   </section>
   <el-dialog :modelValue="!!draft" title="确认视频生成" width="min(760px, 92vw)" alignCenter appendToBody destroyOnClose @update:modelValue="!$event && closeReview()">
     <template v-if="reviewedDraft">
       <p class="reviewMeta">{{ reviewedDraft.modelLabel }} · {{ reviewedDraft.input.duration }} 秒 · {{ reviewedDraft.input.ratio }} {{ reviewedDraft.input.resolution }}</p>
-      <p v-if="reviewedDraft.references.length" class="reviewCaption">{{ draft?.prepared.length ? '分镜图仅参考构图与运镜，成片使用彩色画面。' : '本次将提交以下参考素材。' }}</p>
+      <p v-if="reviewedDraft.references.length" class="reviewCaption">{{ draft?.prepared.length ? storyboardReferenceGuidance : '本次将提交以下参考素材。' }}</p>
       <div v-if="reviewImageCount" class="reviewCompression">
         <el-button v-if="!compression" size="small" :loading="compressing" :disabled="checkingReferences" @click="compressReferences">无损压缩参考图</el-button>
         <el-button v-else-if="compression.changed" size="small" @click="clearCompression">使用原图</el-button>
@@ -116,41 +138,66 @@
         </li>
       </ol>
       <p v-else class="reviewCaption">本次仅提交文字。</p>
-      <details class="reviewPrompt"><summary>查看生成提示词</summary><p>{{ reviewedDraft.input.prompt }}</p></details>
+      <performancePreview v-if="reviewInput" :original="reviewedDraft.prompt" :input="reviewInput" :model="reviewedDraft.model"
+        :direction="reviewedDraft.performance" :extra="reviewedDraft.directionText" :previous="previousPerformance" />
+      <details class="reviewPrompt">
+        <summary>查看和编辑最终提示词</summary>
+        <label>本次提交提示词<textarea v-model="reviewText" rows="7" /></label>
+        <small>这里的修改仅用于本次生成。</small>
+        <el-button v-if="reviewText !== reviewedDraft.input.prompt" text @click="reviewText = reviewedDraft.input.prompt">复原本次提交文本</el-button>
+        <p v-if="!reviewText.trim()" class="error" role="status">请填写本次提交提示词。</p>
+      </details>
     </template>
     <template #footer><el-button @click="closeReview">返回编辑</el-button><el-button type="primary" :disabled="!canConfirmReview" @click="generate">确认生成</el-button></template>
   </el-dialog>
 </template>
 
 <script setup lang="ts">
+import { useFilmMemory } from "@lum/node-shared/useFilmMemory";
+const film = useFilmMemory();
 import { computed, onMounted, onScopeDispose, ref, shallowRef, watch } from "vue";
 import { useNodeAi, invalidateNodeModels, type NodeMediaModel, type NodeVideoRequest, type NodeMediaTaskStatus } from "@lum/nodes-scaffold/nodeAi";
 import { useModelForm } from "@lum/node-shared/useModelForm";
+import { appendPerformance, performanceProblem, performanceText, type PerformanceDirection } from "@lum/node-shared/performance";
+import { referenceUsePrompt, type ReferenceSource } from "@lum/node-shared/referenceUse";
+import performancePanel from "@lum/node-shared/performancePanel";
+import performancePreview from "@lum/node-shared/performancePreview";
+import referenceUseEditor from "@lum/node-shared/referenceUseEditor";
 import modelForm from "@lum/node-shared/modelForm";
 import { getMediaMimeType, mediaMimeTypes } from "@lum/node-shared/mediaTypes";
 import mentionThumbnail from "@/components/agent/mentionThumbnail.vue";
 import useWorkspaceFiles, { WorkspaceImageMetadataUnavailable } from "@/lib/workspaceFiles";
 import { ensureFolder } from "@/lib/storyboardBridge";
-import { boardVideoMedia, boardVideoReferences, availableBoardModes, createBoardVideoState, isSeedance25Model, seedanceReferenceImageIssues,
+import { boardVideoMedia, boardVideoReferences, availableBoardModes, createBoardVideoState, videoModelSettings, isSeedance25Model, seedanceReferenceImageIssues,
   type BoardReferenceImageInfo, type BoardVideoVersion, type BoardVideoWorkflow } from "./boardVideoModel";
 import { isBoardAssetPath, type BoardShot, type BoardAsset } from "./boardProject";
-import { boardImageRecords } from "./boardTimelineModel";
+import { boardImageRecords, composeBoardVideoPrompt } from "./boardTimelineModel";
+import boardContinuityClip from "./boardContinuityClip.vue";
 import { boardCardNumber, createBoardCardPng } from "./boardCard";
 import boardVideoHistory from "./boardVideoHistory.vue";
 import { storeAssetBlob } from "./boardAssetImages";
 import { compressVideoReference } from "./boardVideoReferenceCompression";
 
 const props = defineProps<{
-  shot: BoardShot; directory: string; prompt: string; ratio: string; persist: () => Promise<void>; assets: BoardAsset[]; addAsset: (asset: BoardAsset) => void;
+  shot: BoardShot; referenceIds: string[]; directory: string; prompt: string; promptOverride?: string; ratio: string; persist: () => Promise<void>; assets: BoardAsset[]; addAsset: (asset: BoardAsset) => void;
   historyTarget: HTMLElement; modeTarget: HTMLElement; submitTarget: HTMLElement;
   adoptVersion: (shot: BoardShot, version: BoardVideoVersion) => Promise<void>;
   previousShot?: BoardShot;
+  artId?: string;
+  previousSceneShot?: BoardShot;
   usePreviousTail: (workflow: "first" | "both") => Promise<void>;
 }>();
 type Edge = "first" | "last";
 type Stage = Edge | "video";
 props.shot.video ??= { ...createBoardVideoState(), workflow: props.shot.frames.last ? "both" : props.shot.frames.first ? "first" : "multi" };
 const video = computed(() => props.shot.video!);
+const generationPrompt = computed({
+  get: () => props.promptOverride ?? props.prompt,
+  set(text: string) {
+    if (text === props.prompt) delete video.value.promptOverride;
+    else video.value.promptOverride = text;
+  },
+});
 const ai = useNodeAi();
 const models = shallowRef<NodeMediaModel[]>([]);
 const modelKey = (item: NodeMediaModel) => JSON.stringify([item.providerId, item.modelId]);
@@ -207,7 +254,7 @@ const imageLimit = computed(() => {
   return Math.max(0, ...available.map(mode => mode === "singleImage" ? 1 : Array.isArray(mode)
     ? Number(mode.find(rule => rule.startsWith("imageReference:"))?.split(":")[1] ?? 0) : 0));
 });
-const storyboardReferenceGuidance = "仅作为构图、景别、运镜参考，不继承素描、线稿、黑白手绘质感。";
+const storyboardReferenceGuidance = "分镜图仅参考构图、景别与运镜，成片画风以视频提示词和美术设定为准。";
 const supportsStoryboardReferences = computed(() => model.value?.mode?.some(mode =>
   Array.isArray(mode) && mode.some(rule => rule.startsWith("imageReference:"))) ?? false);
 const ordinaryIds = computed(() => {
@@ -278,9 +325,32 @@ async function uploadFrame(event: Event) {
     if (!lifetime.signal.aborted) error.value = message(cause);
   } finally { busy.value = false; }
 }
-const previousTailAvailable = computed(() => {
-  const previous = props.previousShot?.video;
-  return previous?.versions.some(version => version.id === previous.adoptedId && version.state === "ready" && isBoardAssetPath(version.path));
+const adoptedPrevious = computed(() => {
+  const previous = (props.previousShot ?? props.previousSceneShot)?.video;
+  return previous?.versions.find(version => version.id === previous.adoptedId && version.state === "ready" && isBoardAssetPath(version.path));
+});
+const previousTailAvailable = computed(() => !!props.previousShot && !!adoptedPrevious.value);
+const previousImage = computed(() => {
+  const version = adoptedPrevious.value;
+  if (!version) return;
+  const image = props.assets.find(item => item.mimeType.startsWith("image/") && isBoardAssetPath(item.path)
+    && item.path.startsWith("assets/storyboard/continuity/" + version.id + "-")
+    && (item.id === props.shot.frames.first || props.referenceIds.includes(item.id)));
+  if (image) return { directory: props.directory, label: image.name, path: image.path, mimeType: image.mimeType };
+});
+const previousPerformance = computed(() => {
+  const shot = props.previousShot ?? props.previousSceneShot;
+  if (!shot) return;
+  const cut = !props.previousShot;
+  const label = (cut ? "上一场 · " : "") + shot.name;
+  const version = adoptedPrevious.value;
+  if (version) {
+    const text = version.request?.prompt ?? version.prompt;
+    return { id: version.id, label: label + " · 已采用版本的提交记录", text, cut,
+      direction: version.performance && text.includes(performanceText(version.performance)) ? version.performance : undefined };
+  }
+  return { id: shot.id, label: label + " · 未采用成片，依据前镜草稿", cut,
+    text: shot.video?.promptOverride ?? composeBoardVideoPrompt(shot), direction: shot.video?.performance };
 });
 async function bringPreviousTail() {
   const selectedWorkflow = workflow.value;
@@ -299,9 +369,9 @@ const media = computed(() => {
     const shot = props.shot;
     const frames = { first: workflow.value !== "multi" ? shot.frames.first : "", last: workflow.value === "both" ? shot.frames.last : "" };
     if (props.assets.some(asset => (asset.id === frames.first || asset.id === frames.last) && storyboardPreviewPaths.value.has(asset.path))) {
-      throw Error("分镜图仅用作构图参考，请另选或上传彩色关键帧。");
+      throw Error("分镜图仅用作构图参考，请另选或上传符合成片风格的关键帧。");
     }
-    const data = boardVideoMedia({ ...shot, refs: workflow.value === "multi" ? shot.refs : [], frames }, props.assets);
+    const data = boardVideoMedia({ ...shot, refs: workflow.value === "multi" ? props.referenceIds : [], frames }, props.assets);
     const imageRef = (card: (typeof cardChoices.value)[number]) => ({ path: card.frame.imagePath!, mimeType: "image/png" });
     data.images.push(...ordinaryCards.value.map(imageRef));
     return { data };
@@ -331,7 +401,7 @@ watch(resolutions, items => {
 const problem = computed(() => {
   if (media.value.error) return media.value.error;
   const shot = props.shot;
-  if (!props.prompt.trim()) return "请填写镜头脚本或分镜画面。";
+  if (!generationPrompt.value.trim()) return "请填写视频提示词。";
   if (shot.segments.length && (shot.segments.some((frame, i) => frame.to <= frame.from || Math.abs(frame.from - (shot.segments[i - 1]?.to ?? 0)) > 0.000001)
     || Math.abs(shot.segments.at(-1)!.to - shot.duration) > 0.000001)) return "分镜时间轴需要连续覆盖整个镜头，请调整分格后再生成。";
   if (workflow.value === "first" && !media.value.data?.firstFrame) return "请先选择首帧画面。";
@@ -352,11 +422,16 @@ async function loadModels(refresh = true) {
     if (refresh) invalidateNodeModels("media");
     const available = await ai.getMediaModels();
     if (lifetime.signal.aborted) return;
+    const state = video.value;
+    const automatic = state.automaticModelSettings === videoModelSettings(state) ||
+      (!state.model && !state.mode && !state.resolution && !Object.keys(state.other).length);
     models.value = available.filter(item => item.type === "video");
     if (!model.value) {
       const initial = models.value.find(item => item.isDefault) ?? models.value[0];
-      if (initial) video.value.model = modelKey(initial);
+      if (initial) state.model = modelKey(initial);
     }
+    // 模型表单、模式和分辨率均同步初始化，记录整组默认值供脚本导入区分手工配置。
+    if (automatic && state.model) state.automaticModelSettings = videoModelSettings(state);
   } catch (cause) { if (!lifetime.signal.aborted) error.value = message(cause); }
   finally { loading.value = false; }
 }
@@ -372,11 +447,53 @@ type MediaRole = NonNullable<NodeVideoRequest["referenceOrder"]>[number];
 type CardChoice = (typeof cardChoices.value)[number];
 type CardRole = { type: "image"; index: number };
 type SubmissionSource = { label: string } & ({ asset: BoardAsset; role: MediaRole; names?: string[] } | { card: CardChoice; role: CardRole });
-type VideoDraft = { id: string; input: NodeVideoRequest; prompt: string; modelLabel: string; checkReferences: boolean; prepared: PreparedImage[]; references: ReviewReference[] };
+const submissionSources = computed(() => {
+  const sources: SubmissionSource[] = [];
+  if (!media.value.data) return sources;
+  if (workflow.value === "multi") {
+    const counts = { image: 0, audio: 0, video: 0 };
+    const labels = { image: "参考图", audio: "音频", video: "视频" };
+    for (const { asset, names } of boardVideoReferences({ ...props.shot, refs: props.referenceIds }, props.assets)) {
+      const type = asset.mimeType.split("/")[0] as keyof typeof counts;
+      const index = counts[type]++;
+      sources.push({ asset: { ...asset }, names, role: { type, index }, label: labels[type] + " " + (index + 1) + " · " + asset.name });
+    }
+    for (const card of ordinaryCards.value) {
+      const index = counts.image++;
+      sources.push({ card: { ...card, frame: { ...card.frame } }, role: { type: "image", index },
+        label: "参考图 " + (index + 1) + " · " + card.label + " · 构图参考" });
+    }
+  } else {
+    for (const edge of ["first", "last"] as const) {
+      if (edge === "last" && workflow.value !== "both") continue;
+      const asset = frameAsset(edge);
+      const role: MediaRole = { type: edge === "first" ? "firstFrame" : "lastFrame" };
+      if (asset) sources.push({ asset: { ...asset }, role, label: stageLabels[edge] + " · " + asset.name });
+    }
+  }
+  return sources;
+});
+const imageSources = computed<ReferenceSource[]>(() => submissionSources.value.flatMap((source, index) => {
+  if (!("asset" in source) || !source.asset.mimeType.startsWith("image/")) return [];
+  const frame = source.role.type === "firstFrame" ? "首帧" : source.role.type === "lastFrame" ? "尾帧" : "";
+  return [{ id: source.role.type + ":" + source.asset.id, label: [frame, source.asset.name].filter(Boolean).join(" · "), number: index + 1,
+    image: { path: source.asset.path, mimeType: source.asset.mimeType }, token: frame || "{{ref " + (index + 1) + "}}" }];
+}));
+function directImage(source: ReferenceSource) {
+  film.direct("shot:" + props.shot.id, "当前分镜", source.image);
+}
+type VideoDraft = {
+  id: string; input: NodeVideoRequest; prompt: string; model: NodeMediaModel; modelLabel: string; checkReferences: boolean;
+  performance?: PerformanceDirection; directionText: string; prepared: PreparedImage[]; references: ReviewReference[];
+};
 type ReviewCompression = { draft: VideoDraft; copies: PreparedImage[]; changed: number; before: number; after: number };
 const draft = shallowRef<VideoDraft>();
+const reviewText = ref("");
 const compression = shallowRef<ReviewCompression>();
 const reviewedDraft = computed(() => compression.value?.draft ?? draft.value);
+const reviewInput = computed(() => reviewedDraft.value && { ...reviewedDraft.value.input, prompt: reviewText.value });
+const directionProblem = computed(() => reviewInput.value && performanceProblem(reviewInput.value, reviewedDraft.value?.performance, reviewedDraft.value?.model,
+  { previous: previousPerformance.value }));
 const reviewImageCount = computed(() => draft.value?.references.filter(item => item.mimeType.startsWith("image/")).length ?? 0);
 const inspectedReferences = shallowRef<Array<BoardReferenceImageInfo | undefined>>();
 const checkingReferences = computed(() => !!draft.value?.checkReferences && reviewImageCount.value > 0 && !inspectedReferences.value);
@@ -397,8 +514,8 @@ const compressionReadLimit = 128 * 1024 ** 2;
 const compressing = ref(false), compressionProgress = ref(0), compressionError = ref("");
 let compressionController: AbortController | undefined;
 let inspectionController: AbortController | undefined;
-const canConfirmReview = computed(() => !!reviewedDraft.value && !busy.value && !compressing.value &&
-  !checkingReferences.value && !invalidReferenceCount.value);
+const canConfirmReview = computed(() => !!reviewedDraft.value && !!reviewText.value.trim() && !busy.value && !compressing.value &&
+  !checkingReferences.value && !invalidReferenceCount.value && !directionProblem.value);
 function formatBytes(bytes: number) {
   return bytes < 1024 ? `${bytes} B` : bytes < 1024 ** 2 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / 1024 ** 2).toFixed(2)} MB`;
 }
@@ -417,6 +534,7 @@ function closeReview() {
   clearCompression();
   draft.value?.prepared.forEach(image => URL.revokeObjectURL(image.url));
   draft.value = undefined;
+  reviewText.value = "";
 }
 
 async function inspectReferenceBlob(blob: Blob): Promise<BoardReferenceImageInfo> {
@@ -540,40 +658,16 @@ async function compressReferences() {
   }
 }
 
-async function review() {
-  if (busy.value || draft.value || !model.value || problem.value || !media.value.data || !props.prompt.trim()) return;
-  busy.value = true; error.value = "";
-  const prepared: PreparedImage[] = [];
+// 预览与确认使用同一份引用顺序、模型配置和提示词。分镜卡只在打开确认窗口时编码。
+const submission = computed(() => {
+  if (!model.value || problem.value || !media.value.data) return;
   try {
-    const id = crypto.randomUUID();
-    const modelLabel = model.value.label, displayPrompt = props.prompt;
-    const checkReferences = isSeedance25Model(model.value);
-    const counts = { image: 0, audio: 0, video: 0 };
-    const sources: SubmissionSource[] = [];
-    const references: ReviewReference[] = [];
+    const displayPrompt = generationPrompt.value;
+    const uses = referenceUsePrompt(imageSources.value, video.value.referenceUses);
+    const sources = submissionSources.value;
     const mapping: string[] = [];
     const mentions = new Map<string, { index: number; ambiguous?: boolean }>();
     const referenceOrder: NonNullable<NodeVideoRequest["referenceOrder"]> = [];
-    if (workflow.value === "multi") {
-      const labels = { image: "参考图", audio: "音频", video: "视频" };
-      for (const { asset, names } of boardVideoReferences(props.shot, props.assets)) {
-        const type = asset.mimeType.split("/")[0] as keyof typeof counts;
-        const index = counts[type]++;
-        sources.push({ asset: { ...asset }, names, role: { type, index }, label: labels[type] + " " + (index + 1) + " · " + asset.name });
-      }
-      for (const card of ordinaryCards.value) {
-        const index = counts.image++;
-        sources.push({ card: { ...card, frame: { ...card.frame } }, role: { type: "image", index },
-          label: "参考图 " + (index + 1) + " · " + card.label + " · 构图参考" });
-      }
-    } else {
-      for (const edge of ["first", "last"] as const) {
-        if (edge === "last" && workflow.value !== "both") continue;
-        const asset = frameAsset(edge);
-        const role: MediaRole = { type: edge === "first" ? "firstFrame" : "lastFrame" };
-        if (asset) sources.push({ asset: { ...asset }, role, label: stageLabels[edge] + " · " + asset.name });
-      }
-    }
     for (const [index, source] of sources.entries()) {
       referenceOrder.push(source.role);
       if ("asset" in source) for (const name of source.names ?? [source.asset.name]) {
@@ -600,7 +694,36 @@ async function review() {
       generateAudio: model.value.audio === "optional" ? video.value.generateAudio : model.value.audio,
       other: JSON.parse(JSON.stringify(video.value.other)), mode: modes.value.find(item => JSON.stringify(item) === video.value.mode) ?? modes.value[0],
       outputDirectory: "assets/storyboard/videos" };
-    for (const [index, source] of sources.entries()) {
+    for (const [index, source] of sources.entries()) if ("card" in source) {
+      mapping.push("第 " + (source.role.index + 1) + " 张参考图（{{ref " + (index + 1) + "}}）是 " + source.card.label + " 的分镜构图参考。");
+    }
+    if (mapping.length) input.prompt = [
+      prompt,
+      storyboardReferenceGuidance + "保留机位、人物站位和空间关系。卡片的绘制方式不改变成片的色板、线条、光影和材质。",
+      "分镜图不得用作起始帧、尾帧或直接出现在视频中。卡片的排版、标记和文字不得出现在成片中。动作、剧情和台词以视频提示词为准。",
+      ...mapping,
+    ].join("\n");
+    const base = input.prompt;
+    input.prompt = film.append([base, uses].filter(Boolean).join("\n\n"), "media",
+      [displayPrompt, ...sources.map(item => item.label)].join("\n"), input.modelId, "shot:" + props.shot.id);
+    return { input, displayPrompt, sources, model: model.value, directionText: input.prompt.slice(base.length).trim() };
+  } catch (cause) { return { error: message(cause) }; }
+});
+
+async function review() {
+  const sourcePlan = submission.value;
+  if (busy.value || draft.value || !sourcePlan) return;
+  if (!sourcePlan.input) { error.value = sourcePlan.error; return; }
+  busy.value = true; error.value = "";
+  const prepared: PreparedImage[] = [];
+  try {
+    const id = crypto.randomUUID();
+    const { model: selected, displayPrompt, sources, directionText } = sourcePlan;
+    const performance: PerformanceDirection | undefined = video.value.performance && JSON.parse(JSON.stringify(video.value.performance));
+    const modelLabel = selected.label, checkReferences = isSeedance25Model(selected);
+    const references: ReviewReference[] = [];
+    const input = { ...sourcePlan.input, images: [...(sourcePlan.input.images ?? [])], prompt: appendPerformance(sourcePlan.input.prompt, performance) };
+    for (const source of sources) {
       if ("asset" in source) {
         references.push({ label: source.label, path: source.asset.path, mimeType: source.asset.mimeType });
         continue;
@@ -613,17 +736,10 @@ async function review() {
       prepared.push({ path, blob: png, url });
       const ref = { path, mimeType: "image/png" };
       references.push({ ...ref, label, url });
-      input.images![role.index] = ref;
-      mapping.push("第 " + (role.index + 1) + " 张参考图（{{ref " + (index + 1) + "}}）是 " + card.label + " 的分镜构图参考。");
+      input.images[role.index] = ref;
     }
-    if (mapping.length) input.prompt = [
-      "最终成片必须使用彩色画面，色彩、光线与材质按视频提示词、作品风格和其他彩色参考素材表现。",
-      prompt,
-      "分镜图只用于参考机位、取景范围、人物站位、画面布局、空间关系与运镜路径。" + storyboardReferenceGuidance,
-      "分镜图不得用作起始帧、尾帧或直接出现在视频中。卡片的排版、标记和文字不得出现在成片中。动作、剧情和台词以视频提示词为准。",
-      ...mapping,
-    ].join("\n");
-    const current = { id, input, prompt: displayPrompt, modelLabel, checkReferences, prepared, references };
+    const current = { id, input, prompt: displayPrompt, performance, directionText, model: selected, modelLabel, checkReferences, prepared, references };
+    reviewText.value = input.prompt;
     draft.value = current;
     if (checkReferences && reviewImageCount.value) void inspectReviewReferences(current);
   } catch (cause) {
@@ -651,8 +767,10 @@ async function track(version: BoardVideoVersion, input?: NodeVideoRequest) {
 }
 async function generate() {
   const reviewed = reviewedDraft.value;
-  if (!reviewed || !canConfirmReview.value) return;
-  const { id, input, modelLabel, prompt: displayPrompt, prepared } = reviewed;
+  if (!reviewed || !reviewInput.value || !canConfirmReview.value) return;
+  const { id, modelLabel, prepared } = reviewed;
+  const input = reviewInput.value;
+  const displayPrompt = input.prompt === reviewed.input.prompt ? reviewed.prompt : input.prompt;
   closeReview();
   busy.value = true; error.value = "";
   const state = video.value, persist = props.persist;
@@ -676,6 +794,8 @@ async function generate() {
     signal.throwIfAborted();
     const { directory, outputDirectory, ...request } = input;
     state.versions.unshift({ id, state: "pending", modelLabel, createdAt: new Date().toISOString(),
+      ...(reviewed.performance || reviewed.directionText || input.prompt !== reviewed.input.prompt
+        ? { original: reviewed.prompt, performance: reviewed.performance, directionText: reviewed.directionText } : {}),
       prompt: displayPrompt, ratio: input.ratio ?? props.ratio, duration: input.duration, resolution: input.resolution, request });
     const version = state.versions[0]!;
     try {
@@ -713,77 +833,106 @@ async function adopt(version: BoardVideoVersion) {
 
 <style scoped lang="scss">
 .videoModes, .stages {
-  display: inline-flex; flex-wrap: wrap; gap: 3px; padding: 3px; border: 1px solid var(--lum-glass-line); border-radius: 9px; background: var(--lum-glass-panel);
-  button { padding: 6px 12px; border: 0; color: var(--lum-text); border-radius: 6px; background: transparent; font: inherit; font-size: 12px; cursor: pointer; white-space: nowrap; }
-  button[aria-pressed="true"] { background: var(--board-mark,var(--lum-accent)); color: #1c2515; box-shadow: 0 1px 4px rgb(0 0 0 / 10%); }
+  display: inline-flex; box-sizing: border-box; max-width: 100%; flex-wrap: wrap; gap: 3px; padding: 3px; border: 1px solid var(--studio-line); border-radius: 9px; background: var(--studio-soft);
+  button { padding: 6px 12px; border: 0; color: var(--studio-muted); border-radius: 6px; background: transparent; font: inherit; font-size: 12px; cursor: pointer; white-space: nowrap; }
+  button:hover:enabled {background:var(--studio-hover);color:var(--studio-ink);}
+  button[aria-pressed="true"], button[aria-pressed="true"]:hover {
+    background:var(--studio-tint); color:var(--studio-accent); font-weight:650;
+  }
+  button:focus-visible {outline:2px solid var(--studio-accent);outline-offset:1px;}
   button:disabled { opacity: .45; cursor: default; }
 }
 .boardVideo {
-  display: grid; min-width: 0; gap: 10px; font-size: 12px;
+  display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: 12px; font-size: 13px; color:var(--studio-ink);
   header, .actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
   header { justify-content: space-between; }
   h3 { margin: 0; font-size: 14px; }
-  label { display: grid; gap: 4px; min-width: 0; color: var(--lum-text); }
-  select, button { min-width: 0; border: 1px solid var(--lum-line); border-radius: 6px; padding: 6px 8px; background: var(--lum-glass-input); color: var(--lum-text); font: inherit; }
-  select { width: 100%; }
-  button { cursor: pointer; }
+  label { display:grid;gap:5px;min-width:0;color:var(--studio-muted);font-size:12px; }
+  select, button { min-width: 0; border: 1px solid var(--studio-line); border-radius: 8px; padding: 6px 9px; background: var(--studio-soft); color: var(--studio-ink); font: inherit; }
+  select { width:100%;text-overflow:ellipsis;background:var(--studio-paper); }
+  option { color:var(--studio-ink);background:var(--studio-solid); }
+  button {font-size:12px;cursor:pointer;}
+  button:enabled:hover {background:var(--studio-hover);}
+  :is(select,button):hover:enabled { border-color: var(--studio-accent); }
+  :is(select,button,textarea):focus-visible { outline: 2px solid var(--studio-accent); outline-offset: 1px; }
   button:disabled { opacity: .5; cursor: default; }
+  .videoPromptField {
+    display:grid;grid-template-columns:minmax(0,1fr);min-width:0;gap:5px;
+    .promptHeading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .promptHeading span { color: var(--studio-muted); }
+    .promptHeading button { padding: 2px 6px; }
+  }
   .parameters { display: flex; align-items: end; flex-wrap: wrap; gap: 8px; }
   .modelField { flex: 2 1 180px; }
   .parameters label:not(.modelField):not(.audioOption) { flex: 1 1 80px; }
   .audioOption { display: flex; align-items: center; padding: 6px 0; }
-  .refresh { border: 0; padding: 2px 0; background: transparent; color: var(--lum-muted); }
+  .refresh {border:0;padding:4px 6px;background:transparent;color:var(--studio-accent);}
   .stages { justify-self: start; }
   .stages button { border: 0; background: transparent; }
-  .stages button[aria-pressed="true"] { background: var(--lum-glass-input); color: var(--lum-link); }
-  .stages span { margin-right: 5px; font-variant-numeric: tabular-nums; color: var(--lum-muted); }
+  .stages button[aria-pressed="true"] {background:var(--studio-tint);color:var(--studio-accent);}
+  .stages span { margin-right: 5px; font-variant-numeric: tabular-nums; color: var(--studio-muted); }
   .frameSlots { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(125px, 100%), 1fr)); gap: 8px; }
   .frameSlot {
     display: grid; gap: 4px; padding: 6px; text-align: left;
-    &[aria-pressed="true"] { border-color: var(--lum-link); }
+    &[aria-pressed="true"] {border-color:var(--studio-accent);background:var(--studio-tint);}
     strong { font-size: 12px; }
   }
-  .slotPreview, .slotPlaceholder { width: 100%; height: auto; aspect-ratio: 16 / 9; border-radius: 4px; background: var(--lum-glass-panel); }
+  .slotPreview, .slotPlaceholder { width: 100%; height: auto; aspect-ratio: 16 / 9; border-radius: 4px; background: var(--studio-soft); }
   .slotPreview :deep(img) { object-fit: contain; }
-  .slotPlaceholder { display: grid; place-items: center; color: var(--lum-muted); }
-  .slotLabel { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--lum-muted); }
-  .cardReferences { padding: 8px 10px; border-radius: 7px; border: 1px solid var(--lum-glass-line); }
+  .slotPlaceholder { display: grid; place-items: center; color: var(--studio-muted); }
+  .slotLabel { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--studio-muted); }
+  .cardReferences { padding:10px 12px;border-radius:9px;border:1px solid var(--studio-line);background:var(--studio-soft); }
   .cardReferences summary, .reviewPrompt summary { cursor: pointer; }
-  .cardReferences summary span { color: var(--lum-muted); margin-left: 4px; }
+  .cardReferences summary span { color: var(--studio-muted); margin-left: 4px; }
   .cardReferences .actions { margin: 8px 0; }
   .cardOptions { display: flex; flex-wrap: wrap; gap: 4px 12px; }
   .cardOptions label { display: flex; align-items: center; gap: 4px; }
-  input[type="checkbox"] { accent-color: var(--lum-link); }
-  .referenceCount, .error { margin: 0; color: var(--lum-muted); font-size: 12px; }
+  input[type="checkbox"] { accent-color: var(--studio-accent); }
+  .referenceCount, .error { margin: 0; color: var(--studio-muted); font-size: 12px; }
   .error { color: var(--el-color-danger); overflow-wrap: anywhere; }
 }
-.generateShot { min-width:165px; padding:8px 24px; border:0; border-radius:22px; background:var(--board-mark,var(--lum-accent)); color:#18220f; font-family:inherit;font-size:13px;font-weight:600;line-height:1.4; cursor:pointer; }
+.generateShot {
+  min-width:min(100%,180px);padding:9px 24px;border:0;border-radius:9px;background:var(--studio-accent);
+  color:var(--studio-solid);font-family:inherit;font-size:14px;font-weight:600;line-height:1.4;cursor:pointer;
+  &:hover:enabled {background:color-mix(in srgb,var(--studio-accent) 80%,var(--studio-ink));}
+  &:focus-visible {outline:2px solid var(--studio-accent);outline-offset:2px;}
+}
 .generateShot:disabled { opacity:.56; cursor:default; }
 .frameHistory {
-  padding: 13px 12px;
-  h3 { margin: 0; font-size: 14px; }
-  p { color: var(--lum-muted); font-size: 12px; }
+  padding:16px 12px 64px;
+  h3 { margin: 0; font-size: 15px; }
+  p { color: var(--studio-muted); font-size: 12px; }
   .frameGrid { display: grid; grid-template-columns: repeat(auto-fill,minmax(min(96px,100%),1fr)); gap: 6px; }
-  button { display: grid; gap: 4px; min-width: 0; padding: 3px; border: 1px solid var(--lum-line); border-radius: 7px; background: var(--lum-glass-panel); color: inherit; text-align: left; cursor: pointer; }
-  button[aria-pressed="true"] { border-color: var(--lum-link); }
+  button { display: grid; gap: 4px; min-width: 0; padding: 3px; border: 1px solid var(--studio-line); border-radius: 7px; background: var(--studio-soft); color: inherit; text-align: left; cursor: pointer; }
+  button:is([aria-pressed="true"],:hover) {border-color:var(--studio-accent);background:var(--studio-tint);}
+  button:focus-visible {outline:2px solid var(--studio-accent);outline-offset:1px;}
   strong { font-size: 11px; overflow-wrap: anywhere; }
   .frameThumb { aspect-ratio: 16/10; width: 100%; height: auto; }
 }
 .reviewMeta { font-weight: 650; }
 .reviewMeta, .reviewCaption { margin: 0 0 9px; }
-.reviewCompression { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; margin: 0 0 9px; font-size: 12px; color: var(--lum-muted); }
+.reviewCompression { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; margin: 0 0 9px; font-size: 12px; color: var(--studio-muted); }
 .reviewItems {
   display: grid; grid-template-columns: repeat(auto-fit,minmax(min(164px,100%),1fr)); align-items: start; gap: 10px; max-height: 52vh; overflow: auto; padding: 0; margin: 12px 0; list-style: none;
   li { display: grid; justify-items: start; min-width: 0; gap: 6px; }
-  img, .assetPreview { width: 100%; height: auto; max-height: 280px; object-fit: contain; background: var(--lum-glass-panel); }
+  img, .assetPreview { width: 100%; height: auto; max-height: 280px; object-fit: contain; background: var(--studio-soft); }
   .assetPreview { aspect-ratio: 16/10; }
   strong { font-size: 12px; overflow-wrap: anywhere; }
-  small { color: var(--lum-muted); font-size: 11px; }
+  small { color: var(--studio-muted); font-size: 11px; }
   small.error { color: var(--el-color-danger); }
   .invalidReference strong { color: var(--el-color-danger); }
 }
+.videoPromptField textarea, .reviewPrompt textarea {
+  box-sizing: border-box; width: 100%; min-height: 5em; max-height: 45vh; resize: vertical;
+  padding:10px 12px;color:var(--studio-ink);background:var(--studio-paper);border:1px solid var(--studio-line);
+  border-radius:10px;font:inherit;line-height:1.7;caret-color:var(--studio-accent);
+  &::placeholder {color:var(--studio-muted);opacity:1;}
+  &:focus-visible { outline: 2px solid var(--studio-accent); outline-offset: 1px; }
+}
 .reviewPrompt {
   summary { cursor: pointer; }
-  p { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 20vh; overflow: auto; }
+  label { display: grid; gap: 5px; margin-top: 8px; }
+  small { color: var(--studio-muted); }
+  .error { color: var(--el-color-danger); margin: 4px 0; }
 }
 </style>

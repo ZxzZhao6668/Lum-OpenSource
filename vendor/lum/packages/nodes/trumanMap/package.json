@@ -1,6 +1,6 @@
 {
   "name": "@lum/node-truman-map",
-  "version": "0.16.48",
+  "version": "0.16.52",
   "private": true,
   "type": "module",
   "scripts": {

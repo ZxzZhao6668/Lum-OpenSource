@@ -21,3 +21,8 @@ dist/
 
 # Private QR supplied locally for the official desktop build.
 /vendor/lum/apps/web/src/assets/wechatContact.png
+/app/public/brand/lumHomeBackground.mp4
+/app/public/brand/lumHomePoster.jpg
+/app/build/
+/vendor/lum/build/
+*.keystore

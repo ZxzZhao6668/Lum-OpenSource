@@ -1,3 +1,4 @@
+import { directionKeys, directionText, normalizeDirection, shotRatios, type DirectionKey, type ShotDirection } from "./shotDirection";
 import type { BlockingPlan } from "./blockingTypes";
 import { normalizeBlocking } from "./shotBlocking";
 import { normalizeGrid, type GridSettings } from "./storyboardGrid";
@@ -11,6 +12,13 @@ export interface Shot {
   description: string;
   shotSize: string;
   lighting: string;
+  lens?: string;
+  direction?: ShotDirection;
+  directionDraft?: ShotDirection;
+  directionLocks?: DirectionKey[];
+  promptSource?: string;
+  originalAssets?: string[];
+  originalScene?: string;
   dialogues: ShotDialogue[];
   sound: string;
   camera: string;
@@ -33,7 +41,11 @@ export interface ShotDocument {
   sourceNodeId: string | null;
   episodeId: string | null;
   episodeTitle: string;
-  mode: "script" | "character" | "manual" | null;
+  ratio?: string;
+  previsNodeId?: string;
+  mode: "script" | "character" | "manual" | "original" | null;
+  originalScript?: string;
+  originalAnalysisRun?: string;
   step: 1 | 2 | 3;
   style: string;
   shots: Shot[];
@@ -48,6 +60,7 @@ export interface ShotDocument {
 }
 
 export const shotSizes = ["大远景", "远景", "全景", "中远景", "中景", "中近景", "近景", "特写", "大特写"];
+export const originalShotMaxDuration = 3600;
 export const cameraPresets = ["推镜", "拉镜", "摇镜", "移镜", "跟镜", "升降", "俯拍", "仰拍", "固定镜头", "手持晃动"];
 export const assetKindLabels: Record<AssetKind, string> = { character: "角色", scene: "场景", prop: "道具" };
 export const rowColors = ["", "#e5484d33", "#f5a52433", "#30a46c33", "#3e63dd33", "#8e4ec633"];
@@ -63,10 +76,6 @@ export function createShotDocument(): ShotDocument {
 }
 
 const str = (value: unknown, max = 20000) => typeof value === "string" ? value.slice(0, max) : "";
-const num = (value: unknown, fallback: number) => {
-  const parsed = typeof value === "number" ? value : Number.parseFloat(String(value ?? ""));
-  return Number.isFinite(parsed) && parsed > 0 ? Math.min(60, Math.round(parsed * 10) / 10) : fallback;
-};
 function normalizeDialogues(value: unknown): ShotDialogue[] {
   if (typeof value === "string") return value.trim() && value.trim() !== "—" ? [{ kind: "line", text: value.trim() }] : [];
   if (!Array.isArray(value)) return [];
@@ -79,20 +88,28 @@ function normalizeDialogues(value: unknown): ShotDialogue[] {
     return [{ kind, ...(kind === "line" && str(raw.speaker, 60).trim() ? { speaker: str(raw.speaker, 60).trim() } : {}), text }];
   });
 }
-export function normalizeShot(value: unknown): Shot {
+export function normalizeShot(value: unknown, maxDuration = 60): Shot {
   const raw = (value && typeof value === "object" ? value : {}) as Record<string, unknown>;
+  const duration = typeof raw.duration === "number" ? raw.duration : Number.parseFloat(String(raw.duration ?? ""));
   return createShot({
     id: str(raw.id, 64) || crypto.randomUUID(),
-    duration: num(raw.duration, 5),
+    duration: Number.isFinite(duration) && duration > 0 ? Math.min(maxDuration, Math.round(duration * 10) / 10) : 5,
     description: str(raw.description, 4000),
-    shotSize: str(raw.shotSize, 20) || "中景",
-    lighting: str(raw.lighting, 1000),
+    ...(raw.direction ? { direction: normalizeDirection(raw.direction) } : {}),
+    ...(raw.directionDraft ? { directionDraft: normalizeDirection(raw.directionDraft) } : {}),
+    ...(Array.isArray(raw.directionLocks) ? { directionLocks: directionKeys.filter(key => (raw.directionLocks as unknown[]).includes(key)) } : {}),
+    ...(raw.promptSource ? { promptSource: str(raw.promptSource, 64) } : {}),
+    shotSize: str(raw.shotSize, 2000) || "中景",
+    ...(typeof raw.lens === "string" ? { lens: str(raw.lens, 8000) } : {}),
+    ...(Array.isArray(raw.originalAssets) ? { originalAssets: [...new Set(raw.originalAssets.filter((name): name is string => typeof name === "string" && !!name && name.length <= 80))].slice(0, 150) } : {}),
+    ...(typeof raw.originalScene === "string" && raw.originalScene.trim() ? { originalScene: str(raw.originalScene, 200).trim() } : {}),
+    lighting: str(raw.lighting, 8000),
     dialogues: normalizeDialogues(raw.dialogues),
-    sound: str(raw.sound, 1000),
-    camera: str(raw.camera, 1000),
+    sound: str(raw.sound, 8000),
+    camera: str(raw.camera, 8000),
     color: str(raw.color, 20),
-    imagePrompt: str(raw.imagePrompt, 8000),
-    videoPrompt: str(raw.videoPrompt, 8000),
+    imagePrompt: str(raw.imagePrompt, 100000),
+    videoPrompt: str(raw.videoPrompt, 100000),
     promptMode: raw.promptMode === "concat" ? "concat" : "smart",
   });
 }
@@ -103,13 +120,18 @@ export function normalizeShotDocument(value: unknown): ShotDocument {
   const base = createShotDocument();
   const batch = (raw.batch && typeof raw.batch === "object" ? raw.batch : {}) as Record<string, unknown>;
   const ids = (item: unknown) => Object.fromEntries(Object.entries(item && typeof item === "object" ? item : {}).filter(([, id]) => typeof id === "string")) as Record<string, string>;
-  const shots = (Array.isArray(raw.shots) ? raw.shots : []).slice(0, 300).map(normalizeShot);
+  const maxDuration = raw.mode === "original" ? originalShotMaxDuration : 60;
+  const shots = (Array.isArray(raw.shots) ? raw.shots : []).slice(0, 300).map(shot => normalizeShot(shot, maxDuration));
   return {
     ...base,
     sourceNodeId: str(raw.sourceNodeId, 64) || null,
     episodeId: str(raw.episodeId, 64) || null,
     episodeTitle: str(raw.episodeTitle, 200),
-    mode: raw.mode === "script" || raw.mode === "character" || raw.mode === "manual" ? raw.mode : null,
+    ...(shotRatios.includes(String(raw.ratio)) ? { ratio: String(raw.ratio) } : {}),
+    ...(raw.previsNodeId ? { previsNodeId: str(raw.previsNodeId, 64) } : {}),
+    mode: raw.mode === "script" || raw.mode === "character" || raw.mode === "manual" || raw.mode === "original" ? raw.mode : null,
+    ...(raw.mode === "original" && typeof raw.originalAnalysisRun === "string" ? { originalAnalysisRun: str(raw.originalAnalysisRun, 64) } : {}),
+    ...(typeof raw.originalScript === "string" && raw.mode === "original" ? { originalScript: raw.originalScript } : {}),
     step: raw.step === 2 || raw.step === 3 ? raw.step : 1,
     style: str(raw.style, 2000),
     blocking: normalizeBlocking(raw.blocking),
@@ -139,12 +161,12 @@ export function normalizeShotDocument(value: unknown): ShotDocument {
 }
 
 /** 画面描述里的 `@名字`，按资产名最长优先匹配。 */
-export function mentionedAssets(text: string, assets: ShotAsset[]) {
+export function mentionedAssets(text: string, assets: ShotAsset[], originalNames?: string[]) {
   const names = [...assets].sort((a, b) => b.name.length - a.name.length);
   const found: ShotAsset[] = [];
   let rest = text;
   for (const asset of names) {
-    if (rest.includes(`@${asset.name}`)) { found.push(asset); rest = rest.split(`@${asset.name}`).join(" "); }
+    if (originalNames?.includes(asset.name) || rest.includes(`@${asset.name}`)) { found.push(asset); rest = rest.split(`@${asset.name}`).join(" "); }
   }
   return found;
 }
@@ -160,20 +182,22 @@ export function totalDuration(shots: Shot[]) {
 
 /** 自动拼接：不调用模型，按模板把画面、资产、光影、运镜和对白拼起来。 */
 export function concatImagePrompt(shot: Shot, document: ShotDocument) {
-  const assets = mentionedAssets(shot.description, document.assets);
+  const assets = mentionedAssets(shot.description, document.assets, shot.originalAssets);
   const scene = assets.find(item => item.kind === "scene");
   const people = assets.filter(item => item.kind !== "scene");
   return [
-    `${shot.shotSize}。${plainDescription(shot.description)}`,
+    `${document.ratio ?? "16:9"}，${shot.shotSize}。${plainDescription(shot.description)}`,
     scene && `场景：${scene.name}，${scene.description}`,
     ...people.map(item => `${item.name}：${item.description}`),
+    shot.lens && `摄影参数：${shot.lens}`,
     shot.lighting && `光影氛围：${shot.lighting}`,
     document.style && `【视觉风格：${document.style}】`,
+    directionText(shot.direction, true),
     "画面中不出现文字、字幕和水印。",
   ].filter(Boolean).join("\n");
 }
 export function concatVideoPrompt(shot: Shot, document: ShotDocument) {
-  const assets = mentionedAssets(shot.description, document.assets);
+  const assets = mentionedAssets(shot.description, document.assets, shot.originalAssets);
   const people = assets.filter(item => item.kind === "character");
   const scene = assets.find(item => item.kind === "scene");
   const props = assets.filter(item => item.kind === "prop");
@@ -181,8 +205,10 @@ export function concatVideoPrompt(shot: Shot, document: ShotDocument) {
     people.length && `出场角色：${people.map(item => `@${item.name}（${item.description.slice(0, 60)}）`).join("　")}`,
     scene && `背景场景：@${scene.name}（${scene.description.slice(0, 80)}）`,
     props.length && `道具：${props.map(item => `@${item.name}`).join("、")}`,
-    `画面（${shot.duration} 秒，${shot.shotSize}）：${plainDescription(shot.description)}`,
+    `画面（${document.ratio ?? "16:9"}，${shot.duration} 秒，${shot.shotSize}）：${plainDescription(shot.description)}`,
+    directionText(shot.direction),
     shot.camera && `运镜：${shot.camera}`,
+    shot.lens && `摄影参数：${shot.lens}`,
     shot.lighting && `光影氛围：${shot.lighting}`,
     shot.dialogues.length && `对白：\n${dialogueText(shot)}`,
     shot.sound && `音效：${shot.sound}`,
@@ -193,13 +219,14 @@ export function concatVideoPrompt(shot: Shot, document: ShotDocument) {
 
 export function shotsMarkdown(document: ShotDocument) {
   const cell = (value: string) => value.replace(/\|/g, "／").replace(/\r?\n/g, "<br>") || "—";
-  const rows = document.shots.map((shot, index) => `| ${index + 1} | ${shot.duration}s | ${cell(shot.description)} | ${shot.shotSize} | ${cell(shot.lighting)} | ${cell(dialogueText(shot))} | ${cell(shot.sound)} | ${cell(shot.camera)} |`);
+  const original = document.mode === "original";
+  const rows = document.shots.map((shot, index) => `| ${index + 1} | ${shot.duration}s | ${cell(shot.description)} | ${cell(shot.shotSize)} |${original ? ` ${cell(shot.lens || "")} |` : ""} ${cell(shot.lighting)} | ${cell(dialogueText(shot))} | ${cell(shot.sound)} | ${cell(shot.camera)} |`);
   return [
     `# 分镜脚本 · ${document.episodeTitle || "未命名"}`,
     document.style ? `> 全局风格：${document.style}` : "",
     "",
-    "| 镜号 | 时长 | 画面描述 | 景别 | 光影氛围 | 对白·旁白 | 音效 | 运镜 |",
-    "| --- | --- | --- | --- | --- | --- | --- | --- |",
+    `| 镜号 | 时长 | 画面描述 | 景别 |${original ? " 摄影参数 |" : ""} 光影氛围 | 对白·旁白 | 音效 | 运镜 |`,
+    `|${" --- |".repeat(original ? 9 : 8)}`,
     ...rows,
   ].join("\n");
 }

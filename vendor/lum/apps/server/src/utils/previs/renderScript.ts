@@ -1,3 +1,6 @@
+import detailActor from "./detailActor";
+import cineStage from "./cineStage";
+import stageRetarget from "./stageRetarget";
 import bakeScript from "./bakeScript";
 import presetCatalog from "../../../../../packages/nodes/director3dNode/src/presets/catalog.json";
 import { virtualStageAssets, stageCostumes } from "@lum/node-shared/virtualStageAssets";
@@ -34,11 +37,29 @@ def rgb(value):
     return tuple(v / 12.92 if v <= .04045 else ((v + .055) / 1.055) ** 2.4 for v in values)
 scene.world.color = rgb(doc['sceneConfig']['scene']['background'])
 studio = doc.get('studio', {})
+direction = job.get('direction', {})
+profile = direction.get('profile','basic')
+advanced = profile != 'basic'
+actors = {item['id']:item for item in direction.get('actors',[])}
+wind = direction.get('wind',.25)
+atmosphere = direction.get('atmosphere','none')
+aperture = direction.get('aperture',0)
+shutter = direction.get('shutter',0) if advanced else 0
+if advanced:
+    studio['renderer'] = 'eevee'
+    studio['clayEnvironment'] = profile=='detail'
+    if profile=='cinema': studio['materialMode']='pbr'
+    scene.render.image_settings.color_mode = 'RGB'
+    scene.render.image_settings.compression = 18
+    scene.render.motion_blur_shutter = shutter
+    scene.view_settings.exposure = .3
 if studio.get('materialMode') == 'pbr' or any(part.get('ao') for value in doc['objectList'] for part in value.get('meshParts',[])): studio['renderer'] = 'eevee'
 if studio.get('renderer') == 'eevee':
     scene.render.engine = 'BLENDER_EEVEE'
     scene.render.film_transparent = False
     scene.view_settings.view_transform = 'AgX'
+    if advanced:
+        scene.eevee.taa_render_samples = 16 if profile=='detail' else 32
     scene.eevee.use_raytracing = True
     scene.eevee.use_fast_gi = True
     scene.eevee.fast_gi_method = 'AMBIENT_OCCLUSION_ONLY'
@@ -90,6 +111,25 @@ if studio.get('renderer') == 'eevee':
         lamp.location=Vector(tuple(item.get('position',{'x':-8,'y':12,'z':8})[k] for k in ('x','y','z')))
         target=Vector(tuple(item.get('target',{'x':0,'y':0,'z':0})[k] for k in ('x','y','z')))
         lamp.rotation_euler=(target-lamp.location).to_track_quat('-Z','Y').to_euler()
+if profile=='cinema' and direction.get('engine')=='cycles':
+    scene.render.engine='CYCLES'
+    scene.cycles.samples=32
+    scene.cycles.use_denoising=True
+    scene.cycles.max_bounces=5
+    scene.cycles.use_adaptive_sampling=True
+    preferences=bpy.context.preferences.addons.get('cycles')
+    if preferences:
+        devices=preferences.preferences
+        for kind in ('OPTIX','CUDA','HIP','METAL','ONEAPI'):
+            try:
+                devices.compute_device_type=kind
+                devices.refresh_devices()
+                if any(device.type==kind for device in devices.devices):
+                    for device in devices.devices: device.use=(device.type==kind)
+                    scene.cycles.device='GPU'
+                    break
+            except (TypeError,ValueError,RuntimeError):
+                continue
 def vec(value): return Vector((value['x'], value['y'], value['z']))
 def quat(value):
     x,y,z = (value[k]/2 for k in ('x','y','z'))
@@ -158,6 +198,8 @@ def mannequin(root, value, material):
         parent = parts[part['joint']]
         if not parent.hide_render: body(parent, part['rings'], materials[part['color']])
     return parts
+${detailActor}
+${stageRetarget}
 def primitive(root, value, material):
     g=value['geometry']; kind=value['objType']
     def p(key, default): return g.get(key,default)
@@ -194,6 +236,11 @@ def primitive(root, value, material):
         vertices=[(x*w,y*h,z*d) for x,y,z in [(-1,-1,-1),(-1,-1,1),(-1,1,-1),(-1,1,1),(1,-1,-1),(1,-1,1),(1,1,-1),(1,1,1)]]
         obj=mesh(kind,vertices,[(0,1,3,2),(4,6,7,5),(0,4,5,1),(2,3,7,6),(0,2,6,4),(1,5,7,3)],root,material)
         for face in obj.data.polygons: face.use_smooth=False
+        if advanced:
+            bevel=obj.modifiers.new('Soft edges','BEVEL')
+            bevel.width=min(.018,max(.0001,min(w,h,d)*.05))
+            bevel.segments=3
+            bevel.harden_normals=True
         return
     if kind=='plane':
         w,h=p('width',1)/2,p('height',1)/2
@@ -233,14 +280,24 @@ for value in doc['objectList']:
     material=bpy.data.materials.new(value['threeJsonId'])
     base_color='#e5e3dd' if studio.get('clayEnvironment') and value.get('stageRole')=='environment' else value['material']['color']
     configure_material(material,rgb(base_color),value['material'].get('opacity',1),*material_finish(value))
-    parts=mannequin(root,value,material) if value['objType']=='mannequin' else {}
-    if value['objType']!='mannequin': primitive(root,value,material)
+    parts={}
+    if value['objType']=='mannequin':
+        binding = actors.get(value['threeJsonId'],{})
+        root['lumActorId'] = value['threeJsonId']
+        if binding.get('asset'): root['lumAssetId'] = binding['asset']
+        if binding.get('label'): root['lumCharacter'] = binding['label']
+        if advanced and binding.get('rig'):
+            parts=stage_rig(root,value,material,binding['rig'])
+        else:
+            parts=(detail_actor if advanced else mannequin)(root,value,material)
+    else: primitive(root,value,material)
     objects[value['threeJsonId']]=(root,parts)
 for value in doc['objectList']:
     attachment=value.get('attachment')
     if attachment:
         root=objects[value['threeJsonId']][0]
-        root.parent=objects[attachment['objectId']][1][attachment['joint']]
+        owner=objects[attachment['objectId']][1]
+        root.parent=owner.get(attachment['joint']+'Anchor',owner[attachment['joint']])
         root.location=vec(attachment['offset']); root.rotation_quaternion=quat(attachment['rotation'])
         if root.parent.hide_render:
             for child in [root, *root.children_recursive]: child.hide_render=True
@@ -261,12 +318,15 @@ data=bpy.data.cameras.new('PrevisCamera'); cam=bpy.data.objects.new('PrevisCamer
 scene.collection.objects.link(cam); cam.parent=axis; cam.rotation_mode='QUATERNION'; scene.camera=cam
 data.sensor_fit='VERTICAL'
 frames=plan['cameraFrames']; poses=[camera_pose(frame['view']) for frame in frames]
+${cineStage}
+if advanced: setup_cinema()
 def segment(frames,time):
     end=next((i for i,f in enumerate(frames) if f['time']>=time),len(frames)-1)
     a=max(0,end-1); b=end
     progress=1 if a==b else max(0,min(1,(time-frames[a]['time'])/(frames[b]['time']-frames[a]['time'])))
     return a,b,progress
 count=1 if 'frameTime' in job else math.ceil(plan['duration']*job['fps']); scene.frame_start=1; scene.frame_end=count
+cut_frames=set()
 for index in range(count):
     frame=index+1; time=job.get('frameTime',index/job['fps']); scene.frame_set(frame)
     for track in plan['tracks']:
@@ -289,6 +349,23 @@ for index in range(count):
     data.clip_start=first['near']+(last['near']-first['near'])*t; data.clip_end=first['far']+(last['far']-first['far'])*t
     cam.keyframe_insert('location',frame=frame); cam.keyframe_insert('rotation_quaternion',frame=frame)
     for prop in ('lens','clip_start','clip_end'): data.keyframe_insert(prop,frame=frame)
+    if advanced:
+        update_costume(time,frame)
+        update_rigs(frame)
+        focusA=(poses[a][0]-vec(frames[a]['view']['controls']['target'])).length
+        focusB=(poses[b][0]-vec(frames[b]['view']['controls']['target'])).length
+        isCut=any(key['easing']=='cut' and (index-1)/job['fps'] < key['time'] <= time for key in frames)
+        if isCut: cut_frames.update((frame-1,frame))
+        update_cinema(time,frame,focusA+(focusB-focusA)*t,isCut)
+# Bake both sides of each exposure first. A cut must not smear two different shots.
+import shutil
+for index in range(count):
+    frame=index+1
+    if index%12==0 and shutil.disk_usage(out).free < 512*1024*1024:
+        raise RuntimeError('预演磁盘剩余空间不足 512 MB，已停止渲染并保留已输出帧')
+    scene.frame_set(frame)
+    if advanced:
+        scene.render.use_motion_blur=bool(shutter and count>1 and frame not in cut_frames)
     scene.render.filepath=os.path.join(out,'frames','frame_%06d.png'%index)
     bpy.ops.render.render(write_still=True)
     print('PREVIS_PROGRESS %d %d'%(frame,count),flush=True)

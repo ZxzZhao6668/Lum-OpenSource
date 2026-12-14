@@ -52,5 +52,14 @@ async function open() {
     if (controller === current) loading.value = false;
   }
 }
+// 只响应工作区刚发出的打开请求，重新加载已保存的节点不会自动弹窗。
+const pending = inject<import("vue").ShallowRef<{ directory: string; canvasPath: string; nodeId: string } | undefined>>("openBoardRetake");
+if (pending) watch([pending, () => props.file, () => props.disabled, getCanvasActive], ([request]) => {
+  if (!request || request.nodeId !== props.node.id || !props.file || props.disabled || !getCanvasActive()) return;
+  const target = getPersistence?.();
+  if (target?.directory !== request.directory || target.canvasPath !== request.canvasPath) return;
+  pending.value = undefined;
+  void open();
+}, { immediate: true, flush: "post" });
 defineExpose({ open, loading });
 </script>
