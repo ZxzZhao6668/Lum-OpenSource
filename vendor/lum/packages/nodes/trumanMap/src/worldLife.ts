@@ -1850,7 +1850,9 @@ export function createWorldLife(scene: Scene) {
         const duration = getCharacterAnimation(name)?.duration ?? 1;
         library = { name, time: duration * (flight.kind === "climb" ? fraction : fraction < 0.2 ? fraction / 0.2 : fraction > 0.8 ? (fraction - 0.8) / 0.2 : (fraction - 0.2) / 0.6) };
       }
-      actor.visual.animate(targetTime, actor.speed, action, skeletalObjectIds.has(actor.objectId) || capsuleObjectIds.has(actor.objectId) ? motion : undefined, library, event?.rate);
+      // 混合分组共享走位，库动画只绑定骨骼人物，不能发给同组的胶囊人或道具。
+      const rigged = skeletalObjectIds.has(actor.objectId);
+      actor.visual.animate(targetTime, actor.speed, action, rigged || capsuleObjectIds.has(actor.objectId) ? motion : undefined, rigged ? library : undefined, event?.rate);
       if (actor.sideways && !motion) applySidePose(group);
       group.updateWorldMatrix(false, false);
       actor.worldMatrix.copy(group.matrixWorld);
@@ -1863,7 +1865,8 @@ export function createWorldLife(scene: Scene) {
           memberMatrix.premultiply(memberParentInverse.copy(source.parent.matrixWorld).invert());
         }
         memberMatrix.decompose(source.position, source.quaternion, source.scale);
-        member.visual.animate(targetTime, actor.speed, action, skeletalObjectIds.has(member.objectId) || capsuleObjectIds.has(member.objectId) ? motion : undefined, library, event?.rate);
+        const memberRigged = skeletalObjectIds.has(member.objectId);
+        member.visual.animate(targetTime, actor.speed, action, memberRigged || capsuleObjectIds.has(member.objectId) ? motion : undefined, memberRigged ? library : undefined, event?.rate);
         source.updateWorldMatrix(false, false);
       }
     }

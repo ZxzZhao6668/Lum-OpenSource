@@ -1,6 +1,6 @@
 <template>
   <el-dialog
-    :modelValue="true"
+    :modelValue="visible"
     title="图像工具"
     width="min(1240px, calc(100vw - 24px))"
     top="4vh"
@@ -8,7 +8,6 @@
     class="imageWorkbenchDialog"
     :closeOnClickModal="false"
     :beforeClose="beforeClose"
-    @close="closeWorkbench"
     @update:modelValue="value => { if (!value) emit('close'); }">
     <div class="workbenchBody nodrag nopan nowheel" @pointerdown.stop @mousedown.stop @dblclick.stop @wheel.stop @keydown.delete.stop @keydown.backspace.stop>
       <nav class="workbenchSections" aria-label="工作台分区">
@@ -164,7 +163,7 @@
         <div v-if="state" class="footerControls">
           <div class="footerInfo">
             <span>开始生成 {{ requestCount }} 次 · 已排队 {{ queuedCount }} 次</span>
-            <span>停止派发只会暂停后续提交，已接单任务继续运行。</span>
+            <span>关闭窗口后继续派发，重新打开可查看进度。停止派发仅暂停后续提交。</span>
             <span v-if="tooManyStoryShots" class="workbenchError">所选分镜多于格数，请增加格数或减少所选分镜。</span>
             <span v-else-if="dispatchErrors.length && sourceMatches && !modelsLoading" class="workbenchError">{{ dispatchErrors[0] }}</span>
             <details v-if="dispatchErrors.length > 1 && sourceMatches && !modelsLoading">
@@ -174,7 +173,8 @@
           </div>
           <div class="footerActions">
             <el-button :disabled="busy" @click="save">保存计划</el-button>
-            <el-button :loading="planning" :disabled="editDisabled || modelsLoading || !languageModel || !context || tooManyStoryShots" @click="planWithAi">AI 规划</el-button>
+            <el-button v-if="planning" @click="planningController?.abort()">停止规划</el-button>
+            <el-button v-else :disabled="editDisabled || modelsLoading || !languageModel || !context || tooManyStoryShots" @click="planWithAi">AI 规划</el-button>
             <el-button v-if="dispatching || preparing" @click="workbench.stopDispatch">停止派发</el-button>
             <el-button :disabled="editDisabled || !queuedCount || modelsLoading || !!resumeErrors.length" @click="run(workbench.resume)">继续待处理</el-button>
             <el-button type="primary" :disabled="editDisabled || !requestCount || modelsLoading || !!startErrors.length" @click="run(() => workbench.start())">开始生成</el-button>
@@ -210,13 +210,13 @@ import { useImageWorkbench } from "../useImageWorkbench";
 import type { ImageWorkbenchAdoptionSelection } from "../useImageWorkbenchResults";
 import type { ImageWorkbenchNamedReference } from "../imageWorkbenchChildren";
 
-const props = defineProps<{ source?: ImageWorkbenchSource & { mimeType: string }; sourceRevision?: string }>();
+const props = defineProps<{ visible: boolean; source?: ImageWorkbenchSource & { mimeType: string }; sourceRevision?: string }>();
 const emit = defineEmits<{ close: [] }>();
 const workbench = useImageWorkbench({ source: () => props.source, sourceRevision: () => props.sourceRevision });
 const { storySources } = workbench;
 const storyPreviews = storySources.previews;
 const { state, references, sourceReferenceId, sourceMatches, imageModels, selectedImageModel, activeCount, requestCount, queuedCount, submittingCount, dispatching, preparing, layoutSaving, error, results } = workbench;
-const ai = useNodeAi();
+const ai = useNodeAi("图像工作台");
 const files = useNodeFiles();
 const getPersistence = useNodePersistence();
 const lifetime = new AbortController();
@@ -226,6 +226,7 @@ const displayError = computed(() => localError.value || error.value);
 const localProgress = ref("");
 const actionBusy = ref(false);
 const planning = ref(false);
+let planningController: AbortController | undefined;
 const preparingStorySources = ref(false);
 const confirming = ref(false);
 const adoptionBusy = ref(false);
@@ -368,10 +369,6 @@ function beforeClose(done: () => void) {
   }
   done();
 }
-function closeWorkbench() {
-  workbench.stopDispatch();
-  lifetime.abort();
-}
 async function loadModels() {
   if (modelsLoading.value || lifetime.signal.aborted) return;
   modelsLoading.value = true;
@@ -437,6 +434,8 @@ async function planWithAi() {
   const model = languageModel.value;
   const live = getPersistence?.();
   if (!plan || !source || !model || !live || editDisabled.value || lifetime.signal.aborted) return;
+  const controller = planningController = new AbortController();
+  const signal = AbortSignal.any([lifetime.signal, controller.signal]);
   planning.value = true;
   localError.value = "";
   localProgress.value = "";
@@ -452,7 +451,7 @@ async function planWithAi() {
     const binding = workbench.bindPlanning();
     const check = () => {
       binding.check();
-      lifetime.signal.throwIfAborted();
+      signal.throwIfAborted();
       if (!sourceMatches.value || state.value !== plan || props.source !== source || snapshot !== fingerprint()) {
         throw new Error("原图或计划已变化，请重新策划");
       }
@@ -475,7 +474,7 @@ async function planWithAi() {
         : [...actualReferences.values()].map(item => ({ id: item.id, name: referenceLabel(item), description: item.path })),
       story: prepared?.story,
       validateBeforeRequest: prepared && (async () => { await prepared.assertInputs(); check(); }),
-      signal: lifetime.signal,
+      signal,
     });
     await prepared?.assertInputs();
     check();
@@ -496,8 +495,10 @@ async function planWithAi() {
     plan.skill = result.skill;
     localProgress.value = "提示词已更新，可逐格修改并保存。";
   } catch (failure) {
-    if (!lifetime.signal.aborted) localError.value = message(failure);
+    if (controller.signal.aborted) localProgress.value = "已停止规划，原计划已保留。";
+    else if (!lifetime.signal.aborted) localError.value = message(failure);
   } finally {
+    planningController = undefined;
     planning.value = false;
   }
 }
@@ -551,7 +552,8 @@ async function buildAdoption(selections: readonly ImageWorkbenchAdoptionSelectio
   if (busy.value || dispatching.value) throw new Error("请等待工作台操作结束");
   return results.buildAdoption(selections, signal);
 }
-defineExpose({ busy, buildAdoption });
+// 父节点仅在窗口打开或仍有操作时保留实例，避免排队期间丢失派发控制器。
+defineExpose({ busy: computed(() => busy.value || dispatching.value), buildAdoption });
 </script>
 
 <style scoped lang="scss">

@@ -853,7 +853,8 @@ function loadChildren(item: FileTreeItem): Promise<void> {
   box-sizing: border-box;
   min-width: 0;
   min-height: 0;
-  overflow: hidden;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
   color: var(--studio-ink);
   --el-text-color-secondary: var(--studio-muted);
   --el-text-color-placeholder: var(--studio-muted);
@@ -913,6 +914,7 @@ function loadChildren(item: FileTreeItem): Promise<void> {
 
   .treeTools {
     display: flex;
+    flex-shrink: 0;
     flex-wrap: wrap;
     align-items: center;
     gap: 6px 4px;
@@ -949,7 +951,7 @@ function loadChildren(item: FileTreeItem): Promise<void> {
 
   .treeContent {
     flex: 1;
-    min-height: 0;
+    min-height: 48px;
     overflow: auto;
     padding: 0 8px 8px;
     overscroll-behavior: contain;

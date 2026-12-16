@@ -1,5 +1,6 @@
 import axios from "axios";
 import { onBeforeUnmount, onMounted } from "vue";
+import { codexActivities, startCodexActivity, type CodexStage, type NodeMediaTaskStatus } from "@lum/nodes-scaffold/nodeAi";
 import type { MediaModel, GeneratedMedia } from "@lum/tools-scaffold/runtime";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 import { embeddedProjectId } from "@/lib/embeddedProject";
@@ -17,7 +18,50 @@ type Envelope<T> = { code: number; data: T; message: string };
 type TaskSnapshot = {
   taskId: string; state: "running" | "interrupted" | "succeeded" | "failed" | "cancelled";
   resumable: boolean; result?: Envelope<GeneratedMedia[] | null>;
+  codexImageProgress?: NodeMediaTaskStatus["codexImageProgress"];
 };
+
+// 宿主负责轮询，桥只观察真实请求。后发的取消或状态核对优先于迟到的旧响应。
+function useImageProgress() {
+  const pending = new Map<string, { activity: ReturnType<typeof startCodexActivity>; timer: number }>();
+  const latest = new Map<string, symbol>();
+  let disposed = false;
+  function finish(id: string) {
+    const current = pending.get(id);
+    if (!current) return;
+    clearTimeout(current.timer);
+    current.activity.finish();
+    pending.delete(id);
+  }
+  onBeforeUnmount(() => {
+    disposed = true;
+    latest.clear();
+    for (const id of pending.keys()) finish(id);
+  });
+  return async function track<T>(ids: string[], operation: (update: (id: string, stage?: CodexStage, startedAt?: number) => void) => Promise<T>) {
+    const token = Symbol();
+    for (const id of ids) latest.set(id, token);
+    function update(id: string, stage?: CodexStage, startedAt?: number) {
+      if (disposed || latest.get(id) !== token) return;
+      if (!stage) return finish(id);
+      const previous = pending.get(id);
+      if (!previous && (!startedAt || codexActivities.has(id))) return;
+      const activity = previous?.activity ?? startCodexActivity("image", "故事板生图", { id, startedAt });
+      activity.update(stage);
+      clearTimeout(previous?.timer);
+      // 与宿主 45 秒的请求超时一致。失联只清理显示，再次收到快照时按原始时间恢复。
+      pending.set(id, { activity, timer: window.setTimeout(() => finish(id), 45000) });
+    }
+    try {
+      return await operation(update);
+    } catch (cause) {
+      for (const id of ids) update(id);
+      throw cause;
+    } finally {
+      for (const id of ids) if (latest.get(id) === token) latest.delete(id);
+    }
+  };
+}
 
 function invalid(message: string): never {
   throw Object.assign(new Error(message), { bridgeCode: "INVALID_PARAMS" });
@@ -115,16 +159,19 @@ async function taskSnapshots(directory: string, taskIds: string[], resume = fals
   const found = previous.filter(task => task.result?.code !== 404);
   return { tasks: tasks.map(task => found.find(old => old.taskId === task.taskId) ?? task), legacyIds: found.map(task => task.taskId) };
 }
-async function dispatch(method: string, params: Params): Promise<unknown> {
+async function mediaModels() {
+  const { data } = await axios.get<Envelope<MediaModel[]>>("/api/ai/media/models", { headers: { "x-lum-workspace": "1" } });
+  return unwrap(data).filter(model => (model.operation ?? "generate") === "generate");
+}
+async function dispatch(method: string, params: Params, track: ReturnType<typeof useImageProgress>): Promise<unknown> {
   if (method === "ping") {
     fields(params, []);
     return { version: 1, projectId: embeddedProjectId(), methods };
   }
   if (method === "models") {
     fields(params, []);
-    const { data } = await axios.get<Envelope<MediaModel[]>>("/api/ai/media/models");
     // 保留原版模型与 form-create rules；缺失能力不推测、不硬编码模型目录。
-    return { models: unwrap(data).filter(model => (model.operation ?? "generate") === "generate") };
+    return { models: await mediaModels() };
   }
   if (method === "upload") {
     fields(params, ["fileName", "dataUrl"]);
@@ -148,7 +195,8 @@ async function dispatch(method: string, params: Params): Promise<unknown> {
     fields(params, ["taskId", "providerId", "modelId", "prompt", "images", "ratio", "size", "other"]);
     const taskId = uuid(params.taskId);
     const providerId = text(params.providerId, "providerId", 96);
-    if (!/^[a-z][a-zA-Z0-9]{0,95}$/.test(providerId)) invalid("providerId 无效");
+    const codex = providerId === "lum-codex";
+    if (!codex && !/^[a-z][a-zA-Z0-9]{0,95}$/.test(providerId)) invalid("providerId 无效");
     const request: Params = { providerId, modelId: text(params.modelId, "modelId", 256).trim(), prompt: text(params.prompt, "prompt", 100000).trim() };
     if (!request.modelId || !request.prompt) invalid("modelId 和 prompt 不能为空白");
     if (params.ratio !== undefined) {
@@ -174,30 +222,43 @@ async function dispatch(method: string, params: Params): Promise<unknown> {
       // 原版 imageGenerationSchema 继续校验完整请求及 z.json，不在桥里另造供应商 schema。
       request.other = other;
     }
-    const { data: modelData } = await axios.get<Envelope<MediaModel[]>>("/api/ai/media/models");
-    const model = unwrap(modelData).find(model => model.type === "image" && (model.operation ?? "generate") === "generate" && model.providerId === providerId && model.modelId === request.modelId);
+    const model = (await mediaModels()).find(model => model.type === "image" && model.providerId === providerId && model.modelId === request.modelId);
     if (!model) invalid("所选图片模型不存在，请刷新模型列表");
     const imageCount = Array.isArray(request.images) ? request.images.length : 0;
     if (imageCount && Array.isArray(model.mode)) {
       if (model.mode.length && model.mode.every(mode => mode === "text")) invalid("所选模型仅支持文生图，不能接收参考图片");
       if (imageCount > 1 && model.mode.includes("singleImage") && !model.mode.includes("multiReference")) invalid("所选模型最多接收 1 张参考图片");
     }
-    const { directory, files } = await project();
-    for (const reference of (request.images ?? []) as { path: string; mimeType: string }[]) await readImage(files, reference.path, true);
-    return post<{ taskId: string }>("/api/ai/media/generate", { ...request, directory, mediaType: "image", taskId, outputDirectory });
+    return track(codex ? [taskId] : [], async update => {
+      if (codex) update(taskId, "preparing", Date.now());
+      const { directory, files } = await project();
+      for (const reference of (request.images ?? []) as { path: string; mimeType: string }[]) await readImage(files, reference.path, true);
+      const result = await post<{ taskId: string }>("/api/ai/media/generate", { ...request, directory, mediaType: "image", taskId, outputDirectory });
+      if (codex) update(taskId, "waiting");
+      return result;
+    });
   }
   if (method === "status" || method === "resume" || method === "cancel") {
     fields(params, ["taskIds"]);
     if (!Array.isArray(params.taskIds) || !params.taskIds.length || params.taskIds.length > 100) invalid("taskIds 必须有 1 至 100 项");
     const taskIds = [...new Set(params.taskIds.map(uuid))];
-    const { directory } = await project();
-    const { tasks, legacyIds } = await taskSnapshots(directory, taskIds, method === "resume");
-    if (method === "cancel") {
-      const currentIds = taskIds.filter(id => !legacyIds.includes(id));
-      if (currentIds.length) await post("/api/ai/media/tasks/cancel", { directory, taskIds: currentIds });
-      if (legacyIds.length) await post("/api/ai/media/tasks/cancel", { directory: (await project("localProject")).directory, taskIds: legacyIds });
-      return { cancelled: true };
-    }
+    const tasks = await track(taskIds, async update => {
+      const { directory } = await project();
+      const { tasks, legacyIds } = await taskSnapshots(directory, taskIds, method === "resume");
+      if (method === "cancel") {
+        const currentIds = taskIds.filter(id => !legacyIds.includes(id));
+        if (currentIds.length) await post("/api/ai/media/tasks/cancel", { directory, taskIds: currentIds });
+        if (legacyIds.length) await post("/api/ai/media/tasks/cancel", { directory: (await project("localProject")).directory, taskIds: legacyIds });
+        for (const id of taskIds) update(id);
+      } else {
+        for (const { taskId, state, codexImageProgress } of tasks) {
+          if (state !== "running") update(taskId);
+          else update(taskId, codexImageProgress?.stage ?? "waiting", codexImageProgress?.startedAt);
+        }
+      }
+      return tasks;
+    });
+    if (method === "cancel") return { cancelled: true };
     // 不将供应商 taskData/凭据或画布所属信息穿透到宿主。
     return { tasks: tasks.map(({ taskId, state, resumable, result }) => ({
       taskId, state, resumable,
@@ -230,6 +291,7 @@ async function dispatch(method: string, params: Params): Promise<unknown> {
 
 export default function useStoryboardBridge() {
   const active = new Set<string>();
+  const track = useImageProgress();
   let disposed = false;
   async function receive(event: MessageEvent) {
     if (disposed || window.parent === window || event.source !== window.parent || !hostOrigins.has(event.origin)) return;
@@ -248,7 +310,7 @@ export default function useStoryboardBridge() {
     try {
       fields(record(message), ["type", "id", "method", "params"]);
       const method = text(message.method, "method", 32);
-      reply({ result: await dispatch(method, record(message.params ?? {})) });
+      reply({ result: await dispatch(method, record(message.params ?? {}), track) });
     } catch (cause) {
       const httpStatus = axios.isAxiosError(cause) ? cause.response?.status : undefined;
       const bridgeCode = cause && typeof cause === "object" && "bridgeCode" in cause ? String(cause.bridgeCode) : "API_ERROR";

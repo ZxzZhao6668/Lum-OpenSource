@@ -7,10 +7,10 @@
         <span>在资产中心或故事板发起生成后，可以在这里查看进度和结果。</span>
       </div>
       <h3 v-if="assetTasks.length">资产 <span>{{ assetTasks.length }}</span></h3>
-      <article v-for="{item,record} in assetTasks" :key="item.id+record.id">
+      <article v-for="{item,record,state} in assetTasks" :key="item.id+record.id">
         <header>
           <strong>{{ entryLabels[item.kind] }} · {{ item.name }}</strong>
-          <span :data-state="record.state">{{ states[record.state] }}</span>
+          <span :data-state="state">{{ states[state] }}</span>
         </header>
         <p v-if="record.message">{{ record.message }}</p>
         <footer>
@@ -40,22 +40,31 @@ import { IconChevronRight, IconInbox } from "@tabler/icons-vue";
 import { computed } from "vue";
 import { ElDialog } from "element-plus";
 import { entryLabels } from "./boardAssetCatalog";
+import { useAssetJobs } from "./boardAssetJobs";
+import { visibleMediaState } from "./boardFrameJobs";
 import { boardCardNumber } from "./boardCard";
 import { boardImageRecords } from "./boardTimelineModel";
 import type { BoardEpisode, BoardProject, BoardScene, BoardShot } from "./boardProject";
 
 const open = defineModel<boolean>({ required:true });
-const props = defineProps<{ project:BoardProject }>();
-const assetTasks=computed(()=>(props.project.assetCatalog??[]).flatMap(item=>item.records.map(record=>({item,record}))).sort((a,b)=>b.record.at.localeCompare(a.record.at)));
+const props = defineProps<{ project:BoardProject; tracking:ReadonlySet<string> }>();
+const assetJobs = useAssetJobs();
+const assetTasks = computed(() => (props.project.assetCatalog ?? []).flatMap(item => item.records.map(record => ({
+  item, record, state: visibleMediaState(record.state, assetJobs.isTracking(record.id)),
+}))).sort((a, b) => b.record.at.localeCompare(a.record.at)));
 const emit = defineEmits<{ asset:[id:string,recordId:string]; locate:[episode:BoardEpisode, scene:BoardScene, shot:BoardShot, frameId:string|undefined, taskId:string] }>();
 interface Entry { id:string; label:string; state:keyof typeof states; date:string; message?:string; episode:BoardEpisode; scene:BoardScene; shot:BoardShot; frameId?:string }
 const states = { pending:"进行中", interrupted:"待复查", failed:"失败", ready:"已完成" };
 const entries = computed(() => {
   const list:Entry[] = [];
   for (const episode of props.project.episodes) for (const scene of episode.scenes) for (const shot of scene.shots) {
-    for (const version of shot.video?.versions ?? []) list.push({ episode,scene,shot,id:version.id,label:"分镜视频 · "+version.modelLabel,state:version.state,date:version.createdAt,message:version.message });
+    for (const version of shot.video?.versions ?? []) list.push({ episode,scene,shot,id:version.id,label:"分镜视频 · "+version.modelLabel,state:visibleMediaState(version.state, props.tracking.has(version.id)),date:version.createdAt,message:version.message });
     shot.segments.forEach((frame,index) => {
-      for (const record of boardImageRecords(frame)) list.push({episode,scene,shot,id:record.id,frameId:frame.id,label:"分镜图 · "+boardCardNumber(index),date:record.at,message:record.message,state:record.state});
+      for (const record of boardImageRecords(frame)) list.push({
+        episode, scene, shot, id: record.id, frameId: frame.id,
+        label: (record.stylization ? "分镜风格化 · " : "分镜图 · ") + boardCardNumber(index),
+        date: record.at, message: record.message, state: visibleMediaState(record.state, props.tracking.has(record.id)),
+      });
     });
   }
   return list.sort((a,b)=>b.date.localeCompare(a.date));

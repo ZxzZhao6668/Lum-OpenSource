@@ -4,6 +4,8 @@ import { createAssistantMessageEventStream, type AssistantMessage, type Context,
 import { EventSourceParserStream } from "eventsource-parser/stream";
 import type { EnhancementTaskOwner, EnhancementTaskSnapshot, EnhancementVideoSource, MediaGenerationRequest, MediaModel, MediaOperation } from "@lum/tools-scaffold/runtime";
 import type { NodeOutput } from "./values";
+import { startCodexActivity } from "./codexActivity";
+export { codexActivities, startCodexActivity, type CodexStage } from "./codexActivity";
 
 export type NodeAiModel = {
   isDefault?: boolean;
@@ -46,6 +48,8 @@ export type NodeMediaPrice = { price: string; tips: string };
 export type NodeAudioRequest = Pick<MediaGenerationRequest, "providerId" | "modelId" | "prompt" | "images" | "audios" | "voice" | "speed" | "volume" | "pitch" | "language" | "format" | "sampleRate" | "other"> & { directory: string; outputDirectory: string };
 export type NodeAudioResult = { path: string; mimeType: string; mediaType: "audio" };
 export type NodeAiRequest = {
+  /** 仅用于本地进度，不随请求发送。 */
+  activityTitle?: string;
   providerId: string;
   modelId: string;
   prompt: string;
@@ -115,20 +119,33 @@ export type NodeMediaTaskStatus = {
   resumable?: boolean;
   providerData?: unknown;
   generationProgress?: NodeGenerationProgress;
+  codexImageProgress?: { stage: "preparing" | "connecting" | "waiting" | "generating" | "saving"; startedAt: number };
   nodeId?: string;
   canvasPath?: string;
   result?: MediaTaskResult;
 };
 export type NodeMediaTaskOptions = {
+  activityTitle?: string;
+  activityStartedAt?: number;
   taskId?: string;
   nodeId?: string;
   canvasPath?: string;
   /** Lum 已确认本地任务号；上游接单信息另由 onStatus 提供。 */
   onSubmitted?: () => void;
   onStatus?: (status: NodeMediaTaskStatus) => void | Promise<void>;
+  onPollDelay?: () => void;
   isCancelled?: () => boolean;
 };
-type PendingMediaTask = { directory: string; failedAt?: number; resume?: boolean; onStatus?: NodeMediaTaskOptions["onStatus"]; finish: (result: MediaTaskResult) => void; fail: (error: unknown) => void };
+type PendingMediaTask = Pick<NodeMediaTaskOptions, "onStatus" | "onPollDelay"> & {
+  key: string;
+  taskId: string;
+  directory: string;
+  failedAt?: number;
+  resume?: boolean;
+  saving?: boolean;
+  finish: (result: MediaTaskResult) => void;
+  fail: (error: unknown) => void;
+};
 const mediaTasksKey = Symbol.for("toonflow.nodeMediaTasks.v2");
 const mediaTasksHost = globalThis as typeof globalThis & { [mediaTasksKey]?: ReturnType<typeof createMediaTasks> };
 // ACT: 图片、视频等独立 UMD 共用短轮询；每批最多 100 项，不按节点占用长连接。
@@ -144,42 +161,61 @@ function createMediaTasks() {
     timer = setTimeout(poll, delay);
   }
 
+  function delayed(task: PendingMediaTask, error: unknown) {
+    // 状态查询允许 90 秒临时断线。缺少某条回执不能把整批任务判为断线。
+    task.failedAt ??= Date.now();
+    if (task.failedAt + 5000 <= Date.now()) {
+      try { task.onPollDelay?.(); } catch { /* 展示异常不影响任务轮询 */ }
+    }
+    if (task.failedAt + 90000 <= Date.now()) task.fail(Object.assign(error instanceof Error ? error : new Error("生成状态查询中断"), { mediaTaskDisconnected: true }));
+  }
+
+  async function deliver(task: PendingMediaTask, item: NodeMediaTaskStatus) {
+    task.resume = false;
+    task.failedAt = undefined;
+    // 节点可能正在等待画布落盘。只暂停这条任务，其他节点继续接收结果。
+    task.saving = true;
+    try {
+      await task.onStatus?.(item);
+      if (pending.get(task.key) === task && item.result) task.finish(item.result);
+    } catch (error) {
+      if (pending.get(task.key) === task) task.fail(error);
+    } finally {
+      task.saving = false;
+    }
+  }
+
   async function poll() {
     timer = undefined;
     polling = true;
     try {
-      const groups = new Map([...pending.values()].map(task => [JSON.stringify([task.directory, !!task.resume]), { directory: task.directory, resume: !!task.resume }]));
-      for (const { directory, resume } of groups.values()) {
-        const taskIds = [...pending].filter(([, task]) => task.directory === directory && !!task.resume === resume).map(([id]) => id);
-        for (let offset = 0; offset < taskIds.length; offset += 100) {
-          const batch = taskIds.slice(offset, offset + 100).filter(id => pending.has(id));
+      const groups = new Map<string, PendingMediaTask[]>();
+      for (const task of pending.values()) {
+        if (task.saving) continue;
+        const key = JSON.stringify([task.directory, !!task.resume]);
+        const group = groups.get(key);
+        if (group) group.push(task);
+        else groups.set(key, [task]);
+      }
+      for (const tasks of groups.values()) {
+        for (let offset = 0; offset < tasks.length; offset += 100) {
+          const batch = tasks.slice(offset, offset + 100).filter(task => pending.get(task.key) === task);
           if (!batch.length) continue;
-          const waitingTasks = new Map(batch.map(id => [id, pending.get(id)]));
+          const { directory, resume } = batch[0]!;
           try {
             const results = await fetch("/api/ai/media/tasks/status", {
               method: "POST", headers: { "Content-Type": "application/json", "x-lum-workspace": "1" },
-              body: JSON.stringify({ directory, taskIds: batch, ...(resume ? { resume: true } : {}) }), signal: AbortSignal.timeout(10000),
+              body: JSON.stringify({ directory, taskIds: batch.map(task => task.taskId), ...(resume ? { resume: true } : {}) }), signal: AbortSignal.timeout(10000),
             }).then(readResult<NodeMediaTaskStatus[]>);
             const byId = new Map(results.map(result => [result.taskId, result]));
-            for (const id of batch) {
-              const task = pending.get(id);
-              if (!task || task !== waitingTasks.get(id)) continue;
-              const item = byId.get(id);
-              if (!item) throw new Error("生成任务响应不完整，请重试");
-              task.resume = false;
-              task.failedAt = undefined;
-              try { await task.onStatus?.(item); }
-              catch (error) { task.fail(error); continue; }
-              if (item.result) task.finish(item.result);
+            for (const task of batch) {
+              if (pending.get(task.key) !== task) continue;
+              const item = byId.get(task.taskId);
+              if (item) void deliver(task, item);
+              else delayed(task, new Error("生成任务响应不完整，请重试"));
             }
           } catch (error) {
-            for (const id of batch) {
-              const task = pending.get(id);
-              if (!task || task !== waitingTasks.get(id)) continue;
-              // ACT: 状态查询允许 90 秒临时断线，不因几次快速失败取消已经提交的生成。
-              task.failedAt ??= Date.now();
-              if (task.failedAt + 90000 <= Date.now()) task.fail(Object.assign(error instanceof Error ? error : new Error("生成状态查询中断"), { mediaTaskDisconnected: true }));
-            }
+            for (const task of batch) if (pending.get(task.key) === task) delayed(task, error);
           }
         }
       }
@@ -191,18 +227,22 @@ function createMediaTasks() {
 
   function wait(directory: string, taskId: string, signal: AbortSignal, options: NodeMediaTaskOptions = {}, resume = false) {
     signal.throwIfAborted();
-    if (pending.has(taskId)) throw new Error("生成任务已在当前窗口查询，请等待查询结束");
+    const key = JSON.stringify([directory, taskId]);
+    if (pending.has(key)) throw new Error("生成任务已在当前窗口查询，请等待查询结束");
     return new Promise<NonNullable<MediaTaskResult["data"]>>((resolve, reject) => {
       const cleanup = () => {
-        if (pending.get(taskId) === task) pending.delete(taskId);
+        if (pending.get(key) === task) pending.delete(key);
         signal.removeEventListener("abort", abort);
         if (!pending.size) { clearTimeout(timer); timer = undefined; }
       };
       const abort = () => { cleanup(); reject(signal.reason); };
       const task: PendingMediaTask = {
+        key,
+        taskId,
         directory,
         resume,
         onStatus: options.onStatus,
+        onPollDelay: options.onPollDelay,
         finish(result) {
           cleanup();
           if (result.code === 200 && result.data) resolve(result.data);
@@ -210,7 +250,7 @@ function createMediaTasks() {
         },
         fail(error) { cleanup(); reject(error); },
       };
-      pending.set(taskId, task);
+      pending.set(key, task);
       signal.addEventListener("abort", abort, { once: true });
       schedule();
     });
@@ -252,11 +292,12 @@ async function readModels<T>(url: string, signal: AbortSignal): Promise<T[]> {
   }
 }
 
-async function requestModel(input: NodeAiRequest, context: Context, model: Model<NodeAiModel["protocol"]>, signal: AbortSignal) {
+async function requestModel(input: NodeAiRequest, context: Context, model: Model<NodeAiModel["protocol"]>, signal: AbortSignal, activity?: ReturnType<typeof startCodexActivity>) {
   const { providerId, modelId, references, directory, onEvent, requireImageReferences, thinkingLevel } = input;
   const stream = createAssistantMessageEventStream();
   try {
     signal.throwIfAborted();
+    activity?.update("connecting");
     let response = await fetch("/api/ai/generate", {
       method: "POST", headers: { "Content-Type": "application/json", "x-lum-workspace": "1" },
       body: JSON.stringify({ providerId, modelId, context, directory, references, requireImageReferences, thinkingLevel }), signal,
@@ -277,6 +318,7 @@ async function requestModel(input: NodeAiRequest, context: Context, model: Model
     if (!response.ok) await readResult(response);
     if (!response.body || !response.headers.get("content-type")?.includes("text/event-stream")) throw new Error("AI 未返回预期的 SSE 数据流，无法接收生成内容。");
     const reader = response.body.pipeThrough(new TextDecoderStream()).pipeThrough(new EventSourceParserStream()).getReader();
+    activity?.update("waiting");
     try {
       while (true) {
         const { value, done } = await reader.read();
@@ -284,7 +326,10 @@ async function requestModel(input: NodeAiRequest, context: Context, model: Model
         if (done) throw new Error("AI 数据流提前结束，生成内容可能不完整，请重试。");
         const event = JSON.parse(value.data);
         if (event.type === "error") throw new Error(event.message || "AI 生成失败");
-        if (event.type === "text" || event.type === "reasoning") onEvent?.(event);
+        if (event.type === "text" || event.type === "reasoning") {
+          activity?.update(event.type === "text" ? "writing" : "reasoning");
+          onEvent?.(event);
+        }
         if (event.type !== "done") continue;
         const message = event.message as AssistantMessage;
         if (message?.role !== "assistant" || !Array.isArray(message.content)) throw new Error("AI 返回的消息不完整，请确认 Lum 服务端已更新后重试。");
@@ -310,7 +355,8 @@ async function requestModel(input: NodeAiRequest, context: Context, model: Model
   return stream;
 }
 
-export function useNodeAi() {
+export function useNodeAi(activityTitle?: string | (() => string | undefined)) {
+  const taskTitle = (fallback: string) => (typeof activityTitle === "function" ? activityTitle() : activityTitle) || fallback;
   const controller = new AbortController();
   onScopeDispose(() => controller.abort());
   const requestSignal = (signal?: AbortSignal) => signal ? AbortSignal.any([controller.signal, signal]) : controller.signal;
@@ -448,8 +494,36 @@ export function useNodeAi() {
     }
   }
 
+  async function trackImage<T>(codex: boolean, options: NodeMediaTaskOptions | undefined, start: (tracked: NodeMediaTaskOptions) => Promise<T>) {
+    const title = options?.activityTitle || taskTitle("图片生成");
+    let activity = codex ? startCodexActivity("image", title, { id: options?.taskId, startedAt: options?.activityStartedAt }) : undefined;
+    try {
+      return await start({
+        ...options,
+        onSubmitted() {
+          activity?.update("waiting");
+          options?.onSubmitted?.();
+        },
+        onPollDelay() {
+          activity?.update("delayed");
+          options?.onPollDelay?.();
+        },
+        onStatus(value) {
+          const update = value.codexImageProgress;
+          if (update) {
+            activity ??= startCodexActivity("image", title, { id: value.taskId, startedAt: update.startedAt });
+            activity.update(update.stage);
+          } else if (value.state === "succeeded") activity?.update("saving");
+          else if (value.state === "running") activity?.update("waiting");
+          return options?.onStatus?.(value);
+        },
+      });
+    } finally { activity?.finish(); }
+  }
+
   function generateImage(input: NodeImageRequest, signal?: AbortSignal, options?: NodeMediaTaskOptions) {
-    return generateMedia("image", input, signal, options);
+    if (input.providerId !== "lum-codex") return generateMedia("image", input, signal, options);
+    return trackImage(true, options, tracked => generateMedia("image", input, signal, tracked));
   }
 
   function generateVideo(input: NodeVideoRequest, signal?: AbortSignal, options?: NodeMediaTaskOptions) {
@@ -461,7 +535,7 @@ export function useNodeAi() {
   }
 
   function resumeMedia(directory: string, taskId: string, signal?: AbortSignal, options?: NodeMediaTaskOptions) {
-    return mediaTasks.wait(directory, taskId, requestSignal(signal), options, true);
+    return trackImage(false, options, tracked => mediaTasks.wait(directory, taskId, requestSignal(signal), tracked, true));
   }
 
   async function cancelMedia(directory: string, taskId: string) {
@@ -501,6 +575,12 @@ export function useNodeAi() {
   }
 
   async function generate(input: NodeAiRequest): Promise<NodeAiResult> {
+    const activity = input.providerId === "lum-codex" ? startCodexActivity("text", input.activityTitle || taskTitle("文本生成")) : undefined;
+    try { return await generateText(input, activity); }
+    finally { activity?.finish(); }
+  }
+
+  async function generateText(input: NodeAiRequest, activity?: ReturnType<typeof startCodexActivity>): Promise<NodeAiResult> {
     const signal = requestSignal(input.signal);
     const callSignal = input.tools?.length ? AbortSignal.any([signal, AbortSignal.timeout(600000)]) : signal;
     const { providerId, modelId, prompt, systemPrompt, onEvent } = input;
@@ -519,6 +599,7 @@ export function useNodeAi() {
       name: tool.name, label: tool.name, description: tool.description, parameters: tool.parameters,
       async execute(_id, args, toolSignal) {
         callSignal.throwIfAborted();
+        activity?.update("tool");
         if (!args || typeof args !== "object" || Array.isArray(args)) throw new Error("工具参数格式错误：必须是对象。");
         const result = await tool.execute(args as Record<string, unknown>, toolSignal) ?? null;
         callSignal.throwIfAborted();
@@ -538,7 +619,7 @@ export function useNodeAi() {
         const text = (event.result as AgentToolResult<unknown>).content.filter(part => part.type === "text").map(part => part.text).join("\n");
         onEvent({ type: "toolEnd", id: event.toolCallId, name: event.toolName, result: event.isError ? text : JSON.parse(text), isError: event.isError });
       }
-    }, callSignal, (_model, context) => requestModel(input, context, model, callSignal));
+    }, callSignal, (_model, context) => requestModel(input, context, model, callSignal, activity));
     callSignal.throwIfAborted();
     const message = messages.findLast((message): message is AssistantMessage => message.role === "assistant");
     if (!message) throw new Error("AI 未返回结果");

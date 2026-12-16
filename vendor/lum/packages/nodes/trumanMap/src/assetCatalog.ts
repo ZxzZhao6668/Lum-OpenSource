@@ -1,4 +1,5 @@
 import { sourceAssets, sourceAssetsById } from "./assetCatalogSources";
+import { detailAssets } from "./detailCatalog";
 import { getAssetItemType } from "./assetMetadata";
 import { assetStates, type AssetCategory, type AssetItemType, type AssetState, type AssetTheme, type SceneAsset } from "./sceneDocument";
 import { localAssets, getLocalAssetDerivatives } from "./localAssetCatalog";
@@ -6,6 +7,7 @@ import { localAssets, getLocalAssetDerivatives } from "./localAssetCatalog";
 const stateSuffixes: Record<AssetState, string> = { 原始: "", 老旧: "Aged", 破损: "Damaged", 废弃: "Abandoned" };
 
 const registered = Array.from({ length: Math.max(sourceAssets.length, localAssets.length) }, (_, index) => [sourceAssets[index], localAssets[index]].filter((asset): asset is SceneAsset => !!asset)).flat();
+registered.push(...detailAssets);
 if (new Set(registered.map(asset => asset.id)).size !== registered.length) throw new Error("内置主素材 ID 重复");
 export const catalogAssets: SceneAsset[] = [];
 const namedParents = new Map<string, SceneAsset>();

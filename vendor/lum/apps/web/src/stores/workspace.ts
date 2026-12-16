@@ -12,6 +12,9 @@ export type Project = {
 export const useWorkspaceStore = defineStore("workspace", () => {
   const standaloneProject = ref<Project | null>(null);
   const embeddedProject = ref<Project | null>(null);
+  const embeddedNameEditable = ref(false);
+  const savingName = ref(false);
+  let pendingRename: Promise<void> | undefined;
   const project = computed(() => embeddedProject.value ?? standaloneProject.value);
   const projectList = ref<Project[]>([]);
   const projectLoading = ref(false);
@@ -75,12 +78,49 @@ export const useWorkspaceStore = defineStore("workspace", () => {
     if (standaloneProject.value?.directory === path) standaloneProject.value = target;
   }
 
+  function saveProjectName(path: string, name: string, origin: string, projectId: string) {
+    if (pendingRename) return pendingRename;
+    const target = project.value;
+    if (!target || path !== target.directory || !name.trim() || target.name === name.trim()) return;
+    if (!embeddedProject.value) return renameProject(path, name);
+    if (!origin || !embeddedNameEditable.value || path.split(/[\\/]/).at(-1) !== projectId) return;
+    savingName.value = true;
+    pendingRename = new Promise<void>((resolve, reject) => {
+      const { port1, port2 } = new MessageChannel();
+      function warn(event: BeforeUnloadEvent) {
+        event.preventDefault();
+        event.returnValue = "";
+      }
+      function close() {
+        window.clearTimeout(timer);
+        window.removeEventListener("beforeunload", warn);
+        port1.close();
+      }
+      const timer = window.setTimeout(() => {
+        close();
+        reject(Error("未收到项目改名结果，请回到项目列表核对名称"));
+      }, 10000);
+      window.addEventListener("beforeunload", warn);
+      port1.onmessage = ({ data }) => {
+        close();
+        if (data?.name !== name.trim()) return reject(Error(data?.error || "修改项目名称失败"));
+        if (embeddedProject.value?.directory === path) renameProject(path, data.name);
+        resolve();
+      };
+      window.parent.postMessage({ type: "lum:renameProject", projectId, name, previousName: target.name }, origin, [port2]);
+    }).finally(() => {
+      savingName.value = false;
+      pendingRename = undefined;
+    });
+    return pendingRename;
+  }
+
   function removeProject(path: string) {
     projectList.value = projectList.value.filter(item => item.directory !== path);
     if (standaloneProject.value?.directory === path) standaloneProject.value = null;
   }
 
-  return { project, standaloneProject, embeddedProject, projectList, projectLoading, projectLoadingDrawn, projectLoadingVisible, pendingAgentMessage, addProject, openProject, validateProjectDirectory, activateProject, activateEmbeddedProject, renameProject, removeProject };
+  return { project, standaloneProject, embeddedProject, projectList, projectLoading, projectLoadingDrawn, projectLoadingVisible, pendingAgentMessage, addProject, openProject, validateProjectDirectory, activateProject, activateEmbeddedProject, renameProject, removeProject, embeddedNameEditable, savingName, saveProjectName, flushProjectName: () => pendingRename };
 }, {
   persist: {
     key: "lum.projectList",

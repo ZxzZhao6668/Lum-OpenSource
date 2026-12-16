@@ -56,7 +56,8 @@
       <details><summary>首尾帧素材</summary><div class="row"><label v-for="role in frameRoles" :key="role.key">{{ role.label }}
         <select :value="shot.frames[role.key]" @change="assignFrame(role.key,($event.target as HTMLSelectElement).value)"><option value="">未指定</option>
           <option v-for="a in mediaChoices.filter(a=>a.mimeType.startsWith('image/'))" :key="a.id" :value="a.id">{{ a.name }}</option></select></label></div></details>
-      <p v-if="error" role="alert">{{ error }}</p>
+      <p v-if="busy" role="status">正在导入素材，关闭窗口后仍会绑定到本镜。</p>
+      <p v-if="error || jobs.errors.get('importMedia')" role="alert">{{ error || jobs.errors.get('importMedia') }}</p>
     </section>
   </el-dialog>
   <el-dialog v-if="library" v-model="library" title="从 Lum 素材库添加" appendToBody destroyOnClose width="min(960px,95vw)">
@@ -87,9 +88,10 @@ import { storeAssetBlob } from "./boardAssetImages";
 import { useAssetJobs } from "./boardAssetJobs";
 import { insertManualPromptReference } from "./boardAutoReferences";
 import type { BoardAsset, BoardProject, BoardShot } from "./boardProject";
+import type { BoardShotJobs } from "./boardFrameJobs";
 import { useBoardAgent } from "./boardAgentContext";
 
-const props=defineProps<{directory:string;project:BoardProject;shot:BoardShot;referenceIds:string[];persist:()=>Promise<void>;listCanvasImages:ListCanvasImages;startPicker?:boolean;initialId?:string;initialRecord?:string}>();
+const props=defineProps<{directory:string;project:BoardProject;shot:BoardShot;jobs:BoardShotJobs;referenceIds:string[];persist:()=>Promise<void>;listCanvasImages:ListCanvasImages;startPicker?:boolean;initialId?:string;initialRecord?:string}>();
 const visible=defineModel<boolean>({required:true}),emit=defineEmits<{tasks:[]}>();
 importLegacyEntries(props.project);
 const catalog=computed(()=>props.project.assetCatalog!);
@@ -107,7 +109,7 @@ const agentScope=computed(()=>({
 }));
 const children=(item:AssetEntry)=>catalog.value.filter(c=>c.parentId===item.id);
 const icons={character:IconUserSquare,scene:IconBuildingCastle,prop:IconBox};
-const files=useWorkspaceFiles(props.directory), busy=ref(false),error=ref(""),library=ref(false);
+const files=useWorkspaceFiles(props.directory), busy=computed(()=>props.jobs.active.has("importMedia")),error=ref(""),library=ref(false);
 const pickerOnly=ref(!!props.startPicker),pickerOpen=ref(pickerOnly.value),search=ref("");
 watch([agentScope,agentMount],([target,mount])=>{
   if(visible.value && !pickerOnly.value && mount) agent.follow(target,mount);
@@ -211,11 +213,21 @@ function chooseReference(entry:AssetEntry){
   if(asset)void useRef(asset);
 }
 function closedPicker(){familyFilter.value="";if(pickerOnly.value) visible.value=false;}
+function syncFrameMode(shot: BoardShot, selecting = false) {
+  const video = shot.video;
+  if (!video || !selecting && video.workflow === "multi") return;
+  const first = shot.frames.first || video.cardFirst, last = shot.frames.last || video.cardLast;
+  if (selecting || video.workflow === "both" && !last || video.workflow === "first" && !first) {
+    video.workflow = last ? "both" : first ? "first" : "multi";
+  }
+}
 async function useRef(asset:BoardAsset){
   const shot=props.shot;
   const reference=selectedReference(asset) ?? asset;
   try {
+    const wasKeyframe = shot.frames.first === reference.id || shot.frames.last === reference.id;
     bindShotAssets(props.project,shot,[reference.id]);
+    if (wasKeyframe) syncFrameMode(shot);
     shot.prompt = insertManualPromptReference(props.project, shot, reference);
   } catch (cause) { ElMessage.warning(String(cause)); return; }
   try{await props.persist();ElMessage.success("已引用 "+reference.name);visible.value=false;}catch(cause){ElMessage.error(String(cause));}
@@ -225,7 +237,7 @@ async function assignFrame(role:"first"|"last", id:string){
   if(shot.video){
     if(role==="first"){shot.video.cardFirst="";delete shot.video.cardFirstPath;}
     else{shot.video.cardLast="";delete shot.video.cardLastPath;}
-    if(id)shot.video.workflow=role==="last"||shot.frames.last||shot.video.cardLast?"both":"first";
+    syncFrameMode(shot, !!id);
   }
   if(id)shot.refs=shot.refs.filter(x=>x!==id);
   try{await props.persist();}catch(cause){error.value=String(cause);}
@@ -259,20 +271,25 @@ async function remove(entry:AssetEntry){
 const canSelect=(entry:{type:string;name:string})=>entry.type==="file" && /^(image|video|audio)\//.test(getMediaMimeType({name:entry.name,type:""}));
 async function importBlobs(load:()=>Promise<{name:string;blob:Blob}[]>){
   if(busy.value)return;
-  busy.value=true;error.value="";
-  const shot=props.shot,project=props.project;
-  try {
+  error.value="";
+  const { shot, project, jobs, persist } = props;
+  await jobs.run("importMedia", async () => {
     const list=await load();
+    jobs.verify();
     if(shot.refs.length+list.length>64)throw Error("每镜最多可引用 64 个素材");
     for(const {name,blob} of list){
       const mime=getMediaMimeType({name,type:blob.type});
       if(!blob.size || !/^(image|video|audio)\//.test(mime))throw Error("请选择有效的图片、视频或音频");
       const media=await storeAssetBlob(files,new Blob([blob],{type:mime}),/\.([a-z0-9]{1,10})$/i.exec(name)?.[1]??"bin");
+      jobs.verify();
+      if (shot.refs.length >= 64) throw Error("本镜引用已满，后续素材未绑定。");
       const id=crypto.randomUUID();project.assets.push({...media,id,name:name.replace(/\.[^.]+$/,"")||name,kind:"reference"});
-      shot.refs.push(id);await props.persist();
+      shot.refs.push(id);await persist();
     }
     library.value=false;
-  }catch(cause){error.value=String(cause);}finally{busy.value=false;}
+  });
+  const failure = jobs.errors.get("importMedia");
+  if (failure) ElMessage.error("「" + shot.name + "」导入素材失败：" + failure);
 }
 function uploadFiles(event:Event){const input=event.target as HTMLInputElement,list=Array.from(input.files??[]);input.value="";if(list.length)void importBlobs(async()=>list.map(blob=>({name:blob.name,blob})));}
 function importLibrary(entry:{name:string;path:string}){return importBlobs(async()=>{const {data}=await axios.get<Blob>("/api/assets/read",{params:{path:entry.path},responseType:"blob"});return [{name:entry.name,blob:data}];});}
@@ -402,7 +419,7 @@ html[data-lum-theme] .el-dialog.boardAssetCenter {
     .catalogScroll {padding:10px;}
   }
   @media (max-width:720px) {
-    .assetBody.editing {grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(80px,.7fr) minmax(130px,1.5fr);}
+    .assetBody.editing {grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(80px,.7fr) minmax(130px,1.5fr);overflow-y:auto;}
     .assetInspector {border-left:0;border-top:1px solid var(--studio-line);}
     .assetTabs {
       padding-inline:12px;gap:6px 12px;

@@ -79,8 +79,8 @@ const previewUrl = files.useFileUrl(
 );
 
 nodeEvent.on("save", reason => {
-  if (uploading.value) throw new Error("音频处理中，请完成后再切换或刷新节点");
-  if (reason === "reload" && (actions.value?.processing || transcribing.value)) throw new Error("音频处理中，请完成或取消后再刷新节点");
+  if (reason === "leave" && uploading.value) throw new Error("音频上传中，请完成后再离开项目");
+  if (reason === "reload" && (uploading.value || actions.value?.processing || transcribing.value)) throw new Error("音频处理中，请完成或取消后再刷新节点");
 });
 nodeEvent.on("delete", async () => {
   if (uploading.value) throw new Error("音频上传中，请稍后删除节点");

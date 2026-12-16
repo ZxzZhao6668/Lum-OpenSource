@@ -1,3 +1,5 @@
+import { stageMeshLimits } from "@lum/node-shared/stageMesh";
+
 // Runs inside the existing isolated Blender job. No network access or user code.
 export default String.raw`
 if job.get('bake'):
@@ -10,7 +12,10 @@ if job.get('bake'):
     bpy.context.view_layer.update()
     prepared={}; staticVertices=[]; staticFaces=[]; totalTriangles=0
     originalTriangles=sum(sum(max(0,len(face.vertices)-2) for face in child.data.polygons) for value in eligible for child in objects[value['threeJsonId']][0].children_recursive if child.type=='MESH')
-    extraBudget=max(0,160000-originalTriangles)
+    objectLimit=${stageMeshLimits.object.triangles}
+    bakeLimit=${stageMeshLimits.bakeTriangles}
+    if originalTriangles>bakeLimit: raise ValueError('离线 AO 烘焙最多 24 万三角面，请减少布景或直接使用精细白模实时遮蔽')
+    extraBudget=bakeLimit-originalTriangles
     for value in eligible:
         root=objects[value['threeJsonId']][0]; meshes=[]
         objectTriangles=sum(sum(max(0,len(face.vertices)-2) for face in child.data.polygons) for child in root.children_recursive if child.type=="MESH")
@@ -19,14 +24,14 @@ if job.get('bake'):
             data=child.data.copy(); bm=bmesh.new(); bm.from_mesh(data)
             baseCount=sum(max(0,len(face.verts)-2) for face in bm.faces)
             cuts=(1 if samples==16 else 2 if samples==32 else 3) if baseCount<1000 else 0
-            while cuts and (baseCount*((cuts+1)**2-1)>extraBudget or objectTriangles+baseCount*((cuts+1)**2-1)>20000): cuts-=1
+            while cuts and (baseCount*((cuts+1)**2-1)>extraBudget or objectTriangles+baseCount*((cuts+1)**2-1)>objectLimit): cuts-=1
             if cuts: bmesh.ops.subdivide_edges(bm,edges=list(bm.edges),cuts=cuts,use_grid_fill=True)
             bmesh.ops.triangulate(bm,faces=list(bm.faces)); bm.to_mesh(data); bm.free(); data.update()
             extra=max(0,len(data.polygons)-baseCount); extraBudget-=extra; objectTriangles+=extra
-            if len(data.polygons)>20000: raise ValueError('单个烘焙模型超过2万三角面，请先简化模型')
+            if len(data.polygons)>objectLimit: raise ValueError('单个烘焙模型超过 16 万三角面，请先简化模型')
             meshes.append((child,data))
         count=sum(len(data.polygons) for child,data in meshes); totalTriangles+=count
-        if count>20000 or totalTriangles>160000: raise ValueError('烘焙网格超过烘焙16万三角面上限，请降低质量或简化模型')
+        if count>objectLimit or totalTriangles>bakeLimit: raise ValueError('离线 AO 细分后超过单物 16 万或整场 24 万三角面，请降低采样或简化模型')
         prepared[value['threeJsonId']]=meshes
         if value.get('stageRole')=='environment' and value['threeJsonId'] not in moving and not value.get('attachment'):
             for child,data in meshes:

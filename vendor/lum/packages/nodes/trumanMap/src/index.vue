@@ -2,12 +2,14 @@
   <nodeSkeleton v-bind="nodeProps" class="trumanMapNode" :topVisible="false" :fullscreenVisible="false">
     <button type="button" class="sceneCover nodrag nopan" :disabled="saving || closing" aria-label="打开 TrumanMap 场景编辑器" @pointerdown.stop @mousedown.stop @dblclick.stop @keydown.stop @click.stop="openEditor">
       <icon-cube-3d-sphere :size="46" stroke="1.2" />
-      <span>{{ sceneLoading ? "正在载入场景" : "打开场景编辑器" }}</span>
+      <span v-if="background" role="status">{{ editor?.backgroundTask || "正在保存场景" }} · 返回场景</span>
+      <span v-else>{{ sceneLoading ? "正在载入场景" : "打开场景编辑器" }}</span>
+      <small v-if="backgroundNote && !editing" role="status" :title="backgroundNote">{{ backgroundNote }}</small>
     </button>
     <p v-if="errorMessage && !editing" class="nodeError" role="alert">{{ errorMessage }}</p>
   </nodeSkeleton>
-  <el-dialog v-if="stagePresented" :modelValue="editing" class="trumanMapDialog" fullscreen appendToBody :destroyOnClose="true" :showClose="false" :closeOnClickModal="false" :closeOnPressEscape="false" :beforeClose="closeEditor" @closed="closing = false">
-    <sceneStudio ref="editor" v-model="document" :loadModel="loadModel" :prepareAsset="prepareAsset" :importModel="importModel" :saving="saving" :statusMessage="statusMessage" :error="errorMessage" :aiModels="aiModels" :modelsLoading="modelsLoading" :generateAi="generateAi" :saveAi="saveAi" :generateText="generateText" :listSkills="listSkills" :conversationStore="conversationStore" :canSnapshotRuntime="canSnapshotRuntime" :exportCanvas="flow.findNode(id) || !project ? exportCanvas : undefined" :exportAssets="project?.saveAssets" :chooseAssetFolder="project?.chooseAssetFolder" :upstreamText="upstreamText" @loadModels="loadModels" @save="saveScene" @close="project ? closeProject() : closeEditor()" />
+  <el-dialog v-if="editing || closing" :modelValue="editing && !background" class="trumanMapDialog" fullscreen appendToBody :destroyOnClose="false" :showClose="false" :closeOnClickModal="false" :closeOnPressEscape="false" :beforeClose="closeEditor" @closed="onDialogClosed">
+    <sceneStudio ref="editor" :canBackground="!project" :background="background" @minimize="minimizeEditor" v-model="document" :loadModel="loadModel" :prepareAsset="prepareAsset" :importModel="importModel" :saving="saving" :statusMessage="statusMessage" :error="errorMessage" :aiModels="aiModels" :modelsLoading="modelsLoading" :generateAi="generateAi" :saveAi="saveAi" :generateText="generateText" :listSkills="listSkills" :conversationStore="conversationStore" :canSnapshotRuntime="canSnapshotRuntime" :exportCanvas="flow.findNode(id) || !project ? exportCanvas : undefined" :exportAssets="project?.saveAssets" :chooseAssetFolder="project?.chooseAssetFolder" :upstreamText="upstreamText" @loadModels="loadModels" @save="saveScene" @close="project ? closeProject() : closeEditor()" />
   </el-dialog>
 </template>
 
@@ -33,6 +35,7 @@ import { readHostToolNames, runHolodeckAgent, type ThinkingLevel } from "./singl
 import { hostAgentContext, hostReplyStyle, listHostSkills, skillInstruction } from "./agentHost";
 import { createSceneObserver } from "./sceneObservation";
 import { renderModel } from "./modelGeometry";
+import { getPerformanceObjectIds } from "./performanceDocument";
 import { rehearsePerformance } from "./performanceRehearsal";
 import type { CanvasExportBundle } from "./exportBundle";
 import { blenderSnapshot, type BlenderFrame } from "./blenderFrame";
@@ -65,7 +68,7 @@ const exportCanvas = {
     if (!flow.nodeTypes?.value?.[type]) throw new Error("请先在节点插件中启用三维预演，再复制到 Blender 预演");
     if (!editing.value || saving.value || closing.value || !canSnapshotRuntime()) throw new Error("场景正在变化，请稍后重新复制");
     const position = findCanvasSpot(420, 340, 24);
-    const previsOutput = { profile: "detail", engine: "eevee", wind: .3, aperture: 0, shutter: .4, atmosphere: "none", width, height, fps: 24, cast };
+    const previsOutput = { profile: "detail", engine: "eevee", wind: .3, aperture: 0, shutter: .4, atmosphere: frame.mist ? "mist" : "none", width, height, fps: 24, cast };
     const label = wholeShot ? "Blender 预演 · " + modelSnapshot.plans[0]!.name : "Blender 预演 · 当前帧";
     flow.addNodes({ id: crypto.randomUUID(), type, position, data: { label, modelSnapshot, selectedPlanId, previsOutput } });
   },
@@ -75,6 +78,7 @@ const exportCanvas = {
     if (needs.video && !flow.nodeTypes?.value?.[videoNode]) throw new Error("请先启用视频节点插件，再把视频导出到画布（也可以点“下载”打包）");
   },
   async deliver(bundle: CanvasExportBundle, signal: AbortSignal, onNode?: () => void) {
+    ensureSceneContext();
     const withCast = bundle.shots.some(shot => shot.cast);
     const source = flow.findNode(id);
     const needs = { cast: withCast, image: withCast || !!(bundle.overview || bundle.sheet || bundle.shots.some(shot => shot.frame || shot.views)), video: !!(bundle.previs || bundle.shots.some(shot => shot.clip)) };
@@ -102,6 +106,7 @@ const exportCanvas = {
     const staged: Node[] = [], edges: Edge[] = [];
     let created = 0;
     const place = (item: Node) => {
+      ensureSceneContext();
       if (withCast) staged.push(item);
       else flow.addNodes(item);
       created++;
@@ -160,6 +165,7 @@ const exportCanvas = {
     }
     if (withCast) await batchHistory(async () => {
       signal.throwIfAborted();
+      ensureSceneContext();
       if (disposed || !source || flow.findNode(id) !== source) throw new Error("当前画布已变化，请重新导出");
       exportCanvas.check(needs);
       const ids = staged.map(item => item.id);
@@ -193,7 +199,10 @@ function findCanvasSpot(width: number, height: number, gap: number) {
 }
 const editing = ref(false);
 const closing = ref(false);
-const stagePresented = computed(() => editing.value || closing.value);
+const background = ref(false);
+const backgroundNote = ref("");
+const hidden = ref(false);
+const stagePresented = computed(() => editing.value && !background.value || closing.value);
 const saving = ref(false);
 const statusMessage = ref("");
 const errorMessage = ref("");
@@ -347,7 +356,8 @@ function loadScene(): Promise<SceneDocument> {
 if (data.value.trumanMapSnapshot) loadScene().then(() => flushSceneWrite()).catch(reportError);
 
 async function openEditor() {
-  if (editing.value) return;
+  backgroundNote.value = "";
+  if (editing.value) { background.value = hidden.value = false; return; }
   if (syncingScript) { reportError(new Error("白模预演正在同步，请稍候")); return; }
   errorMessage.value = "";
   try {
@@ -387,7 +397,7 @@ type AiCreationInput = Parameters<NonNullable<InstanceType<typeof sceneStudio>["
 const conversationPath = `assets/${id}/agentSessions.json`;
 const conversationStore = {
   async load(signal: AbortSignal) {
-    try { return await files.getWorkspaceFiles().readJson(conversationPath); }
+    try { return await getSceneFiles().readJson(conversationPath); }
     catch (error) {
       signal.throwIfAborted();
       const response = (error as { response?: { status?: number; data?: { data?: { code?: string } } } }).response;
@@ -396,7 +406,7 @@ const conversationStore = {
     }
   },
   async save(value: unknown) {
-    const targetFiles = files.getWorkspaceFiles();
+    const targetFiles = getSceneFiles();
     if (!conversationDirectoryReady) {
       for (const directory of ["assets", `assets/${id}`]) {
         await targetFiles.mkdir(directory).catch((error: { response?: { data?: { data?: { code?: string } } } }) => {
@@ -561,14 +571,30 @@ function makeWorldDraft(scene: SceneDocument, assets: SceneAsset[], context: Wor
     },
   });
 }
+// 飞散部件按节点路径和实例槽绑定。烘成 GLB 会增加层级并拆开实例，停用后仍可能恢复的片段也要保留原装配。
+// Agent 按素材 ID 核对来源，同款副本和后续再次添加的物件必须使用同一份定义。
+function partBoundModels(scene: SceneDocument) {
+  const members = new Set<string>();
+  for (const track of scene.life?.tracks ?? []) {
+    if (!track.clips?.some(clip => clip.kind === "effect" && clip.parts?.length)) continue;
+    for (const id of getPerformanceObjectIds(track.objectId, scene.objectGroups)) members.add(id);
+  }
+  const models = new Map<string, SceneAsset>();
+  if (members.size) for (const { id, asset } of scene.objects) {
+    if (members.has(id) && !asset.path && (asset.model || asset.recipe || asset.blueprint)) models.set(asset.id, asset);
+  }
+  return models;
+}
 async function prepareDocument(scene: SceneDocument, targetFiles: WorkspaceFiles, signal: AbortSignal) {
   const prepared = new Map<string, SceneAsset>();
+  const bound = partBoundModels(scene);
   for (const object of scene.objects) {
     const asset = object.asset;
-    if (prepared.has(asset.id)) { object.asset = prepared.get(asset.id)!; continue; }
+    const preserve = bound.has(asset.id);
+    if (!preserve && prepared.has(asset.id)) { object.asset = prepared.get(asset.id)!; continue; }
     if (asset.kiln) await validateWorldAsset(asset, targetFiles, signal);
     const model = !asset.path ? resolveAssetModel(asset) : undefined;
-    if (model) {
+    if (model && !preserve) {
       const file = await renderModel(model, signal);
       signal.throwIfAborted();
       const path = await uploadNodeFile(targetFiles, id, file);
@@ -584,7 +610,7 @@ async function prepareDocument(scene: SceneDocument, targetFiles: WorkspaceFiles
         object.asset = { ...stored, path };
       }
     }
-    prepared.set(asset.id, object.asset);
+    if (!preserve) prepared.set(asset.id, object.asset);
     signal.throwIfAborted();
     controller.signal.throwIfAborted();
   }
@@ -597,6 +623,7 @@ async function saveWorldRevision(scene: SceneDocument, context: WorldContext, si
   return path;
 }
 async function generateAi(input: AiCreationInput) {
+  ensureSceneContext();
   if (agentRunning || publicBusy) throw new Error("当前世界已有Agent任务，请等待或停止后重试");
   const selectedModel = aiModels.value.find(model => JSON.stringify([model.providerId, model.modelId]) === input.modelKey);
   if (!selectedModel) throw new Error("请先选择已配置的 Lum 文本模型");
@@ -667,6 +694,7 @@ ${upstreamText.value}` : ""}`;
       // 生成期间用户可以继续编辑：提案按开工时的底稿交回，编辑器做三方合并（sceneMerge.ts），这里不再因场景变了就作废。
       await saveWorldRevision(input.document, context, signal);
       await draft.validateObservedAssets(signal, proposal);
+      ensureSceneContext();
       const summary = result.text.trim().slice(0, lifeOnly ? 1500 : 3000);
       const rehearsal = lifeOnly ? draft.getRehearsalSummary() : undefined;
       return { document: proposal, summary: [summary, rehearsal, draft.autoCoverageNote, result.incomplete].filter(Boolean).join("\n") || (lifeOnly ? "已安排个体动线与关键事件，可直接在场景中调整。" : "已完成场景修订及真实视口核验"), changed: true };
@@ -713,6 +741,11 @@ async function runPublic<T>(operation: (signal: AbortSignal) => Promise<T>, sign
 }
 let syncingScript = false;
 const originalNode = flow.findNode(id);
+function ensureSceneContext() {
+  const active = getPersistence?.();
+  if (disposed || !active || !persistence || active.directory !== persistence.directory || active.canvasPath !== persistence.canvasPath ||
+    (!project && (!originalNode || flow.findNode(id) !== originalNode))) throw new Error("原场景节点或工作区已切换，请返回原画布检查任务");
+}
 const assetCatalog = inject(stageCharactersKey, undefined);
 if (data.value.scriptSource) {
   const initial = JSON.stringify(data.value.scriptSource);
@@ -986,6 +1019,7 @@ async function runEditorEvent(name: EditorEventName, args: Record<string, unknow
   }
   if (name === "editorClose") {
     if (!editing.value) return { closed: true, note: "编辑器本来就没打开" };
+    if (editor.value?.backgroundTask) throw new Error("场景任务进行中，请等待完成或先停止任务");
     editor.value?.hostClose();
     if (editing.value) closeEditor();
     await nextTick();
@@ -993,6 +1027,7 @@ async function runEditorEvent(name: EditorEventName, args: Record<string, unknow
     return { closed: true, saved: !errorMessage.value, ...(errorMessage.value ? { error: errorMessage.value } : {}) };
   }
   return awaitHostJob(startHostJob(name, async () => {
+    if (name === "editorOpen" && background.value) await openEditor();
     const studio = await ensureEditor();
     if (name === "editorOpen") return { open: true, ...await studio.runHostEvent("editorState", { objects: false }) };
     const input = { ...args } as StudioEventInput<StudioEventName>;
@@ -1011,7 +1046,8 @@ for (const [name, definition] of Object.entries(editorEvents) as [EditorEventNam
 
 async function prepareAsset(asset: SceneAsset, signal: AbortSignal): Promise<SceneAsset> {
   if (asset.kind === "primitive" || asset.path) return { ...asset };
-  const existing = document.value.objects.find(object => object.asset.id === asset.id && object.asset.path)?.asset;
+  const existing = partBoundModels(document.value).get(asset.id)
+    ?? document.value.objects.find(object => object.asset.id === asset.id && object.asset.path)?.asset;
   if (existing) return { ...existing };
   const targetFiles = workspace;
   if (!targetFiles) throw new Error("请先选择工作目录");
@@ -1043,6 +1079,7 @@ async function importModel(file: File, signal: AbortSignal): Promise<SceneAsset>
 async function saveAi() {
   if (sceneSave) await sceneSave;
   controller.signal.throwIfAborted();
+  ensureSceneContext();
   return saveScene();
 }
 function saveScene(): Promise<boolean> {
@@ -1064,12 +1101,29 @@ function saveScene(): Promise<boolean> {
   return sceneSave;
 }
 
+function minimizeEditor() {
+  if (!project && editing.value && !disposed) background.value = true;
+}
+function onDialogClosed() {
+  closing.value = false;
+  hidden.value = background.value;
+}
+// 后台任务和排队消息全部结束、窗口已收起后释放 3D 视口；中途返回则继续用原编辑器。
+watch(() => hidden.value && background.value && !editor.value?.backgroundTask && !saving.value, async ready => {
+  if (!ready) return;
+  await nextTick();
+  if (disposed || !background.value || !hidden.value || !editor.value || editor.value.backgroundTask || saving.value) return;
+  backgroundNote.value = editor.value.notice || "后台任务已结束";
+  closeEditor();
+});
 function closeEditor() {
   if (!editing.value || disposed) return;
+  if (editor.value?.backgroundTask) { minimizeEditor(); return; }
   try { editor.value?.flushView(); }
   catch (error) { reportError(error); }
-  closing.value = true;
+  closing.value = !background.value;
   editing.value = false;
+  background.value = hidden.value = false;
   saveAfterClose = true;
   if (!saving.value) void saveScene();
 }
@@ -1110,7 +1164,8 @@ watch(stagePresented, notifyStagePresentation);
 watch(saving, value => { if (!value && saveAfterClose && !disposed) void saveScene(); });
 
 // 宿主保存画布、删除节点前都会等这里：把还在防抖里的场景写进文件，写失败就让宿主的保存也报错。
-nodeEvent.on("save", async () => {
+nodeEvent.on("save", async reason => {
+  if (reason && editor.value?.backgroundTask) throw new Error(reason === "leave" ? "白模预演任务进行中，请完成或停止后再离开项目" : "场景任务进行中，请稍后刷新节点");
   if (!saving.value) editor.value?.flushView();
   await flushSceneWrite();
 });
@@ -1124,7 +1179,7 @@ const upstreamText = ref("");
 nodeEvent.on("input:in", (values: { dataType: string | string[]; value: unknown }[]) => {
   upstreamText.value = values.filter(item => item.dataType === "STRING" && typeof item.value === "string" && item.value.trim()).map(item => (item.value as string).trim()).join("\n\n").slice(0, 8000);
 });
-nodeEvent.on("delete", () => { if (saving.value || agentRunning || publicBusy) throw new Error("场景正在保存或执行Agent任务，请稍后删除节点"); });
+nodeEvent.on("delete", () => { if (saving.value || agentRunning || publicBusy || editor.value?.backgroundTask) throw new Error("场景正在保存或执行任务，请稍后删除节点"); });
 onBeforeUnmount(() => {
   if (stagePresented.value) notifyStagePresentation(false);
   disposed = true;
@@ -1139,6 +1194,7 @@ onBeforeUnmount(() => {
   width: 320px;
   .sceneCover { display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 14px; width: 100%; min-height: 180px; padding: 0; overflow: hidden; border: 0; border-radius: var(--el-border-radius-base); color: var(--el-text-color-secondary); background: var(--el-fill-color-light); cursor: pointer;
     span { font: inherit; font-size: 12px; padding-bottom: 12px; }
+    small { max-width: 90%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
     &:hover { background: var(--el-fill-color); color: var(--el-color-primary); }
     &:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: -2px; }
   }

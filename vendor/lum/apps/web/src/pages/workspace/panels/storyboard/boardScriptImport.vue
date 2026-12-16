@@ -26,8 +26,8 @@
       </div>
       <p v-if="modelError && body.trim()" role="status">暂时无法读取拆镜文本模型：{{ modelError }}</p>
       <p v-if="busy" role="status">正在读取或解析剧本…</p>
-      <p v-if="error" role="alert">{{ error }}</p>
-      <div v-if="draft" class="preview">
+      <p v-if="error || comparison?.error" role="alert">{{ error || comparison?.error }}</p>
+      <div v-if="draft && !comparison?.error" class="preview">
         <h3>导入预览</h3>
         <p v-if="preview" class="assetSummary">{{ project.title }} / {{ episode.name }} · 新增 {{ preview.added }} 镜 · 更新 {{ preview.updated }} 镜</p>
         <fieldset v-if="preview?.conflicts.length" class="conflicts">
@@ -70,7 +70,7 @@
     </div>
     <template #footer>
       <el-button @click="open = false">取消</el-button>
-      <el-button type="primary" :disabled="!draft || busy" @click="apply">{{ draft?.script ? '应用到当前集' : '添加到当前集' }}</el-button>
+      <el-button type="primary" :disabled="!draft || busy || !!comparison?.error" @click="apply">{{ draft?.script ? '应用到当前集' : '添加到当前集' }}</el-button>
     </template>
   </el-dialog>
 </template>
@@ -100,7 +100,7 @@ const props = defineProps<{
   flushNodes: () => Promise<void>;
 }>();
 const emit = defineEmits<{ apply: [draft: BoardImport, update?: ReturnType<typeof planScriptUpdate>] }>();
-const ai = useNodeAi();
+const ai = useNodeAi("导入脚本");
 const models = shallowRef<NodeAiModel[]>([]), modelId = ref(""), modelError = ref("");
 const keyForModel = (model: NodeAiModel) => JSON.stringify([model.providerId, model.modelId]);
 const selectedModel = computed(() => models.value.find(item => keyForModel(item) === modelId.value));
@@ -110,7 +110,12 @@ const body = ref(""), sections = shallowRef<{title: string; text: string}[]>([])
 const draft = shallowRef<BoardImport>(), error = ref(""), busy = ref(false), listing = ref(false);
 const scriptSource = shallowRef<{ node: DocumentNode; path: string; raw: unknown; revision: string }>();
 const useScript = ref<string[]>([]);
-const preview = computed(() => draft.value?.script ? planScriptUpdate(props.episode, draft.value.scenes, new Set(useScript.value)) : undefined);
+const comparison = computed(() => {
+  if (!draft.value?.script) return;
+  try { return { update: planScriptUpdate(props.episode, draft.value.scenes, new Set(useScript.value)) }; }
+  catch (cause) { return { error: describe(cause) }; }
+});
+const preview = computed(() => comparison.value?.update);
 const importNodeLabels = new Map([
   ["remote-scriptNode", ""], ["remote-shotScriptNode", "脚本节点 · "], ["remote-textNode", ""],
   ["remote-frameAnalysisNode", "短剧拆解 · "],
@@ -242,7 +247,7 @@ async function split() {
   finally { if (!controller.signal.aborted) busy.value = false; }
 }
 async function apply() {
-  if (!draft.value || busy.value) return;
+  if (!draft.value || busy.value || comparison.value?.error) return;
   const script = scriptSource.value;
   if (!script) { emit("apply", draft.value); open.value = false; return; }
   const signal = (operation = new AbortController()).signal;
@@ -270,8 +275,9 @@ async function apply() {
 
 <style scoped lang="scss">
 .scriptImport {
-  display: grid; gap: 12px; min-width: 0;
-  label { display: grid; gap: 5px; }
+  display: grid; grid-template-columns: minmax(0,1fr); gap: 12px; min-width: 0; overflow-wrap: anywhere;
+  label { display: grid; grid-template-columns: minmax(0,1fr); gap: 5px; }
+  select,textarea { max-width: 100%; box-sizing: border-box; }
   .sourceTabs, .commands { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
   button, select, textarea { background: var(--el-bg-color); color: inherit; font: inherit; border-radius: 5px; border: 1px solid var(--el-border-color); padding: 7px 10px; min-width: 0; }
   button { cursor: pointer; }
@@ -279,7 +285,7 @@ async function apply() {
   textarea { resize: vertical; }
   [role="alert"] { color: var(--el-color-danger); margin: 0; }
   .preview { max-height: 34vh; overflow: auto; h3 { font-size: 14px; margin: 0 0 8px; } }
-  .conflicts { margin: 0 0 12px; border: 1px solid var(--el-border-color); border-radius: 6px; }
+  .conflicts { margin: 0 0 12px; min-width: 0; border: 1px solid var(--el-border-color); border-radius: 6px; }
   .conflictRow { margin: 8px 0; } .conflictRow p { white-space: pre-wrap; overflow-wrap: anywhere; }
   .conflicts label { display: flex; align-items: baseline; gap: 6px; }
   .assetSummary { margin: 0 0 8px; color: var(--lum-muted); }

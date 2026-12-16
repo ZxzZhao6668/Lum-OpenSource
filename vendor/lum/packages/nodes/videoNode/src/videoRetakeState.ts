@@ -62,7 +62,7 @@ export function validateVideoRetakeRequest(draft: VideoRetakeDraft, model: NodeM
 
 // 在源节点 setup 中调用；context 必须使用与 getWorkspaceFiles 相同的固定目录 FFmpeg。
 export function useVideoRetakeState(parent: GraphNode, sourceHandleId: string, context: Omit<VideoRetakeContext, "files" | "assertCurrent">) {
-  const flow = useVueFlow(), persistence = useNodePersistence(), tools = useNodeToolsContext(), ai = useNodeAi(), nodeFiles = useNodeFiles();
+  const flow = useVueFlow(), persistence = useNodePersistence(), tools = useNodeToolsContext(), ai = useNodeAi("局部重拍"), nodeFiles = useNodeFiles();
   const getCanvasActive = inject("nodeCanvasActive", () => true);
   const openedOn = persistence?.();
   const lifetime = new AbortController();

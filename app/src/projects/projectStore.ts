@@ -49,9 +49,12 @@ export async function getProject(id: string) {
 /** Project selector options without loading manuscript or media payloads. */
 export async function listWritingProjectChoices(includeTrash = false): Promise<Project[]> {
   await initializeProjects();
+  const entries = await catalog.projects.orderBy('openedAt').reverse().toArray();
+  const visible = entries.filter(project => includeTrash || !project.trashedAt);
   const choices: Project[] = [];
-  for (const project of await catalog.projects.orderBy('openedAt').reverse().toArray()) {
-    if (includeTrash || !project.trashedAt) choices.push(await withCurrentProjectName(project));
+  // 保留最近打开顺序，并限制同时打开的项目数据库数量。
+  for (let index = 0; index < visible.length; index += 4) {
+    choices.push(...await Promise.all(visible.slice(index, index + 4).map(withCurrentProjectName)));
   }
   return choices;
 }
@@ -124,15 +127,20 @@ export async function openProject(id: string, view: 'writing' | 'production' | '
   if (view === 'writing') query.set('panel', 'writing');
   location.assign(`/?${query}`);
 }
-export async function renameProject(id: string, name: string) {
+export async function renameProject(id: string, name: string, expectedName?: string) {
   const title = name.trim(); if (!title || title.length > 120) throw Error('项目名称需为 1—120 字');
   await initializeProjects();
   const project = await catalog.projects.get(id); if (!project) throw Error('项目不存在');
+  if (project.trashedAt) throw Error('项目已移入回收站，请先恢复项目');
   const data = new DataDB(projectDatabaseName(id));
   try {
     if (!await Dexie.exists(data.name)) throw Error(`项目“${project.name}”的数据不可用，暂不能重命名，请保留备份后检查浏览器存储。`);
     await data.transaction('rw',data.docs,async()=>{
       const meta = (await data.docs.get('project:meta'))?.payload as Record<string,unknown> | undefined;
+      const currentName = typeof meta?.name === 'string' && meta.name.trim() ? meta.name.trim() : project.name.trim();
+      if (expectedName !== undefined && expectedName.trim() !== currentName && title !== currentName) {
+        throw Error('项目名称已在其他窗口修改，请重新打开项目核对名称后再修改');
+      }
       await data.docs.put({ key:'project:meta',payload:{...meta,name:title,kind:project.kind},updatedAt:Date.now() });
     });
     await catalog.projects.update(id,{name:title});

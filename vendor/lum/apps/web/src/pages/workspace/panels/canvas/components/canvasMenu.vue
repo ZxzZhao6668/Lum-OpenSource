@@ -3,7 +3,7 @@
     <slot name="projectMenu" />
     <el-card class="canvasMenu" shadow="never" :bodyStyle="{ padding: '2px 4px' }">
       <div class="menuContent">
-        <el-input v-model="projectNameDraft" class="workspaceNameInput" :style="{ '--workspaceName': JSON.stringify(projectNameDraft || ' ') }" size="small" :title="directory" :disabled="!workspaceStore.project" aria-label="项目名称"
+        <el-input v-model="projectNameDraft" class="workspaceNameInput" :style="{ '--workspaceName': JSON.stringify(projectNameDraft || ' ') }" size="small" :title="directory" :disabled="!workspaceStore.project" :readonly="workspaceStore.savingName || (!!workspaceStore.embeddedProject && !workspaceStore.embeddedNameEditable)" :maxlength="120" aria-label="项目名称"
           @keydown.stop @keydown.enter="saveProjectName" @keydown.esc.prevent="projectNameDraft = workspaceName" @blur="saveProjectName" />
         <el-divider direction="vertical" />
         <el-popover v-model:visible="canvasListVisible" trigger="click" placement="bottom-start" :width="320" :showArrow="false" :disabled="!directory">
@@ -69,6 +69,7 @@ import { Panel, useVueFlow, type FlowExportObject } from "@vue-flow/core";
 import { ElMessage, ElMessageBox, type DropdownInstance, type FilterNodeMethodFunction, type InputInstance, type LoadFunction, type TreeInstance } from "element-plus";
 import { IconVector, IconCheck, IconChevronDown, IconChevronUp, IconChevronRight, IconDots, IconFolder, IconFolderOpen, IconFolderPlus, IconPlus, IconSearch } from "@tabler/icons-vue";
 import { useWorkspaceStore } from "@/stores/workspace";
+import { embeddedHostOrigin, embeddedProjectId } from "@/lib/embeddedProject";
 import useWorkspaceFiles, { newCanvasKey, type TextSnapshot } from "@/lib/workspaceFiles";
 import { getCanvasAssetDirectories, isCanvasFile } from "@/pages/workspace/canvasFile";
 import { findRemainingCanvas } from "../canvasFiles";
@@ -88,10 +89,16 @@ watch([() => workspaceStore.project?.directory, workspaceName], () => {
   projectNameDraft.value = workspaceName.value;
 }, { immediate: true });
 
-function saveProjectName(event: Event) {
+async function saveProjectName(event: Event) {
   if (event instanceof KeyboardEvent && event.isComposing) return;
   const project = workspaceStore.project;
-  if (project) workspaceStore.renameProject(project.directory, projectNameDraft.value);
+  if (!project || workspaceStore.savingName) return;
+  try {
+    await workspaceStore.saveProjectName(project.directory, projectNameDraft.value, embeddedHostOrigin(), workspaceStore.embeddedProject ? embeddedProjectId() : "");
+  } catch (error) {
+    ElMessage.error(errorMessage(error, "修改项目名称失败"));
+  }
+  if (project.directory !== workspaceStore.project?.directory) return;
   projectNameDraft.value = workspaceName.value;
 }
 
@@ -327,7 +334,7 @@ watch(() => props.directory, async (directory, _previous, onCleanup) => {
 }, { immediate: true });
 
 function errorMessage(err: unknown, fallback: string) {
-  return axios.isAxiosError<{ message?: string }>(err) ? err.response?.data.message || fallback : err instanceof Error ? err.message : fallback;
+  return axios.isAxiosError<{ message?: string }>(err) ? err.response?.data?.message || fallback : err instanceof Error ? err.message : fallback;
 }
 
 function peekCanvases() {

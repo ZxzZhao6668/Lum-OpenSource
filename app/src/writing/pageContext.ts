@@ -22,7 +22,15 @@ export async function writingPageContext(episodeId = "ep_001") {
   if(page.id==='13-beats')content={episodeId,beats:await loadDoc(`beats:${episodeId}`)??[]};
   if(page.id==='05-scenes')content={scenes:(await loadDoc<{id:string;type:string;text:string}[]>(`script:${episodeId}`))?.filter(block=>block.type==='scene'),notes:await loadDoc(`scene:desc:${episodeId}`)};
   if (page.id === '09-worldview') {const world=await readWorldview();content={overview:world.overview,entries:world.entries.filter(e=>e.status==='canon'),note:'默认只带已确认设定；要检查待定想法，请用 readEntities worldview 分页读取。'};}
-  if (page.id === '03-outline') content = await loadDoc(page.overview ? 'episode:ep_001' : `outline:${episodeId}`);
+  if (page.id === '03-outline') {
+    if (page.overview) {
+      const index = await loadDoc<Record<string,unknown>>('episode:ep_001');
+      if (index) {
+        const {archived:_, ...active} = index;
+        content = active;
+      }
+    } else content = await loadDoc(`outline:${episodeId}`);
+  }
   if (page.id === '04-storyboard') {
     const shots = await loadDoc<Array<Record<string, unknown>>>(`storyboard:${episodeId}`);
     content = (shots || []).map(shot => Object.fromEntries(['id','no','sceneId','type','angle','movement','lens','desc','duration','entityIds','staging','notes'].filter(key => key in shot).map(key => [key, shot[key]])));

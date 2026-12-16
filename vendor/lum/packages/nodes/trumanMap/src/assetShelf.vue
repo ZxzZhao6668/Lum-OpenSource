@@ -1,32 +1,46 @@
 <template>
   <section class="assetShelf" aria-label="素材库" @dragstart.prevent @pointermove="moveAssetDrag" @pointerup="finishAssetDrag" @pointercancel="cancelAssetDrag">
     <header class="shelfHeader">
-      <h2>{{ selecting ? '选择笔刷素材' : '添加素材' }}</h2>
-      <el-button v-if="!selecting" size="small" :disabled="disabled" title="导入不超过 50 MB 的自包含 GLB" @click="fileInput?.click()"><icon-upload :size="15" />导入 GLB</el-button>
+      <h2>{{ selecting ? '选择笔刷素材' : replaceCount ? '替换所选 ' + replaceCount + ' 件' : '添加素材' }}</h2>
+      <el-button v-if="replaceCount" size="small" @click="emit('cancelReplace')">取消替换</el-button>
+      <el-button v-else-if="!selecting" size="small" :disabled="disabled" title="导入不超过 50 MB 的自包含 GLB" @click="fileInput?.click()"><icon-upload :size="15" />导入 GLB</el-button>
       <input ref="fileInput" class="fileInput" type="file" accept=".glb,model/gltf-binary" @change="importAsset" />
     </header>
+    <div ref="shelfBody" class="shelfBody">
     <div class="searchRow">
-      <label class="searchField"><icon-search :size="15" /><input v-model="search" type="search" placeholder="搜索主素材" aria-label="搜索主素材" /></label>
+      <label class="searchField"><icon-search :size="15" /><input v-model="search" type="search" :placeholder="setsMode ? '搜索整套景' : '搜索主素材'" :aria-label="setsMode ? '搜索整套景' : '搜索主素材'" /></label>
     </div>
     <div class="assetFilters">
-      <label><span>分类</span><select v-model="categoryChoice" :disabled="disabled" aria-label="素材分类"><option v-for="item in categories" :key="item" :value="item">{{ item === '全部' ? '全部分类' : item }}</option><option v-if="!selecting" value="整套景">整套景</option><option v-if="recentIds.length" value="最近用过">最近用过</option></select></label>
+      <label><span>分类</span><select v-model="categoryChoice" :disabled="disabled" aria-label="素材分类"><option v-for="item in categories" :key="item" :value="item">{{ item === '全部' ? '全部分类' : item }}</option><option value="近景精模">近景精模</option><option v-if="!selecting && !replaceCount" value="整套景">整套景</option><option v-if="recentIds.length" value="最近用过">最近用过</option></select></label>
       <label><span>题材</span><select v-model="theme" :disabled="disabled || category === '基础' || setsMode" aria-label="素材题材"><option value="">全部题材</option><option v-for="item in assetThemes" :key="item" :value="item">{{ item }}</option></select></label>
       <label><span>类型</span><select v-model="itemType" :disabled="disabled || category === '基础' || setsMode" aria-label="物品类型"><option value="">全部类型</option><option v-for="item in assetItemTypes" :key="item" :value="item">{{ item }}</option></select></label>
     </div>
+    <div v-if="detailMode && !selecting" class="detailTools">
+      <label>全场精度
+        <select :value="detail ?? '自动'" :disabled="disabled" @change="emit('changeDetail', ($event.target as HTMLSelectElement).value as ModelDetail)">
+          <option v-for="level in modelDetails" :key="level" :value="level">{{ level }}</option>
+        </select>
+      </label>
+      <span>{{ !detail || detail === '自动' ? '按画面占比选档，运镜时保持细节稳定' : '已锁定' + detail + '精度，预演和导出同步' }}</span>
+    </div>
+    <div v-if="setsMode && edgeTarget" class="edgeTools">
+      <label><span>补景密度</span><select v-model="edgeDensity" :disabled="disabled"><option :value="1">稀疏</option><option :value="2">适中</option><option :value="3">丰富</option></select></label>
+      <button type="button" :disabled="disabled" title="沿建筑外缘补充草石，中式建筑另配生活器物。避让已有陈设和走位，可撤销。" @click="emit('dressEdges', edgeDensity)">给{{ edgeTarget }}补景</button>
+    </div>
     <div class="libraryHeading">
       <span :title="setsMode ? undefined : `${filteredAssets.length.toLocaleString()} 个主素材，另含 ${(assetTotal - filteredAssets.length).toLocaleString()} 个款式与状态`">{{ setsMode ? `${filteredSets.length} 套整套景` : `${assetTotal.toLocaleString()} 个素材` }}</span>
-      <span>{{ setsMode ? '点击放到视野附近的空地' : selecting ? `已选 ${selectedIds?.length ?? 0} 种 · 点击多选` : '点击添加 · 拖入放置' }}</span>
+      <span>{{ setsMode ? '点击放到视野附近的空地' : selecting ? `已选 ${selectedIds?.length ?? 0} 种 · 点击多选` : replaceCount ? '点击素材替换，保留位置和朝向' : '点击添加 · 拖入放置' }}</span>
     </div>
     <div ref="assetContent" class="assetContent">
       <div v-if="fileError" class="libraryNotice" role="alert"><p>{{ fileError }}</p></div>
       <div v-if="setsMode" class="setGrid">
-        <button v-for="template in filteredSets" :key="template.id" type="button" class="setCard" :disabled="disabled" :title="`在视野附近的空地搭好整套${template.name}，每件都可再改`" @click="emit('addSet', template.id)"><strong>{{ template.name }}</strong><span>{{ template.genre }} · 约{{ template.half[0] * 2 }}×{{ template.half[1] * 2 }}米</span></button>
+        <button v-for="template in filteredSets" :key="template.id" type="button" class="setCard" :disabled="disabled" :title="`在视野附近的空地搭好整套${template.name}，每件都可再改`" @click="emit('addSet', template.id)"><strong>{{ template.name }}</strong><span>{{ template.genre }} · 约{{ template.half[0] * 2 }}×{{ template.half[1] * 2 }}米</span><span v-if="template.shot">空场附{{ template.shot.name }}</span></button>
       </div>
       <div v-else class="assetGrid">
         <template v-for="(row, rowIndex) in assetRows" :key="rowIndex">
           <div class="assetRow" :style="{ gridTemplateColumns: `repeat(${columnCount}, minmax(0, 1fr))` }">
             <article v-for="asset in row" :key="asset.id" class="assetCard" :class="{ expanded: expandedAsset?.id === asset.id }">
-              <button type="button" class="assetMain" :class="{ selected: selecting && selectedIdSet.has(asset.id), selecting }" :disabled="disabled" draggable="false" :aria-pressed="selecting ? selectedIdSet.has(asset.id) : undefined" :title="selecting ? `${asset.name} · 点击${selectedIdSet.has(asset.id) ? '取消选择' : '加入笔刷'}` : `${asset.name} · 点击添加或拖入场景`" @click="addAsset(asset, $event)" @pointerdown="startAssetDrag($event, asset)">
+              <button type="button" class="assetMain" :class="{ selected: selecting && selectedIdSet.has(asset.id), selecting: selecting || replaceCount }" :disabled="disabled" draggable="false" :aria-pressed="selecting ? selectedIdSet.has(asset.id) : undefined" :title="selecting ? `${asset.name} · 点击${selectedIdSet.has(asset.id) ? '取消选择' : '加入笔刷'}` : replaceCount ? `${asset.name} · 点击替换` : `${asset.name} · 点击添加或拖入场景`" @click="addAsset(asset, $event)" @pointerdown="startAssetDrag($event, asset)">
                 <assetThumbnail :asset="asset" :loadModel="loadModel" />
                 <span v-if="selecting" class="selectionMark" aria-hidden="true"><icon-check v-if="selectedIdSet.has(asset.id)" :size="12" /></span>
                 <span class="assetName">{{ asset.name }}</span>
@@ -42,7 +56,7 @@
               <label v-if="derivativeVariants.length"><span>款式</span><select v-model="derivativeVariant" :disabled="disabled" aria-label="衍生款式"><option value="">全部款式</option><option v-for="variant in derivativeVariants" :key="variant" :value="variant">{{ variantName(variant) }}</option></select></label>
             </div>
             <div class="derivativeGrid" :style="{ gridTemplateColumns: `repeat(${columnCount}, minmax(0, 1fr))` }">
-              <button v-for="asset in visibleDerivatives" :key="asset.id" type="button" class="derivativeCard" :class="{ selected: selecting && selectedIdSet.has(asset.id), selecting }" :disabled="disabled" draggable="false" :aria-pressed="selecting ? selectedIdSet.has(asset.id) : undefined" :title="selecting ? `${asset.name} · 点击${selectedIdSet.has(asset.id) ? '取消选择' : '加入笔刷'}` : `${asset.name} · 点击添加或拖入场景`" @click="addAsset(asset, $event)" @pointerdown="startAssetDrag($event, asset)">
+              <button v-for="asset in visibleDerivatives" :key="asset.id" type="button" class="derivativeCard" :class="{ selected: selecting && selectedIdSet.has(asset.id), selecting: selecting || replaceCount }" :disabled="disabled" draggable="false" :aria-pressed="selecting ? selectedIdSet.has(asset.id) : undefined" :title="selecting ? `${asset.name} · 点击${selectedIdSet.has(asset.id) ? '取消选择' : '加入笔刷'}` : replaceCount ? `${asset.name} · 点击替换` : `${asset.name} · 点击添加或拖入场景`" @click="addAsset(asset, $event)" @pointerdown="startAssetDrag($event, asset)">
                 <span v-if="selecting" class="selectionMark" aria-hidden="true"><icon-check v-if="selectedIdSet.has(asset.id)" :size="12" /></span>
                 <assetThumbnail :asset="asset" :loadModel="loadModel" /><span>{{ asset.recipe ? `${asset.state || '原始'} · ${variantName(asset.recipe.variant)}` : asset.name }}</span>
               </button>
@@ -59,6 +73,7 @@
       <label><input type="number" :value="assetPage" min="1" :max="assetPageCount" step="1" :disabled="disabled" aria-label="素材页码" @change="changeAssetPage" /><span>/ {{ assetPageCount }}</span></label>
       <button type="button" :disabled="disabled || assetPage === assetPageCount" @click="assetPage++">下一页</button>
     </nav>
+    </div>
   </section>
 </template>
 
@@ -68,7 +83,8 @@ import { ElButton } from "element-plus";
 import { IconCheck, IconChevronDown, IconSearch, IconUpload, IconX } from "@tabler/icons-vue";
 import assetThumbnail from "./assetThumbnail.vue";
 import { builtinAssets } from "./assetLibrary";
-import { assetThemes, assetStates, assetItemTypes, type AssetCategory, type AssetTheme, type AssetState, type AssetItemType, type SceneAsset } from "./sceneDocument";
+import { isDetailAsset } from "./detailCatalog";
+import { modelDetails, type ModelDetail, assetThemes, assetStates, assetItemTypes, type AssetCategory, type AssetTheme, type AssetState, type AssetItemType, type SceneAsset } from "./sceneDocument";
 import { getAssetItemType } from "./assetMetadata";
 import { setTemplates } from "./setTemplates";
 import { sameJson } from "./sameJson";
@@ -76,14 +92,19 @@ import { countAssetDerivatives, getAssetDerivatives, getAssetSearchText, hasAsse
 
 const props = defineProps<{
   localAssets?: SceneAsset[];
+  detail?: ModelDetail;
+  replaceCount?: number;
   loadModel?: (asset: SceneAsset) => Promise<ArrayBuffer>;
   disabled?: boolean;
   selectedIds?: string[];
+  edgeTarget?: string;
 }>();
-const emit = defineEmits<{ addSet: [templateId: string]; add: [asset: SceneAsset]; select: [asset: SceneAsset]; import: [file: File]; assetsLoaded: [assets: SceneAsset[]]; assetDragStart: [asset: SceneAsset]; assetDragMove: [x: number, y: number]; assetDrop: [x: number, y: number]; assetDragCancel: [] }>();
+const emit = defineEmits<{ cancelReplace: []; changeDetail: [detail: ModelDetail]; dressEdges: [density: 1 | 2 | 3]; addSet: [templateId: string]; add: [asset: SceneAsset]; select: [asset: SceneAsset]; import: [file: File]; assetsLoaded: [assets: SceneAsset[]]; assetDragStart: [asset: SceneAsset]; assetDragMove: [x: number, y: number]; assetDrop: [x: number, y: number]; assetDragCancel: [] }>();
+const edgeDensity = ref<1 | 2 | 3>(2);
 const selecting = computed(() => props.selectedIds !== undefined);
 const selectedIdSet = computed(() => new Set(props.selectedIds));
 const fileInput = ref<HTMLInputElement>();
+const shelfBody = ref<HTMLElement>();
 const assetContent = ref<HTMLElement>();
 const search = ref("");
 const category = ref<AssetCategory>("全部");
@@ -96,8 +117,18 @@ function rememberAsset(asset: SceneAsset) {
   recentIds.value = [asset.id, ...recentIds.value.filter(id => id !== asset.id)].slice(0, 24);
   try { localStorage.setItem("trumanMap.recentAssets", JSON.stringify(recentIds.value)); } catch { /* 存不下就只在本次生效 */ }
 }
-const categoryChoice = computed({ get: () => setsMode.value ? "整套景" : recentMode.value ? "最近用过" : category.value, set: (value: string) => { setsMode.value = value === "整套景"; recentMode.value = value === "最近用过"; if (!setsMode.value && !recentMode.value) category.value = value as AssetCategory; else if (recentMode.value) category.value = "全部" as AssetCategory; } });
-const filteredSets = computed(() => { const query = search.value.trim(); return setTemplates.filter(template => !query || (template.name + template.genre).includes(query)); });
+const detailMode = ref(false);
+const categoryChoice = computed({
+  get: () => setsMode.value ? "整套景" : recentMode.value ? "最近用过" : detailMode.value ? "近景精模" : category.value,
+  set(value: string) {
+    setsMode.value = value === "整套景";
+    recentMode.value = value === "最近用过";
+    detailMode.value = value === "近景精模";
+    if (!setsMode.value) category.value = recentMode.value || detailMode.value ? "全部" : value as AssetCategory;
+    if (detailMode.value) { theme.value = ""; itemType.value = ""; }
+  },
+});
+const filteredSets = computed(() => { const query = search.value.trim(); return setTemplates.filter(template => !query || (template.name + template.genre + (template.shot?.name ?? "")).includes(query)); });
 const theme = ref<AssetTheme | "">("");
 const itemType = ref<AssetItemType | "">("");
 const categories: AssetCategory[] = ["全部", "基础", "自然", "道具", "建筑", "本地", "生成"];
@@ -127,7 +158,7 @@ const filteredAssets = computed(() => {
   const query = search.value.trim().toLocaleLowerCase();
   const tokens = query.split(/\s+/).filter(Boolean);
   if (recentMode.value) { const byId = new Map(allAssets.value.map(asset => [asset.id, asset])); return recentIds.value.map(id => byId.get(id)).filter((asset): asset is SceneAsset => !!asset && (!tokens.length || tokens.every(token => matchesSearchToken(getAssetSearchText(asset), token)))); }
-  const matched = allAssets.value.filter(asset => matchesAssetFilters(asset, { category: category.value, theme: theme.value, itemType: itemType.value }) && (!tokens.length || (text => tokens.every(token => matchesSearchToken(text, token)))(getAssetSearchText(asset))));
+  const matched = allAssets.value.filter(asset => (!detailMode.value || isDetailAsset(asset)) && matchesAssetFilters(asset, { category: category.value, theme: theme.value, itemType: itemType.value }) && (!tokens.length || (text => tokens.every(token => matchesSearchToken(text, token)))(getAssetSearchText(asset))));
   if (!tokens.length) return matched;
   const tier = (asset: SceneAsset) => { const name = asset.name.toLocaleLowerCase(); return name === query ? 0 : tokens.some(token => name.includes(token)) ? 1 : 2; };
   return matched.map((asset, index) => ({ asset, index, tier: tier(asset) })).sort((a, b) => a.tier - b.tier || a.index - b.index).map(item => item.asset);
@@ -155,12 +186,19 @@ const derivativePageCount = computed(() => Math.max(1, Math.ceil(filteredDerivat
 const visibleDerivatives = computed(() => filteredDerivatives.value.slice((derivativePage.value - 1) * derivativePageSize, derivativePage.value * derivativePageSize));
 
 watch(allAssets, assets => emit("assetsLoaded", assets), { immediate: true });
-watch([search, category, theme, itemType], () => { assetPage.value = 1; closeDerivatives(); assetContent.value?.scrollTo({ top: 0 }); });
+watch([search, categoryChoice, theme, itemType], () => { assetPage.value = 1; closeDerivatives(); scrollToFirstAsset(); });
+function scrollToFirstAsset() {
+  shelfBody.value?.scrollTo({ top: 0 });
+  assetContent.value?.scrollTo({ top: 0 });
+}
 watch(assetPageCount, count => { assetPage.value = Math.min(assetPage.value, count); });
-watch(assetPage, () => { closeDerivatives(); assetContent.value?.scrollTo({ top: 0 }); }, { flush: "post" });
+watch(assetPage, () => { closeDerivatives(); scrollToFirstAsset(); }, { flush: "post" });
 watch(category, value => { if (value === "基础") { theme.value = ""; itemType.value = ""; } });
 watch([derivativeState, derivativeVariant], () => { derivativePage.value = 1; });
-watch([() => props.disabled, selecting], ([disabled, choosing]) => { if (disabled || choosing) cancelAssetDrag(); });
+watch([() => props.disabled, selecting, () => props.replaceCount], ([disabled, choosing, replacing]) => {
+  if (disabled || choosing || replacing) cancelAssetDrag();
+  if ((choosing || replacing) && setsMode.value) categoryChoice.value = "全部";
+});
 
 function closeDerivatives() { expandedAsset.value = undefined; derivatives.value = []; }
 function toggleDerivatives(asset: SceneAsset) {
@@ -183,7 +221,7 @@ function changeAssetPage(event: Event) {
 function startAssetDrag(event: PointerEvent, asset: SceneAsset) {
   if (!event.isPrimary || event.button !== 0 || cardPointer) return;
   suppressPointerClick = false;
-  if (props.disabled || selecting.value) return;
+  if (props.disabled || selecting.value || props.replaceCount) return;
   const card = event.currentTarget as HTMLElement;
   cardPointer = { id: event.pointerId, card, asset, x: event.clientX, y: event.clientY, dragging: false };
   card.setPointerCapture(event.pointerId);
@@ -275,6 +313,7 @@ onBeforeUnmount(() => { resizeObserver?.disconnect(); cancelAssetDrag(); });
   color: var(--el-text-color-primary); background: transparent; font: inherit; font-size: 12px; line-height: 1.5;
   * { box-sizing: border-box; }
   h2, p { margin: 0; }
+  .shelfBody { display: flex; flex: 1; min-height: 0; flex-direction: column; overflow: auto; overscroll-behavior: contain; }
   button, input, select { font: inherit; }
   button:not(.el-button) { color: inherit; border: 1px solid transparent; border-radius: var(--ui-radius-small, var(--el-border-radius-small)); background: transparent; cursor: pointer;
     &:hover:not(:disabled) { background: var(--studioHoverBackground, color-mix(in srgb, var(--el-fill-color) 70%, transparent)); }
@@ -297,6 +336,15 @@ onBeforeUnmount(() => { resizeObserver?.disconnect(); cancelAssetDrag(); });
   }
   .assetFilters { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); flex-shrink: 0; gap: 8px; margin: 0 12px 8px;
     > label { display: flex; align-items: center; gap: 5px; min-width: 0; color: var(--el-text-color-secondary); font-size: 11px; > span { flex-shrink: 0; } }
+  }
+  .detailTools {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 0 12px 10px; font-size: 11px;
+    label { display: flex; align-items: center; gap: 6px; white-space: nowrap; color: var(--el-text-color-regular); }
+    span { color: var(--el-text-color-secondary); }
+  }
+  .edgeTools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 12px 10px;
+    label { display: flex; align-items: center; gap: 5px; font-size: 11px; color: var(--el-text-color-secondary); span { flex-shrink: 0; } }
+    button:not(.el-button) { padding: 5px 10px; color: var(--el-color-primary); border-color: var(--studioBorderColor, var(--el-border-color-light)); }
   }
   .libraryHeading { display: flex; align-items: center; justify-content: space-between; flex-shrink: 0; gap: 8px; padding: 0 12px 8px; color: var(--el-text-color-secondary); font-size: 11px;
     > span:first-child { color: var(--el-text-color-regular); font-variant-numeric: tabular-nums; }
@@ -363,6 +411,21 @@ onBeforeUnmount(() => { resizeObserver?.disconnect(); cancelAssetDrag(); });
       input { width: 64px; min-width: 0; min-height: 28px; padding: 3px 5px; border: 1px solid var(--studioBorderColor, var(--el-border-color-light)); border-radius: var(--ui-radius-small, 4px); color: var(--el-text-color-primary); background: var(--studioControlBackground); font-variant-numeric: tabular-nums; }
       > span { white-space: nowrap; }
     }
+  }
+}
+@container assetPanel (max-height: 368px) {
+  .assetShelf .shelfBody {
+    display: block;
+    .assetContent { overflow: visible; }
+    .detailTools span, .libraryHeading span:last-child { display: none; }
+  }
+}
+@container assetPanel (max-width: 420px) {
+  .assetShelf {
+    .assetFilters { gap: 5px; > label > span { display: none; } }
+    .libraryHeading > span:last-child { display: none; }
+    .detailTools > span { display: none; }
+    .shelfHeader { gap: 4px; h2 { font-size: 12px; } }
   }
 }
 @media (max-width: 420px) { .assetShelf .assetFilters { gap: 5px; > label { > span { display: none; } } } }

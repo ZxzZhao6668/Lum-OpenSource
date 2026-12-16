@@ -1,5 +1,6 @@
 import axios from "axios";
 import { onBeforeUnmount, onMounted } from "vue";
+import { startCodexActivity } from "@lum/nodes-scaffold/nodeAi";
 
 const hostOrigins = new Set(["http://localhost:5178", "http://127.0.0.1:5178", "http://127.0.0.1:6178"]);
 const methods = ["ping", "models", "generate", "cancel"];
@@ -166,15 +167,16 @@ async function models(signal?: AbortSignal) {
   });
 }
 
-// ACT: 原版 SSE parser 位于 nodeScaffold 私有函数且 web 无其依赖；两文件边界内
-// 使用有界的 SSE 行解析，兼容 LF/CRLF/CR、多行 data、心跳及跨 chunk UTF-8，不自动重试。
-async function generate(body: Data, signal: AbortSignal, emit: (event: Data) => void) {
+// 写作桥仅转发已校验的 SSE 事件，限制单条及累计长度，断流后不自动重试。
+async function generate(body: Data, signal: AbortSignal, emit: (event: Data) => void, activity?: ReturnType<typeof startCodexActivity>) {
+  activity?.update("connecting");
   const { data, headers } = await axios.post<ReadableStream<Uint8Array>>("/api/ai/generate", body, {
     adapter: "fetch", responseType: "stream", signal,
     headers: { "Content-Type": "application/json", "x-lum-workspace": "1" },
   });
   if (!String(headers["content-type"]).includes("text/event-stream") || !data?.getReader) throw new BridgeError("STREAM_ERROR", "Lum 未返回 SSE 数据流");
   const reader = data.getReader();
+  activity?.update("waiting");
   const decoder = new TextDecoder();
   let buffer = "";
   let lines: string[] = [];
@@ -215,8 +217,10 @@ async function generate(body: Data, signal: AbortSignal, emit: (event: Data) => 
             }
             throw new BridgeError("GENERATION_FAILED", "模型生成失败，请在 Lum 检查模型与配置");
           }
-          if (event.type === "text" || event.type === "reasoning") emit({ type: event.type, delta: text(event.delta) });
-          else if (event.type === "done") {
+          if (event.type === "text" || event.type === "reasoning") {
+            activity?.update(event.type === "text" ? "writing" : "reasoning");
+            emit({ type: event.type, delta: text(event.delta) });
+          } else if (event.type === "done") {
             json(event.message);
             const result = message(event.message);
             if (result.role !== "assistant" || !["stop", "length", "toolUse"].includes(String(result.stopReason))) throw new BridgeError("STREAM_ERROR", "模型未正常完成本轮生成");
@@ -257,6 +261,8 @@ export default function useWritingBridge() {
     active.add(key);
     let requestId: string | undefined;
     let controller: AbortController | undefined;
+    let activity: ReturnType<typeof startCodexActivity> | undefined;
+    let expiry: ReturnType<typeof setTimeout> | undefined;
     try {
       json(input);
       fields(record(input), ["type", "id", "method", "params"]);
@@ -287,11 +293,17 @@ export default function useWritingBridge() {
         controller = new AbortController();
         requests.set(targetId, { controller, origin: event.origin });
         submitted.add(targetId);
+        if (providerId === "lum-codex") {
+          activity = startCodexActivity("text", "写作");
+          controller.signal.addEventListener("abort", activity.finish, { once: true });
+          // 与宿主写作请求的等待期限一致，只移除失联的进度，不触发重投。
+          expiry = setTimeout(activity.finish, 240000);
+        }
         const available = await models(controller.signal);
         controller.signal.throwIfAborted();
         if (!available.some(model => model.providerId === providerId && model.modelId === modelId)) throw new BridgeError("MODEL_NOT_FOUND", "所选文本模型不在原版可用列表，请刷新模型列表");
         const streamRequestId = requestId;
-        result = await generate(body, controller.signal, data => emit(streamRequestId, data));
+        result = await generate(body, controller.signal, data => emit(streamRequestId, data), activity);
       } else throw new BridgeError("METHOD_NOT_FOUND", "不支持的 writing 方法");
       reply({ ok: true, result });
     } catch (cause) {
@@ -302,6 +314,11 @@ export default function useWritingBridge() {
       if (requestId) emit(requestId, { type: "error", message: error.message });
       reply({ ok: false, error });
     } finally {
+      clearTimeout(expiry);
+      if (activity) {
+        controller?.signal.removeEventListener("abort", activity.finish);
+        activity.finish();
+      }
       if (requestId) requests.delete(requestId.toLowerCase());
       active.delete(key);
     }

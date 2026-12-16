@@ -239,6 +239,7 @@ export function createStaticSceneBatches(scene: Scene, objects: Group) {
       soloQueue.add(root);
     },
     needsWind(root: Object3D) { return weatherSources.has(root); },
+    activeProxy(root: Group) { return soloHidden.has(root) ? solos.get(root) ?? undefined : undefined; },
     remove,
     render,
     dispose() {

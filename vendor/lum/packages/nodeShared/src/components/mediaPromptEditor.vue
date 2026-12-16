@@ -48,7 +48,7 @@ import codexThinking from "./codexThinking.vue";
 const props = withDefaults(defineProps<{input?: VideoPromptContext; error?: string; disabled?: boolean; kind?: "image" | "video"}>(), {kind: "video"});
 const state = defineModel<VideoPromptAnalysisState>({required: true});
 const emit = defineEmits<{apply: [prompt: string]}>();
-const ai = useNodeAi();
+const ai = useNodeAi("提示词编辑");
 const models = shallowRef<NodeAiModel[]>([]), loading = ref(false), busy = ref(false), status = ref("");
 const selectedModel = computed(() => models.value.find(model => JSON.stringify([model.providerId, model.modelId]) === state.value.model));
 let controller: AbortController | undefined;

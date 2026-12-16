@@ -4,6 +4,7 @@ import type { useFilmMemory } from "@lum/node-shared/useFilmMemory";
 import { cameraDirectionText, cameraGuideText, type CameraDirection } from "./boardCameraDirection";
 import { adoptedRecord, assetReferences, belongsToCharacterSheet, type AssetEntry, type AssetMedia, type AssetRecord, type AssetReference, type CameraCapture } from "./boardAssetCatalog";
 import type { ArtStyleId } from "@lum/node-shared/artStyle";
+import { isSceneImage } from "@lum/node-shared/sceneStage";
 import { boardArt, type BoardProject } from "./boardProject";
 
 function isStudioAsset(entry: AssetEntry) {
@@ -113,6 +114,13 @@ export function assetReferenceSources(project: BoardProject, entry: AssetEntry, 
   return sources;
 }
 
+export function stageGuide(project: BoardProject, entry: AssetEntry) {
+  if (entry.kind !== "camera" || project.canvasStage?.mode !== "precise") return;
+  const guide = project.canvasStage.guides?.[entry.id];
+  if (guide && !isSceneImage(guide)) throw Error("机位的白模构图图像已失效，请重新选择。");
+  return guide;
+}
+
 export function assetGenerationInput(project: BoardProject, entry: AssetEntry, purpose: "draft" | "image" = "draft", model?: NodeMediaModel, override?: ArtStyleId) {
   const parent = project.assetCatalog?.find(item => item.id === entry.parentId);
   const adoptedParent = adoptedRecord(parent);
@@ -170,6 +178,12 @@ export function assetGenerationInput(project: BoardProject, entry: AssetEntry, p
     if (entry.kind === "scene") lines.push("剧本、参考图和风格描述用于还原实际地点、建筑、时代、材质与光照。屋顶、墙体与取景方式遵循开头对应的总览规则。全幅只输出一张连续空间画面。");
   }
   for (const { path, mimeType } of assetReferences(entry)) refs.push({ path, mimeType });
+  const guide = stageGuide(project, entry);
+  if (guide) {
+    let position = refs.findIndex(image => guide.path === image.path) + 1;
+    if (!position) position = refs.push({ path: guide.path, mimeType: guide.mimeType });
+    lines.push("第 " + position + " 张是本机位的白模构图参考。保持其地平线、透视、主体比例、遮挡和前中后景位置。仅使用空间关系，材质、建筑细节和光线依据图 1 与本镜要求还原，移除白模质感、辅助线及界面标记。");
+  }
   const uses = referenceUsePrompt(assetReferenceSources(project, entry, model), entry.referenceUses);
   if (uses) {
     lines.push(uses);
@@ -221,7 +235,7 @@ export function fitsBoardImageRatio(value: string, ratio: string) {
   return height > 0 && Math.abs(width / height / target - 1) <= 0.02;
 }
 
-export function assetImageOptions(entry: AssetEntry, model: NodeMediaModel): { ratios: string[]; sizes: string[]; defaultRatio?: string } {
+export function assetImageOptions(entry: AssetEntry, model: NodeMediaModel, stageRatio?: string): { ratios: string[]; sizes: string[]; defaultRatio?: string } {
   const sizes = [...new Set(model.imageSizes)];
   if (isStudioAsset(entry)) {
     const ratio = characterSheetRatio(entry);
@@ -229,9 +243,10 @@ export function assetImageOptions(entry: AssetEntry, model: NodeMediaModel): { r
     const supported = model.imageRatios?.length ? model.imageRatios.includes(ratio) : !sizes.length || compatibleSizes.length > 0;
     return { ratios: supported ? [ratio] : [], sizes: compatibleSizes, defaultRatio: supported ? ratio : undefined };
   }
-  const preferred = ["16:9", "3:2", "4:3"];
+  const sceneCamera = entry.kind === "camera" && stageRatio;
+  const preferred = sceneCamera ? [sceneCamera, "16:9", "3:2", "4:3"] : ["16:9", "3:2", "4:3"];
   const available = model.imageRatios?.length ? model.imageRatios : preferred;
-  const useLandscape = entry.kind !== "prop";
+  const useLandscape = entry.kind !== "prop" && !sceneCamera;
   const ratios = [...new Set(useLandscape ? available.filter(value => isLandscapeRatio(value) || value.toLowerCase() === "auto") : available)];
   const defaultRatio = preferred.find(value => ratios.includes(value)) ??
     (useLandscape ? ratios.find(isLandscapeRatio) : undefined) ?? ratios[0];
@@ -244,7 +259,7 @@ export function createAssetImageRequest(project: BoardProject, entry: AssetEntry
   if (portrait && supportsImageInputs(model, refs.length + 1)) refs.push(portrait);
   if (!supportsImageInputs(model, refs.length)) throw new Error(`所选模型不支持本次的 ${refs.length} 张参考图，请减少参考图或更换模型`);
 
-  const { ratios, sizes, defaultRatio } = assetImageOptions(entry, model);
+  const { ratios, sizes, defaultRatio } = assetImageOptions(entry, model, project.canvasStage ? project.ratio : undefined);
   const ratio = settings.ratio || defaultRatio;
   const fixedSizesOnly = isStudioAsset(entry) && !model.imageRatios?.length && sizes.every(value => pixelDimensions.test(value.trim()));
   const size = settings.size || (fixedSizesOnly ? sizes[0] : undefined);
@@ -255,6 +270,7 @@ export function createAssetImageRequest(project: BoardProject, entry: AssetEntry
     throw new Error("片场生图需要支持横幅的图片模型");
   }
   if (!ratios.includes(ratio)) throw new Error("所选模型不支持当前画面比例");
+  if (project.canvasStage && entry.kind === "camera" && size && !fitsBoardImageRatio(size, ratio)) throw new Error("所选分辨率与机位画幅不符，请调整分辨率或画幅。");
   if (size && !sizes.includes(size)) throw new Error("所选模型不支持当前图片分辨率");
   return { directory, providerId: model.providerId, modelId: model.modelId, outputDirectory: "assets/storyboardRefs",
     prompt, images: refs, ratio, ...(size ? { size } : {}) };

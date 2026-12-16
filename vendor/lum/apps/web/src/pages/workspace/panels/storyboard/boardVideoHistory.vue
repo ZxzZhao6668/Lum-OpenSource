@@ -21,7 +21,7 @@
             <span class="play"><icon-player-play-filled :size="15" /></span>
             <span v-if="version.id === video.adoptedId" class="adoptedMark" aria-label="已采用"><icon-check :size="13" /></span>
           </button>
-          <span v-else class="status" :class="{ failed: version.state === 'failed' }">{{ stateLabels[version.state] }}</span>
+          <span v-else class="status" :class="{ failed: version.state === 'failed' }">{{ stateLabels[visibleMediaState(version.state, tracking.has(version.id))] }}</span>
           <button class="star" type="button" :aria-pressed="!!version.favorite" :aria-label="(version.favorite ? '取消收藏 ' : '收藏 ') + label"
             :disabled="favoriting || removing" @click="favorite(version)"><component :is="version.favorite ? IconStarFilled : IconStar" :size="14" /></button>
         </div>
@@ -71,10 +71,11 @@ import useWorkspaceFiles from "@/lib/workspaceFiles";
 import { isBoardAssetPath, type BoardShot, type BoardAsset } from "./boardProject";
 import boardVideoReview from "./boardVideoReview.vue";
 import type { BoardVideoState, BoardVideoVersion } from "./boardVideoModel";
+import { visibleMediaState } from "./boardFrameJobs";
 
 const props = defineProps<{
   video: BoardVideoState; directory: string; busy: boolean; adopting: boolean; actionError: string; persist: () => Promise<void>;
-  shot: BoardShot; previousShot?: BoardShot; assets: BoardAsset[]; referenceIds: string[];
+  shot: BoardShot; previousShot?: BoardShot; assets: BoardAsset[]; referenceIds: string[]; tracking: ReadonlySet<string>;
 }>();
 const player = ref<InstanceType<typeof videoPlayer>>();
 const emit = defineEmits<{ adopt: [version: BoardVideoVersion]; recover: [version: BoardVideoVersion] }>();

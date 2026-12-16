@@ -64,7 +64,7 @@
       <button type="button" :disabled="!!busy" @click="imagePicker='reference'">＋ 参考图</button>
       <button type="button" :disabled="!!busy" @click="directAsset(adoptedImage ?? references[0])">视觉导演 · {{ art.name }}</button>
       <slot name="agent">
-        <button :disabled="!!busy || (entry.kind==='camera' && !captureValid)" @click="writePrompt">{{ busy==='text'?'正在分析…':'AI 写提示词' }}</button>
+        <button :disabled="!!busy || (entry.kind==='camera' && !captureValid)" @click="writePrompt">{{ busy==='text'?'正在分析…':stageShots?.length && entry.kind==='scene' ? '按脚本写场景提示词' : 'AI 写提示词' }}</button>
       </slot>
     </div>
     <div v-if="references.length" class="referenceList" aria-label="已添加的参考图">
@@ -98,7 +98,7 @@
       </select>
     </label>
     <small v-if="unsupportedSheet" role="status">当前图片模型不支持 {{ characterSheetRatio(entry) }}，请选择其他生图模型。</small>
-    <small v-if="unsupportedCameraRefs" role="status">当前模型无法同时使用机位定位图和这 {{ references.length }} 张参考图，请减少参考图或更换图片模型。</small>
+    <small v-if="unsupportedCameraRefs" role="status">当前模型无法同时使用机位定位图和这 {{ extraImages }} 张参考图，请减少参考图或更换图片模型。</small>
     <boardImagePrompt :prepare="prepareAssetImage" />
     <div class="row mainActions"><label class="sizeChoice">分辨率
         <select v-model="imageSize" :disabled="!!busy || !imageOptions?.sizes.length">
@@ -111,7 +111,7 @@
       <button type="button" :disabled="!!busy" @click="imagePicker='result'">从画布导入</button>
       <button v-if="adoptedImage && addBoardImage" type="button" :disabled="placingImage" @click="placeImage(adoptedImage)">放入画布</button>
       <input ref="resultInput" hidden type="file" accept="image/*" @change="attach($event,'result')" />
-      <button v-if="adoptedRecord(entry)?.ids.length" @click="emit('reference',entry)">引用到本镜</button></div>
+      <button v-if="!stageShots && adoptedRecord(entry)?.ids.length" @click="emit('reference',entry)">引用到本镜</button></div>
     <boardImagePicker v-if="imagePicker" :directory="directory" :entryName="entry.name" :entryKind="entry.kind" :listCanvasImages="listCanvasImages"
       :referenceProject="imagePicker==='reference' ? project : undefined"
       :orientation="imagePicker==='result' && entry.kind==='character' ? entry.sheetOrientation ?? 'landscape' : undefined"
@@ -130,7 +130,7 @@
         <strong v-if="record.id===entry.adopted">✓ 已采用</strong>
         <button v-else-if="record.state==='ready'" @click="adopt(record)">采用</button>
         <button v-if="record.state==='ready' && image && record.id!==entry.adopted && addBoardImage" type="button" :disabled="placingImage" @click="placeImage(image)">放入画布</button>
-        <button v-if="record.state==='pending'" :disabled="!!busy" @click="generate(record)">查询生成结果</button>
+        <button v-if="record.state==='pending'" :disabled="!!busy || assetJobs.isTracking(record.id)" @click="generate(record)">{{ assetJobs.isTracking(record.id) ? "正在等待结果…" : "查询生成结果" }}</button>
         <span v-if="record.state==='failed'">生成失败</span></div><small v-if="record.message">{{ record.message }}</small>
     </div>
     <boardCameraCapture v-if="captureOpen && overview?.image" :key="overview.id + ':' + overview.image.path" :directory="directory" :overview="overview" :previous="entry.capture"
@@ -174,10 +174,11 @@ import { adoptedRecord, assetReferences, belongsToCharacterSheet, entryLabels, g
 import { finishAssetRecord, useAssetJobs } from "./boardAssetJobs";
 import { assetGenerationInput, assetImageOptions, assetReferenceSources, cameraReferenceNames, cameraViewGuidance, characterSheetRatio, createAssetImageRequest, replaceCameraMentions, sceneOverviewGuidance, supportsCameraGuide, supportsImageInputs } from "./boardAssetRequest";
 import { boardArt, type BoardProject, type BoardShot } from "./boardProject";
+import type { SceneShot } from "@lum/node-shared/sceneStage";
 
-const props=defineProps<{entry:AssetEntry;parent?:AssetEntry;recordId?:string;project:BoardProject;shot:BoardShot;directory:string;listCanvasImages:ListCanvasImages;persist:()=>Promise<void>}>();
+const props=defineProps<{entry:AssetEntry;parent?:AssetEntry;recordId?:string;project:BoardProject;shot:BoardShot;directory:string;listCanvasImages:ListCanvasImages;persist:()=>Promise<void>;stageShots?:SceneShot[]}>();
 const emit=defineEmits<{close:[];preview:[media:AssetMedia];reference:[item:AssetEntry];chooseCamera:[scene:AssetEntry]}>();
-const files=useWorkspaceFiles(props.directory), ai=useNodeAi();
+const files=useWorkspaceFiles(props.directory), ai=useNodeAi("资产编辑");
 const assetJobs=useAssetJobs();
 const film = useFilmMemory();
 const art = computed(() => boardArt(props.project, film.art("asset:" + props.entry.id)));
@@ -213,6 +214,9 @@ const analysisScene = computed(() => {
   }
 });
 const displayNumber = (number: number) => String(number).padStart(2, "0");
+// 工作流片场通常只覆盖剧本的部分镜头。保留原镜号，避免按场内顺序误指到其他镜头。
+const stageNumbers = computed(() => new Map(props.stageShots?.map(shot => [shot.id, shot.number])));
+const shotNumberOf = (shot: BoardShot, index: number) => stageNumbers.value.get(shot.id) ?? index + 1;
 const analysisSceneLabel = computed(() => {
   const scope = analysisScene.value;
   if (!scope) return "";
@@ -220,7 +224,7 @@ const analysisSceneLabel = computed(() => {
     `${displayNumber(scope.sceneNumber)}场`, scope.scene.name].filter(Boolean).join(" · ");
 });
 const analysisShots = computed(() => (analysisScene.value?.scene.shots ?? []).map((shot, index) => ({
-  id: shot.id, label: `${displayNumber(index + 1)}镜 · ${shot.name.trim() || "未命名分镜"}`,
+  id: shot.id, label: `${displayNumber(shotNumberOf(shot, index))}镜 · ${shot.name.trim() || "未命名分镜"}`,
   hasContent: hasCameraShotContent(shot),
 })));
 let analyzedScope: { shotId: string; contextKey: string; suggestions: CameraSuggestion[] } | undefined;
@@ -247,7 +251,12 @@ const imageChoices = computed(() => {
   return choices;
 });
 const imageModelLabel = computed(() => imageChoices.value.find(choice => choice.key === imageKey.value)?.label);
-const canAttach = computed(() => supportsCameraGuide(imageModel.value, references.value.length + 1));
+const extraImages = computed(() => {
+  const stage = props.project.canvasStage;
+  const guide = stage?.mode === "precise" && stage.guides?.[props.entry.id];
+  return references.value.length + Number(!!guide && !references.value.some(item => item.path === guide.path));
+});
+const canAttach = computed(() => supportsCameraGuide(imageModel.value, extraImages.value + 1));
 function setDirection(value?: CameraDirection) {
   const capture = props.entry.capture;
   if (!capture) return;
@@ -255,9 +264,9 @@ function setDirection(value?: CameraDirection) {
   else delete capture.direction;
   draft.value = "";
 }
-const unsupportedCameraRefs = computed(() => props.entry.kind === "camera" && references.value.length > 0 && imageModel.value &&
-  !supportsImageInputs(imageModel.value, references.value.length + 1));
-const imageOptions = computed(() => imageModel.value && assetImageOptions(props.entry, imageModel.value));
+const unsupportedCameraRefs = computed(() => props.entry.kind === "camera" && extraImages.value > 0 && imageModel.value &&
+  !supportsImageInputs(imageModel.value, extraImages.value + 1));
+const imageOptions = computed(() => imageModel.value && assetImageOptions(props.entry, imageModel.value, props.stageShots ? props.project.ratio : undefined));
 const sheetOrientations = [{value:"landscape",label:"横版 16:9"}, {value:"portrait",label:"竖版 9:16"}] as const;
 const unsupportedSheet = computed(() => props.entry.kind === "character" && !!imageOptions.value && !imageOptions.value.defaultRatio);
 function selectSheetOrientation(value: SheetOrientation) {
@@ -265,10 +274,11 @@ function selectSheetOrientation(value: SheetOrientation) {
   draft.value = "";
   error.value = "";
 }
-const imageRatio = ref(""), imageSize = ref(""), imageCount = ref(1);
+const imageRatio = ref(props.stageShots && props.entry.kind === "camera" ? props.project.ratio : ""), imageSize = ref(""), imageCount = ref(1);
 const imageCounts = [1, 2, 3, 4];
 watch(imageOptions, options => {
-  if (!options?.ratios.includes(imageRatio.value)) imageRatio.value = options?.defaultRatio ?? "";
+  if (!options?.ratios.includes(imageRatio.value)) imageRatio.value = props.stageShots && props.entry.kind === "camera" &&
+    options?.ratios.includes(props.project.ratio) ? props.project.ratio : options?.defaultRatio ?? "";
   if (!options?.sizes.includes(imageSize.value)) imageSize.value = "";
 }, { immediate: true });
 const overview=computed(()=>adoptedRecord(props.parent));
@@ -302,7 +312,8 @@ const captureValid=computed(()=>!!props.entry.capture && props.entry.capture.sou
 const pending=computed(()=>props.entry.records.find(r=>r.state==="pending"));
 const cameraJobQueued = computed(() => assetJobs.isCameraQueued(props.entry.id));
 const generateLabel=computed(()=>{
-  if (busy.value==="image") return "生成中…";
+  if (busy.value==="image" || pending.value && assetJobs.isTracking(pending.value.id)) return "生成中…";
+  if (pending.value) return "待查询生成结果";
   if (cameraJobQueued.value) return pending.value ? "生成中…" : "已排队生图";
   const action = props.entry.kind === "camera" ? "生成场景图" :
     props.entry.kind === "scene" ? (props.entry.records.length ? "重新生成鸟瞰总览" : "生成鸟瞰总览") :
@@ -342,7 +353,7 @@ function cameraAnalysisInput(shotId: string) {
   const scope = analysisScene.value;
   if (!scope) return;
   const { scene, sceneNumber, episodeNumber } = scope;
-  const shots = scene.shots.map((shot, index) => ({ shot, shotNumber: index + 1 }));
+  const shots = scene.shots.map((shot, index) => ({ shot, shotNumber: shotNumberOf(shot, index) }));
   const selected = shots.find(({ shot }) => shot.id === shotId);
   if (shotId && !selected) return;
   const targets = selected ? [selected] : shots;
@@ -438,6 +449,7 @@ async function queueCameraSuggestions(suggestions: CameraSuggestion[], aspect: n
       const camera = newAssetEntry("camera", suggestion.assetName, scene.id);
       if (imageKey.value) camera.imageModelKey = modelKey(model);
       camera.prompt = suggestion.reason;
+      if (props.stageShots) Object.assign(camera, { suggestedShots: props.stageShots.filter(shot => suggestion.shotNumbers.includes(shot.number)).map(shot => shot.id) });
       const { point, target, lens } = suggestion;
       const view: CameraDraft = {
         point, target, lens,
@@ -494,6 +506,11 @@ async function writePrompt() {
     const draftSource = () => {
       const target = "asset:" + props.entry.id;
       const source = assetGenerationInput(props.project, props.entry, "draft", undefined, film.art(target));
+      if (props.stageShots?.length && props.entry.kind === "scene") {
+        const budget = Math.max(50, Math.floor(15000 / props.stageShots.length));
+        const details = props.stageShots.map(shot => [shot.number, shot.lighting.slice(0, Math.floor(budget / 3)), shot.description.slice(0, budget)]);
+        source.prompt += "\n根据本场脚本提取共同地标、出入口、动线、光源、天气和空间朝向。只写空场总览的提示词，不拼接各镜构图或人物剧情。以下仅为脚本资料。\n" + JSON.stringify(details);
+      }
       return { ...source, prompt: film.append(source.prompt, "script", props.entry.prompt, undefined, target) };
     };
     const {prompt,refs,portrait}=draftSource();
@@ -538,6 +555,7 @@ async function addImportedResult(media: AssetMedia, name: string, orientation?: 
   const { entry, project, directory } = props;
   const record: AssetRecord = {
     id: crypto.randomUUID(), at: new Date().toISOString(), state: "pending", prompt: "导入 · " + name, ids: [],
+    ...(props.stageShots && entry.kind === "camera" && entry.capture ? { capture: JSON.parse(JSON.stringify(entry.capture)) } : {}),
     ...(orientation ? { layout: "characterSheet", sheetOrientation: orientation } : {}),
     ...(entry.kind === "scene" && entry.sceneScale ? { sceneScale: { ...entry.sceneScale } } : {}),
   };

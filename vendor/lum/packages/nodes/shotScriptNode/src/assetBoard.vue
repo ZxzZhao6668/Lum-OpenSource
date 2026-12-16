@@ -8,25 +8,29 @@
       <h4>{{ assetKindLabels[kind] }}</h4>
       <div class="assetGrid">
         <div v-for="asset in document.assets.filter(item => item.kind === kind)" :key="asset.id" class="assetCard">
-          <div class="assetImage" @click="openSource(asset)">
+          <div class="assetImage" @click="busy.has(asset.id) && asset.nodeId ? emit('jump', asset) : openSource(asset)">
             <assetThumb :image="asset.image" :alt="asset.name">生成或上传{{ assetKindLabels[kind] }}图</assetThumb>
-            <span v-if="busy.has(asset.id)" class="assetBusy">生成中…</span>
+            <span v-if="busy.has(asset.id)" class="assetBusy">{{ asset.nodeId ? '查看图片任务' : '处理中…' }}</span>
           </div>
           <el-dropdown trigger="click" class="assetMenu" @command="(name: string) => runCommand(asset, name)">
             <el-button text size="small" :icon="IconDots" aria-label="资产操作" />
             <template #dropdown>
               <el-dropdown-menu>
-                <el-dropdown-item command="pick">选择图片</el-dropdown-item>
-                <el-dropdown-item command="generate">AI 生{{ assetKindLabels[kind] }}</el-dropdown-item>
+                <el-dropdown-item command="pick" :disabled="busy.has(asset.id)">选择图片</el-dropdown-item>
+                <el-dropdown-item command="generate" :disabled="busy.has(asset.id)">AI 生{{ assetKindLabels[kind] }}</el-dropdown-item>
                 <el-dropdown-item command="jump" :disabled="!asset.nodeId">跳转至节点</el-dropdown-item>
-                <el-dropdown-item command="clear" :disabled="!asset.image">清除图片</el-dropdown-item>
+                <el-dropdown-item command="clear" :disabled="!asset.image || busy.has(asset.id)">清除图片</el-dropdown-item>
                 <el-dropdown-item command="library" :disabled="!asset.image">保存到共用资产库</el-dropdown-item>
                 <el-dropdown-item command="edit" divided>编辑描述</el-dropdown-item>
-                <el-dropdown-item command="delete">删除</el-dropdown-item>
+                <el-dropdown-item command="delete" :disabled="busy.has(asset.id)">删除</el-dropdown-item>
               </el-dropdown-menu>
             </template>
           </el-dropdown>
           <strong>{{ asset.name }}</strong>
+          <div v-if="sharedImages.has(asset.id)" class="sharedImage">
+            <span>与「{{ sharedImages.get(asset.id)?.others }}」共用图片</span>
+            <el-button v-if="sharedImages.get(asset.id)?.original" size="small" :disabled="busy.has(asset.id)" @click="restoreImage(asset)">恢复独立图</el-button>
+          </div>
           <small :title="asset.description">{{ asset.description || "暂无描述" }}</small>
         </div>
         <button type="button" class="assetCard addCard" @click="addAsset(kind)"><icon-plus :size="20" />新增</button>
@@ -34,6 +38,8 @@
     </section>
     <footer class="assetFooter">
       <span v-if="missing.length" class="missingTip"><icon-alert-circle :size="16" />检测到 {{ missingSummary }} 没有设定图，可以手动上传或 AI 批量生成</span>
+      <span v-else-if="busy.size" class="missingTip">{{ busy.size }} 个资产任务尚未结束，可前往图片节点查看</span>
+      <span v-else-if="sharedImages.size" class="missingTip"><icon-alert-circle :size="16" />{{ sharedImages.size }} 个资产与其他资产共用图片，请核对</span>
       <span v-else class="missingTip done"><icon-circle-check :size="16" />资产都已就绪</span>
       <span class="spacer" />
       <imageSettingsBar :settings="imageSettings" :models="imageModels" :fallback="defaultImageModel" />
@@ -89,10 +95,17 @@ import imageSettingsBar from "./imageSettingsBar.vue";
 import type { ImageSettings } from "./imageSettings";
 import { assetKindLabels, type AssetKind, type ShotAsset, type ShotDocument } from "./shotData";
 
+interface CanvasImage {
+  nodeId: string;
+  label: string;
+  image: { path: string; mimeType: string };
+  assetId?: string;
+}
+
 const props = defineProps<{
   document: ShotDocument;
   busy: Set<string>;
-  canvasImages: { nodeId: string; label: string; image: { path: string; mimeType: string } }[];
+  canvasImages: CanvasImage[];
   assetPrompt: (asset: ShotAsset) => string;
   imageSettings: ImageSettings;
   imageModels: NodeMediaModel[];
@@ -108,7 +121,27 @@ const emit = defineEmits<{
   remove: [asset: ShotAsset, stripMentions: boolean];
 }>();
 const kinds: AssetKind[] = ["character", "scene", "prop"];
-const missing = computed(() => props.document.assets.filter(item => !item.image));
+const sharedImages = computed(() => {
+  const groups = new Map<string, ShotAsset[]>();
+  for (const asset of props.document.assets) {
+    const path = asset.image?.path;
+    if (!path) continue;
+    const group = groups.get(path) ?? [];
+    group.push(asset);
+    groups.set(path, group);
+  }
+  const shared = new Map<string, { others: string; original?: CanvasImage }>();
+  for (const group of groups.values()) {
+    if (group.length < 2) continue;
+    for (const asset of group) {
+      const matches = props.canvasImages.filter(item => item.assetId === asset.id);
+      const original = matches.length === 1 && !groups.has(matches[0]!.image.path) ? matches[0] : undefined;
+      shared.set(asset.id, { others: group.filter(item => item !== asset).map(item => item.name).join("、"), original });
+    }
+  }
+  return shared;
+});
+const missing = computed(() => props.document.assets.filter(item => !item.image && !props.busy.has(item.id)));
 const missingSummary = computed(() => kinds.flatMap(kind => {
   const count = missing.value.filter(item => item.kind === kind).length;
   return count ? [`${count} 个${assetKindLabels[kind]}`] : [];
@@ -117,6 +150,7 @@ const source = reactive({ visible: false, tab: "ai", asset: undefined as ShotAss
 const editor = reactive({ visible: false, isNew: false, kind: "character" as AssetKind, name: "", description: "", asset: undefined as ShotAsset | undefined });
 
 function openSource(asset: ShotAsset, tab = "canvas") {
+  if (props.busy.has(asset.id)) return;
   source.asset = asset;
   source.prompt = props.assetPrompt(asset);
   source.tab = tab;
@@ -127,9 +161,14 @@ function generateOne() {
   emit("generate", source.asset, source.prompt);
   source.visible = false;
 }
-function pickCanvas(item: { nodeId: string; image: { path: string; mimeType: string } }) {
-  const asset = source.asset;
-  if (!asset) return;
+function restoreImage(asset: ShotAsset) {
+  const original = sharedImages.value.get(asset.id)?.original;
+  if (!original || props.busy.has(asset.id)) return;
+  pickCanvas(original, asset);
+  ElMessage.success(`「${asset.name}」已重新关联「${original.label}」`);
+}
+function pickCanvas(item: CanvasImage, asset = source.asset) {
+  if (!asset || props.busy.has(asset.id)) return;
   asset.image = { ...item.image };
   asset.nodeId = item.nodeId;
   emit("change");
@@ -162,7 +201,7 @@ function addAsset(kind: AssetKind) {
   Object.assign(editor, { visible: true, isNew: true, kind, name: "", description: "", asset: undefined });
 }
 function saveEditor() {
-  const name = editor.name.trim().replace(/^@/, "").replace(/\s+/g, "");
+  const name = editor.name.trim().replace(/^@/, "").trim();
   if (!name) return;
   if (props.document.assets.some(item => item.name === name && item !== editor.asset)) { ElMessage.error("已有同名资产"); return; }
   if (editor.asset) {
@@ -213,6 +252,15 @@ function saveEditor() {
         }
 
         .assetMenu { position: absolute; top: 2px; right: 2px; }
+        .sharedImage {
+          display: flex;
+          align-items: center;
+          flex-wrap: wrap;
+          gap: 5px;
+          font-size: 12px;
+          color: var(--el-color-warning);
+          overflow-wrap: anywhere;
+        }
         strong { font-size: 13px; }
         small { overflow: hidden; color: var(--el-text-color-secondary); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
 

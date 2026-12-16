@@ -19,8 +19,8 @@ export type GridBeat = {
   action: string;
 };
 
-export type GridShotSettings = { interval?: GridInterval; timing?: "segments"; beats: GridBeat[] };
-export type GridSettings = { interval: GridInterval; shots: Record<string, GridShotSettings> };
+export type GridShotSettings = { interval?: GridInterval; timing?: "segments"; analysisSource?: string; beats: GridBeat[] };
+export type GridSettings = { interval: GridInterval; adaptive?: true; shots: Record<string, GridShotSettings> };
 
 export type GridFrame = Omit<GridBeat, "time" | "transition"> & {
   key: string;
@@ -88,17 +88,27 @@ export function normalizeGrid(value: unknown, shots: readonly Shot[]): GridSetti
   const rawShots = record(raw.shots);
   const settings: GridSettings["shots"] = Object.create(null);
   for (const shot of shots) {
-    if (!Object.hasOwn(rawShots, shot.id)) continue;
-    const shotSettings = record(rawShots[shot.id]);
+    // 先读取键，让首次为某镜头添加独立取帧设置时也会刷新预览。
+    const entry = rawShots[shot.id];
+    if (!entry || !Object.hasOwn(rawShots, shot.id)) continue;
+    const shotSettings = record(entry);
     const interval = gridInterval(shotSettings.interval);
     const beats = normalizeBeats(shotSettings.beats, shot);
     if (interval || beats.length) settings[shot.id] = {
       ...(interval && { interval }),
       ...(shotSettings.timing === "segments" && beats[0]?.time === 0 ? { timing: "segments" } : {}),
+      ...(beats.length && typeof shotSettings.analysisSource === "string" && shotSettings.analysisSource
+        ? { analysisSource: shotSettings.analysisSource.slice(0, 64) } : {}),
       beats,
     };
   }
-  return { interval: gridInterval(raw.interval) ?? defaultInterval, shots: settings };
+  return { interval: gridInterval(raw.interval) ?? defaultInterval, ...(raw.adaptive === true && { adaptive: true }), shots: settings };
+}
+
+export function gridHasContent(shot: Shot, grid: GridSettings): boolean {
+  const entry = grid.shots[shot.id];
+  return !!shot.videoPrompt.trim() || !!(shot.description.trim() && entry?.timing === "segments" &&
+    entry.beats.length && entry.beats.every(beat => beat.action.trim()));
 }
 
 export function gridFrames(shot: Shot, grid: GridSettings): GridFrame[] {

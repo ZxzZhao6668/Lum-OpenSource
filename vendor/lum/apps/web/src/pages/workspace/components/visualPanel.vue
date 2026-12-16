@@ -188,7 +188,7 @@ const writing = defineModel<boolean>("writing", {required: true});
 const emit = defineEmits<{close: []}>();
 const { saved, personal } = props.project;
 const files = useWorkspaceFiles(props.directory);
-const ai = useNodeAi();
+const ai = useNodeAi("视觉导演");
 const tabs = [
   { key: "look", name: "画面风格", icon: IconPalette },
   { key: "taste", name: "审美偏好", icon: IconHeart },

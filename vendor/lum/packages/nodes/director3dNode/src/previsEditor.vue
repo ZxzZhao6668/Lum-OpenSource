@@ -65,7 +65,7 @@
       </aside>
       <aside v-show="!virtualStage || (stagePane==='scene' && !aiOpen && !terrainOpen)" class="assetPanel" :class="{ skillsExpanded }"><div v-if="virtualStage" class="panelTitle"><strong>场景与人物</strong><button aria-label="收起场景面板" @click="rightFolded=true">›</button></div>
         <div v-if="virtualStage" class="stageLayouts"><h3>布景</h3><select v-model="stageLayout" aria-label="片场布景"><option value="courtyard">宫墙梧桐道</option><option value="study">古代书房</option></select><button :disabled="busy" @click="addStageLayout">添加白模布景</button></div>
-        <details v-if="virtualStage" class="assetGroup"><summary>导入 / 导出模型</summary><input ref="modelInput" type="file" accept=".glb" aria-label="导入静态 GLB 模型" :disabled="busy" @change="importModel" /><p class="assetHint">GLB ≤12 MB，单模型 ≤2 万三角面。保留形状与材质主色，自动落地；纹理、顶点颜色、骨骼动画不导入。</p><button :disabled="busy || !draft.scene.objectList.length" @click="downloadModels">导出当前布景 GLB</button></details>
+        <details v-if="virtualStage" class="assetGroup"><summary>导入 / 导出模型</summary><input ref="modelInput" type="file" accept=".glb" aria-label="导入静态 GLB 模型" :disabled="busy" @change="importModel" /><p class="assetHint">GLB ≤12 MB，单模型 ≤16 万三角面，场景静态网格 ≤120 万三角面、≤28 MB。保留形状与材质主色，自动落地；纹理、顶点颜色、骨骼动画不导入。</p><button :disabled="busy || !draft.scene.objectList.length" @click="downloadModels">导出当前布景 GLB</button></details>
         <previsPresetPanel :disabled="busy" @add="addAssetPreset" />
         <previsSkillPanel :sources="scriptSources" :context="skillContext" :duration="draft.plan.duration" :disabled="busy || terrainOpen" :initialDraft="promptDraft" @save="savePromptDraft" @use="useSkillPrompt" @expanded="skillsExpanded = $event" />
         <h3>场景物体</h3>
@@ -209,7 +209,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
+import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, toRaw, watch } from "vue";
 import { IconBox, IconLibrary, IconSun, IconAdjustments, IconMovie, IconPhoto, IconSparkles } from "@tabler/icons-vue";
 import stageQuality from "./stageQuality.vue";
 import stageCasting from "./stageCasting.vue";
@@ -250,8 +250,15 @@ import previsSettings from "./previsSettings.vue";
 
 const props = defineProps<{ output?: StageOutput; saveOutput: (output: StageOutput) => void; uploadRig: (file: File) => Promise<string>; renderPending?: boolean; canRecover?: boolean; recoverRender: () => Promise<void>; virtualStage?: boolean; aiProgress?: string; snapshot: PrevisSnapshot; baseline?: PrevisSnapshot; renderStatus?: string; outputRevision?:string; frameUrl?: string; videoUrl?: string; exportScene: () => Promise<void>; publishFrame?: (image:Blob)=>Promise<string>; publishVideo?: ()=>Promise<string>; assetKinds?: Record<string, string | undefined>; assetSources?: { sourceKey: string; label: string; kind?: string; entityKind?: string; text?: string; image?: { path: string; mimeType: string } }[]; scriptSources: PrevisScriptSource[]; promptDraft?: PrevisPromptDraft; savePromptDraft: (draft: PrevisPromptDraft) => void; terrainReferences: TerrainReference[]; readTerrainReference: (reference: TerrainReference) => Promise<Blob>; uploadTerrainReference: (file: File) => Promise<TerrainReference>; save: (snapshot: PrevisSnapshot) => Promise<void>; requestAi: (request: PrevisAiRequest) => Promise<PrevisSnapshot>; agentModels: {value:string;label:string}[]; agentModel: string; agentPreparing: boolean; prepareAgent: (model?: string) => Promise<void>; bakeScene: (snapshot: PrevisSnapshot, options: StageBakeOptions, signal: AbortSignal, progress: (value: string) => void) => Promise<StageBake>; renderBlender: (snapshot: PrevisSnapshot, options: { width: number; height: number; fps: number; output?: StageOutput; frameTime?: number; cancel?: boolean }) => Promise<unknown> }>();
 const emit = defineEmits<{ close: []; discard: [] }>();
-// 场景由 JSON schema 限定；嵌套 Vue 代理也必须解除，toRaw 只处理最外层。
-const clone = <T,>(value: T): T => JSON.parse(JSON.stringify(value));
+// 编辑只替换整组静态网格和烘焙数据。撤销时共享只读顶点与索引，单独复制可编辑的变换、材质和轨道。
+function clone<T>(value: T): T {
+  if (value === null || typeof value !== "object") return value;
+  if (Array.isArray(value)) return value.map(clone) as T;
+  return Object.fromEntries(Object.entries(value).map(([key, field]) => {
+    if ((key === "meshParts" || key === "parts") && Array.isArray(field)) return [key, markRaw(toRaw(field))];
+    return [key, clone(field)];
+  })) as T;
+}
 const draft = ref(normalizePrevisSnapshot(clone(props.snapshot)));
 const editorRoot = ref<HTMLElement>();
 const editCanvas = ref<HTMLCanvasElement>();

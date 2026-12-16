@@ -1,12 +1,13 @@
 import { BufferAttribute, BufferGeometry, Group, InstancedMesh, Matrix3, Matrix4, Mesh, Object3D, Vector3, Vector4 } from "three";
 import type { InterleavedBufferAttribute, Material } from "three";
+import { partDetail, tagDetail } from "./modelDetail";
 
 // ACT: 单个静态物件的“按材质合并代理”。一栋楼上百个部件就是上百次绘制，每次都要付 Three 的状态检查、矩阵上传和剔除成本；
 // 把同一材质、同样投/受阴影的部件烘焙到物件自身坐标里合成一个网格，绘制次数降到材质数。代理只用于绘制：
 // 拾取、碰撞、导航、编辑仍读原模型；物件移动时只改代理的矩阵，不用重建。共享原材质，天气等着色器改动对代理同样生效。
 
 type Part = { geometry: BufferGeometry; matrix: Matrix4 };
-type Batch = { material: Material; castShadow: boolean; receiveShadow: boolean; names: string[]; parts: Part[]; vertices: number; indices: number };
+type Batch = { tier: ReturnType<typeof partDetail>; material: Material; castShadow: boolean; receiveShadow: boolean; names: string[]; parts: Part[]; vertices: number; indices: number };
 
 const transformed = new Set(["position", "normal", "tangent"]);
 const point = new Vector3();
@@ -48,9 +49,10 @@ export function createMergedProxy(root: Object3D): Group | undefined {
     for (let node: Object3D | null = object; node && node !== root.parent; node = node.parent) if (!node.visible) return;
     if (!material.visible) return;
     const names = Object.keys(geometry.attributes).sort();
-    const key = `${material.uuid}|${object.castShadow}|${object.receiveShadow}|${attributeSignature(geometry)}`;
+    const tier = partDetail(object);
+    const key = `${tier}|${material.uuid}|${object.castShadow}|${object.receiveShadow}|${attributeSignature(geometry)}`;
     let batch = batches.get(key);
-    if (!batch) batches.set(key, batch = { material, castShadow: object.castShadow, receiveShadow: object.receiveShadow, names, parts: [], vertices: 0, indices: 0 });
+    if (!batch) batches.set(key, batch = { tier, material, castShadow: object.castShadow, receiveShadow: object.receiveShadow, names, parts: [], vertices: 0, indices: 0 });
     const local = inverse.clone().multiply(object.matrixWorld);
     const count = geometry.getAttribute("position").count, indexCount = geometry.index?.count ?? count;
     if (object instanceof InstancedMesh) {
@@ -115,6 +117,7 @@ export function createMergedProxy(root: Object3D): Group | undefined {
     merged.computeBoundingBox();
     merged.computeBoundingSphere();
     const mesh = new Mesh(merged, batch.material);
+    tagDetail(mesh, batch.tier);
     mesh.castShadow = batch.castShadow;
     mesh.receiveShadow = batch.receiveShadow;
     mesh.matrixAutoUpdate = false;

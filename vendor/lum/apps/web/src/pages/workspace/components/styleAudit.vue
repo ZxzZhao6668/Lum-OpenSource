@@ -81,7 +81,7 @@ const props = defineProps<{
 }>();
 const busy = defineModel<boolean>("busy", { required: true });
 const selectorId = useId();
-const ai = useNodeAi();
+const ai = useNodeAi("风格核对");
 const style = computed(() => artStyles.find(item => item.id === props.artId));
 const standardKey = ref("");
 const standard = computed(() => props.choices.find(item => item.id === standardKey.value));

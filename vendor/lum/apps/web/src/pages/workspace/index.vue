@@ -21,7 +21,8 @@
       </template>
     </canvasPanel>
     <writingPanel v-if="writingOpened && workspaceStore.project" :key="'writing:'+workspaceStore.project.directory"
-      ref="writingPanelRef" :active="activePanel === 'writing'" :directory="workspaceStore.project.directory" :sendChapter="sendChapter" />
+      ref="writingPanelRef" :active="activePanel === 'writing'" :directory="workspaceStore.project.directory" :sendChapter="sendChapter"
+      :syncProduction="syncProduction" :readWritingBoard="readWritingBoard" />
     <storyboardPanel v-if="boardOpened && workspaceStore.project" v-show="activePanel === 'storyboard'"
       :key="workspaceStore.project.directory" ref="boardPanelRef"
       :scriptRequest="boardScriptRequest" @finishScriptRequest="boardScriptRequest = undefined"
@@ -62,7 +63,7 @@
           </el-button>
         </el-card>
       </div>
-      <div class="bottomTools" :class="{ storyboardTools: activePanel === 'storyboard', writingTools: activePanel === 'writing' }">
+      <div class="bottomTools" :class="{ studioTools: activePanel !== 'canvas' }">
         <el-card v-if="activePanel === 'canvas'" class="toolMenu" shadow="never" :bodyStyle="{ padding: '2px 4px' }">
           <div class="toolMenuContent" role="toolbar" aria-label="画布工具">
             <el-tooltip content="添加节点" placement="top" :showArrow="false" :hideAfter="0" :enterable="false" :triggerKeys="[]">
@@ -147,7 +148,7 @@
             ref="agentLauncher"
             class="agentButton"
             :class="{ standalone: activePanel !== 'canvas', dragging: agentDragging }"
-            :style="{ translate: activePanel === 'writing' ? 'none' : `${agentOffset.x}px ${agentOffset.y}px` }"
+            :style="{ translate: activePanel !== 'canvas' ? 'none' : `${agentOffset.x}px ${agentOffset.y}px` }"
             :aria-expanded="agentVisible"
             aria-label="Lum Agent"
             aria-controls="agentPanel"
@@ -179,6 +180,7 @@
 
 <script setup lang="ts">
 import { translate } from "@lum/i18n/vue";
+import { codexActivities } from "@lum/nodes-scaffold/nodeAi";
 import { computed, defineAsyncComponent, inject, nextTick, onMounted, onScopeDispose, provide, ref, shallowRef, watch, type ComponentPublicInstance } from "vue";
 import { onBeforeRouteLeave, useRoute, useRouter } from "vue-router";
 import axios from "axios";
@@ -207,6 +209,7 @@ const galleryVisible = ref(false);
 const documentPanel = defineAsyncComponent(() => import("./panels/document/index.vue"));
 
 import type { Chapter } from "./panels/writing/useWritingProject";
+import { writingAssets, writingScriptContext, type WritingProduction } from "./panels/writing/writingProduction";
 const writingPanel = defineAsyncComponent(() => import("./panels/writing/writingPanel.vue"));
 const writingPanelRef = ref<InstanceType<typeof writingPanel>>();
 const storyboardPanel = defineAsyncComponent(() => import("./panels/storyboard/storyboardPanel.vue"));
@@ -283,8 +286,10 @@ const canvasAgentVisible = computed({
 });
 const storyboardAgentVisible = ref(false);
 const writingAgentVisible = ref(false);
+const documentAgentVisible = ref(false);
 const panelAgent = () => activePanel.value === "storyboard" ? storyboardAgentVisible
-  : activePanel.value === "writing" ? writingAgentVisible : canvasAgentVisible;
+  : activePanel.value === "writing" ? writingAgentVisible
+  : activePanel.value === "document" ? documentAgentVisible : canvasAgentVisible;
 const agentVisible = computed({
   get: () => panelAgent().value,
   set: value => { panelAgent().value = value; },
@@ -293,6 +298,7 @@ const agentSize = ref({ width: 0, docked: false, gutter: 0 });
 const agentInsets = computed(() => {
   const { width, docked, gutter } = agentSize.value;
   return {
+    "--studioProgressTop": codexActivities.size > 0 ? "102px" : "60px",
     "--agentWidth": `${agentVisible.value && (activePanel.value !== "canvas" || docked) ? width : 0}px`,
     "--canvasFloatGutter": `${agentVisible.value && activePanel.value === "canvas" ? gutter : 0}px`,
   };
@@ -318,7 +324,7 @@ function saveAgentOffset() {
   try { localStorage.setItem(agentPositionKey, JSON.stringify(agentOffset.value)); } catch { /* 位置记忆不可用不影响拖动与打开对话。 */ }
 }
 function clampAgentOffset() {
-  if (activePanel.value === "writing") return;
+  if (activePanel.value !== "canvas") return;
   const element = agentLauncher.value?.$el as HTMLElement | undefined;
   const rect = element?.getBoundingClientRect();
   if (!rect?.width || !rect.height || !window.innerWidth || !window.innerHeight) return;
@@ -328,7 +334,7 @@ function clampAgentOffset() {
   };
 }
 function startAgentDrag(event: PointerEvent) {
-  if (activePanel.value === "writing") return;
+  if (activePanel.value !== "canvas") return;
   if (event.button !== 0 || !event.isPrimary || agentDrag) return;
   const element = event.currentTarget as HTMLElement;
   const rect = element.getBoundingClientRect();
@@ -368,8 +374,10 @@ function openAgent(event: MouseEvent) {
 }
 async function mentionNodeInAgent(canvasId: string, nodeId: string) {
   const directory = workspaceStore.project?.directory;
-  const mention = await canvasPanelRef.value?.mentionSource.selectCanvas(canvasId, nodeId);
-  if (!mention || !directory || workspaceStore.project?.directory !== directory || activePanel.value !== "canvas") {
+  const canvas = canvasPanelRef.value;
+  const mention = await canvas?.mentionSource.selectCanvas(canvasId, nodeId);
+  if (!mention || !directory || switchingProject.value || canvas !== canvasPanelRef.value || canvas?.canvasId !== canvasId
+    || workspaceStore.project?.directory !== directory || activePanel.value !== "canvas") {
     throw new Error("画布已切换，请重新选择节点");
   }
   agentVisible.value = true;
@@ -494,10 +502,16 @@ async function receiveProduction(event: MessageEvent) {
   try {
     if (message.method === "panel") {
       if (message.panel === "leave") {
-        if (canvasPanelRef.value?.saveBusy) throw new Error("画布文件操作尚未完成，请稍后再试。");
-        await canvasPanelRef.value?.closeEditors();
-        await flushSave();
-        if (canvasPanelRef.value?.saveBusy) throw new Error("画布文件操作尚未完成，请稍后再试。");
+        if (switchingProject.value || canvasPanelRef.value?.saveBusy) throw new Error("画布文件操作尚未完成，请稍后再试。");
+        switchingProject.value = true;
+        try {
+          await panelTransition;
+          await canvasPanelRef.value?.closeEditors();
+          await flushSave();
+          if (canvasPanelRef.value?.saveBusy) throw new Error("画布文件操作尚未完成，请稍后再试。");
+        } finally {
+          switchingProject.value = false;
+        }
       } else {
         if (message.panel !== "canvas") throw new Error("请使用工作流中的白模预演节点");
         if (!await switchPanel("canvas")) throw new Error("请保存当前修改后再切换到画布");
@@ -551,8 +565,14 @@ async function receiveProduction(event: MessageEvent) {
   }
   finally { importingWriting = false; }
 }
-onMounted(() => window.addEventListener("message", receiveProduction));
-onScopeDispose(() => window.removeEventListener("message", receiveProduction));
+onMounted(() => {
+  window.addEventListener("message", receiveProduction);
+  if (projectToolsOrigin) window.parent.postMessage({ type: "lum:workspaceReady", ready: true }, projectToolsOrigin);
+});
+onScopeDispose(() => {
+  window.removeEventListener("message", receiveProduction);
+  if (projectToolsOrigin) window.parent.postMessage({ type: "lum:workspaceReady", ready: false }, projectToolsOrigin);
+});
 watch(() => canvasPanelRef.value?.canvasId, canvasId => {
   if (window.parent !== window && canvasId) window.parent.postMessage({ type: "lum:productionCanvas", canvasId }, "*");
 });
@@ -609,7 +629,7 @@ registerWorkspaceControl({
     const callSignal = AbortSignal.any([signal, controlLifetime.signal]);
     const checkDirectory = () => {
       callSignal.throwIfAborted();
-      if (directory !== workspaceStore.project?.directory) throw new Error("工作区已切换，本次调用已停止");
+      if (switchingProject.value || directory !== workspaceStore.project?.directory) throw new Error("工作区已切换，本次调用已停止");
     };
     checkDirectory();
     if (request.name === "switchPanel") {
@@ -639,10 +659,17 @@ registerWorkspaceControl({
 });
 
 async function flushSave() {
-  await writingPanelRef.value?.flushSave();
-  await boardPanelRef.value?.flushSave();
+  await workspaceStore.flushProjectName();
+  if (syncingProduction) {
+    const error = Error("正在同步编剧资料，请等待保存完成后再离开项目。");
+    error.name = "WorkspaceTaskRunning";
+    throw error;
+  }
+  await writingPanelRef.value?.flushSave("leave");
+  await boardPanelRef.value?.flushSave("leave");
   await documentPanelRef.value?.flushSave();
-  await canvasPanelRef.value?.flushSave();
+  // 仅在退出或切换项目时检查不可中断的操作，普通任务快照仍可随时保存。
+  await canvasPanelRef.value?.flushSave(undefined, "leave");
 }
 
 function workspaceErrorMessage(error: unknown, fallback: string) {
@@ -658,6 +685,7 @@ async function switchWorkspace(path: string, create: boolean) {
   if (switchingProject.value) return;
   switchingProject.value = true;
   try {
+    await panelTransition;
     const directory = await workspaceStore.validateProjectDirectory(path, controlLifetime.signal);
     if (directory === workspaceStore.project?.directory) return;
     const files = useWorkspaceFiles(directory);
@@ -668,6 +696,7 @@ async function switchWorkspace(path: string, create: boolean) {
       await canvasPanelRef.value?.closeEditors();
       await flushSave();
     } catch (error) {
+      if (error instanceof Error && error.name === "WorkspaceTaskRunning") throw error;
       throw new Error(`无法保存当前项目。${workspaceErrorMessage(error, "请稍后重试。")}`);
     }
     if (create) await files.createInitialCanvas();
@@ -690,6 +719,10 @@ onBeforeRouteLeave(async () => {
     await flushSave();
     return true;
   } catch (error) {
+    if (error instanceof Error && error.name === "WorkspaceTaskRunning") {
+      ElMessage.warning(error.message);
+      return false;
+    }
     const message = axios.isAxiosError<{ message?: string }>(error)
       ? error.response?.data?.message || error.message
       : error instanceof Error
@@ -715,10 +748,13 @@ onBeforeRouteLeave(async () => {
 let panelTransition = Promise.resolve(true);
 function switchPanel(value: string | number | boolean) {
   if (switchingProject.value) return Promise.resolve(false);
-  panelTransition = panelTransition.then(() => performSwitchPanel(value));
+  const directory = workspaceStore.project?.directory;
+  panelTransition = panelTransition.then(() => performSwitchPanel(value, directory));
   return panelTransition;
 }
-async function performSwitchPanel(value: string | number | boolean) {
+async function performSwitchPanel(value: string | number | boolean, directory: string | undefined) {
+  const stillCurrent = () => !switchingProject.value && !controlLifetime.signal.aborted && workspaceStore.project?.directory === directory;
+  if (!stillCurrent()) return false;
   if (value !== "canvas" && value !== "document" && value !== "storyboard" && value !== "writing") return false;
   if (value === "writing" && !workspaceStore.project?.directory) {
     ElMessage.warning("请先打开项目，再进入写作。");
@@ -733,6 +769,7 @@ async function performSwitchPanel(value: string | number | boolean) {
     if (activePanel.value === "writing") await writingPanelRef.value?.flushSave();
     if (activePanel.value === "document") await documentPanelRef.value?.flushSave();
     if (activePanel.value === "storyboard") await boardPanelRef.value?.flushSave();
+    if (!stillCurrent()) return false;
     if (value === "writing") writingOpened.value = true;
     if (value === "storyboard") boardOpened.value = true;
     else boardScriptRequest.value = undefined;
@@ -744,26 +781,133 @@ async function performSwitchPanel(value: string | number | boolean) {
       await router.replace({query});
     }
     await nextTick();
-    return true;
+    return stillCurrent() && activePanel.value === value;
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : "文本保存失败");
     return false;
   }
 }
 
-async function sendChapter(directory: string, chapter: Chapter) {
+async function readWritingBoard(directory: string, sourceId: string) {
+  const canvas = canvasPanelRef.value, canvasPath = canvas?.canvasId;
+  if (!canvas?.canvasReady || !canvasPath) throw Error("请等待画布加载完成后重新打开送入制作。");
+  boardOpened.value = true;
+  const board = await waitForControlValue(() => boardPanelRef.value?.boardLoaded ? boardPanelRef.value : undefined,
+    AbortSignal.any([controlLifetime.signal, AbortSignal.timeout(30000)]));
+  if (activePanel.value !== "writing" || switchingProject.value || directory !== workspaceStore.project?.directory ||
+    canvas !== canvasPanelRef.value || canvasPath !== canvas.canvasId || board !== boardPanelRef.value) {
+    throw Error("画布或工作区已切换，请重新选择作品。");
+  }
+  return board.writingBoardOptions({ canvasPath, nodeId: canvas.writingScriptId(sourceId) ?? "" });
+}
+
+let syncingProduction = false;
+async function syncProduction(directory: string, selected: WritingProduction): Promise<string> {
+  if (syncingProduction) throw Error("编剧资料正在同步，请稍后重试。");
+  const check = () => {
+    if (controlLifetime.signal.aborted || switchingProject.value || directory !== workspaceStore.project?.directory) {
+      throw Error("工作区已切换，请返回原项目核对资料。");
+    }
+  };
+  check();
+  const data = { ...selected, notes: selected.notes.map(note => ({ ...note })) };
+  const results: string[] = [], failures: string[] = [];
+  syncingProduction = true;
+  try {
+    if (data.assets) {
+      try {
+        const assets = writingAssets(data.notes);
+        if (!assets.length) throw Error("未选择角色、场景或道具。");
+        boardOpened.value = true;
+        const board = await waitForControlValue(() => boardPanelRef.value?.boardLoaded ? boardPanelRef.value : undefined,
+          AbortSignal.any([controlLifetime.signal, AbortSignal.timeout(30000)]));
+        check();
+        const target = board.handbookWork;
+        if (data.board && data.board.workId !== (target?.id ?? "")) throw Error("故事板已切换，请重新选择目标作品。");
+        const confirmed = !!data.board || !target || !board.multipleWorks || await ElMessageBox.confirm(
+          `将向「${target.title}」的资产中心添加写作设定，已有同名资产会保留。`,
+          "确认故事板作品", { confirmButtonText: "加入此作品", cancelButtonText: "跳过资产中心", closeOnClickModal: false },
+        ).then(() => true, () => false);
+        check();
+        if (board !== boardPanelRef.value || target !== board.handbookWork) throw Error("故事板作品已切换，请重新同步。");
+        results.push(confirmed ? await board.importWritingAssets(assets) : "已跳过资产中心");
+      } catch (cause) {
+        failures.push("资产中心未完成 · " + (cause instanceof Error && cause.name === "TimeoutError"
+          ? "故事板加载超时，请先打开故事板再重试。" : workspaceErrorMessage(cause, "请检查故事板作品。")));
+      }
+    }
+    if (data.handbook) {
+      try {
+        check();
+        if (!handbook.value) throw Error("请等待导演手册加载。");
+        results.push(await handbook.value.importWritingSettings(data));
+      } catch (cause) {
+        failures.push("导演手册未完成 · " + workspaceErrorMessage(cause, "请检查手册。"));
+      }
+    }
+    if (!results.length) throw Error(failures.join(" ") || "请选择同步目标。");
+    return [...results, ...failures].join("；");
+  } finally {
+    syncingProduction = false;
+  }
+}
+
+async function sendChapter(directory: string, chapter: Chapter, production?: WritingProduction) {
   const canvas = canvasPanelRef.value, path = canvas?.canvasId;
-  if (activePanel.value !== "writing" || switchingProject.value || directory !== workspaceStore.project?.directory) return;
+  if (activePanel.value !== "writing" || switchingProject.value || directory !== workspaceStore.project?.directory) throw Error("工作区已切换，请重新送入章节。");
   if (!canvas?.canvasReady || !path) throw Error("请先打开目标画布，等待节点加载完成。");
   if (chapter.text.length > 100000) throw Error("每次最多送入 10 万个字符，请分章后重试。");
-  if (!await switchPanel("canvas")) return;
+  const target = production?.board;
+  const board = boardPanelRef.value;
+  if (target && (!board?.boardLoaded || target.canvasPath !== path || (board.handbookWork?.id ?? "") !== target.workId)) {
+    throw Error("画布或故事板作品已切换，请重新选择。");
+  }
+  const context = production && writingScriptContext(production);
+  if (!await switchPanel("canvas")) throw Error("未能打开画布，请先确认章节已保存。");
   if (switchingProject.value || directory !== workspaceStore.project?.directory || canvas !== canvasPanelRef.value || canvas.canvasId !== path) {
     throw Error("画布已切换，请在目标画布重新送入。");
   }
-  const report = await canvas.sendWritingChapter(chapter);
+  const report = await canvas.sendWritingChapter({ ...chapter, context });
   if (report.conflicts.length) ElMessage.warning("画布文本节点已有手动修改，已保留该节点内容，本章未同步。");
+  else if (report.script) {
+    const { nodeId, summary } = report.script;
+    const stats = `脚本共 ${summary.total} 镜，新增 ${summary.added} 镜，更新 ${summary.updated} 镜`
+      + (summary.retained ? `，另有 ${summary.retained} 镜保留在原位` : "");
+    if (summary.conflicts) {
+      ElMessage.warning(stats + `。有 ${summary.conflicts} 处沿用脚本修改，请核对后从脚本节点送入故事板。`);
+      return;
+    }
+    if (!target || !board) { ElMessage.success(stats + "。"); return; }
+    const valid = () => !switchingProject.value && directory === workspaceStore.project?.directory &&
+      canvas === canvasPanelRef.value && canvas.canvasId === path && board === boardPanelRef.value &&
+      (board.handbookWork?.id ?? "") === target.workId && canvas.writingScriptId(chapter.id) === nodeId;
+    const onCanvas = () => activePanel.value === "canvas";
+    if (!valid() || !onCanvas()) throw Error(stats + "。当前面板已切换，故事板未同步。");
+    if (!await switchPanel("storyboard") || !valid()) throw Error(stats + "。故事板未就绪，请从脚本节点重新送入。");
+    if (!target.workId) {
+      boardScriptRequest.value = { canvasPath: path, nodeId };
+      ElMessage.success(stats + "。创建作品后即可核对分镜。");
+      return;
+    }
+    const transfer = new AbortController();
+    const stop = watch(() => activePanel.value !== "storyboard" || !valid(), changed => {
+      if (changed) transfer.abort();
+    }, { immediate: true, flush: "sync" });
+    try {
+      const preview = await board.importWritingShots(target, nodeId, chapter,
+        AbortSignal.any([controlLifetime.signal, transfer.signal, AbortSignal.timeout(30000)]));
+      if (preview) ElMessage.info(preview);
+      else ElMessage.success(stats + "，故事板已同步。");
+    } catch (cause) {
+      throw Error(stats + "。故事板同步未完成，" + workspaceErrorMessage(cause, "请核对目标集后重试。"));
+    } finally { stop(); }
+  }
   else if (report.warnings.length) ElMessage.warning(report.warnings.join(" "));
-  else ElMessage.success(report.created ? "已连接正文与脚本，选中脚本节点即可开始分镜。" : report.updated ? "已同步正文，原有分镜保留。" : "本章已连接脚本，正文没有变化。");
+  else {
+    const name = chapter.id.startsWith("shooting-") ? "拍摄剧本" : "正文";
+    ElMessage.success(report.created ? "已连接" + name + "与脚本，选中脚本节点即可开始分镜。"
+      : report.updated ? "已同步" + name + "，原有分镜保留。" : "本章已连接脚本，" + name + "没有变化。");
+  }
 }
 
 // 节点把要求交给 Agent：剧本节点、脚本节点、剧本设定器都走这里。
@@ -912,6 +1056,10 @@ function saveDocumentNode(directory: string, canvasPath: string, nodeId: string,
     z-index: 5;
   }
 
+  @media (880px < width < 1040px) {
+    &.studioWorkspace { --workspace-panel-top: var(--studioProgressTop); }
+  }
+
   @media (max-width: 880px) {
     --workspace-panel-top: 102px;
     > .workspaceMenu { top: 57px; }
@@ -974,7 +1122,7 @@ function saveDocumentNode(directory: string, canvasPath: string, nodeId: string,
       right: 12px;
       display: flex;
       gap: 6px;
-      max-width: min(520px, calc(50% - 130px));
+      max-width: min(520px, calc(50% - 184px));
       overflow-x: auto;
       scrollbar-width: thin;
       pointer-events: auto;
@@ -1013,12 +1161,20 @@ function saveDocumentNode(directory: string, canvasPath: string, nodeId: string,
       gap: 8px;
       transform: translateX(-50%);
       pointer-events: auto;
-      &.storyboardTools { left: auto; right: calc(15px + var(--agentWidth, 0px)); transform: none; }
-      &.writingTools {
+      &.studioTools {
         inset: 12px 15px auto auto;
         transform: none;
         .agentButton { cursor: pointer; }
         @media (max-width: 560px) { top: 56px; }
+      }
+      @media (max-width: 390px) {
+        &:not(.studioTools) {
+          max-width: calc(100% - 24px);
+          .agentButton { position: relative; left: auto; }
+          .toolMenu { min-width: 0; flex-shrink: 1; }
+          .toolMenuContent { overflow-x: auto; scrollbar-width: thin; }
+          .toolButton { flex-shrink: 0; }
+        }
       }
 
       .toolMenu {

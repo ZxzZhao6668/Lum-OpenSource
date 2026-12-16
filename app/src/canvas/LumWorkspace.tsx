@@ -2,7 +2,7 @@ import { canvasOrigin, lumBridgeType } from '../runtimeConfig';
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import "./lumWorkspace.css";
 import { currentProjectId } from "../projects/projectIdentity";
-import { loadDoc } from "../data/db";
+import { getProject, renameProject } from "../projects/projectStore";
 import {WritingManuscriptsPanel} from './WritingManuscriptsPanel';
 import {installWritingBookBridge} from './writingBookBridge';
 import {installAdoptionBridge} from './adoptionBridge';
@@ -99,22 +99,54 @@ export function LumWorkspace({ active, settingsOpen, onSettingsClose, onHome, on
     const { active, settingsOpen } = latest.current;
     frame.current?.contentWindow?.postMessage({ type: "laper:canvasActive", active: active && !settingsOpen }, origin);
   };
+  const nameRevision = useRef(0);
+  const syncName = () => {
+    const target = frame.current?.contentWindow;
+    if (!target) return;
+    const revision = ++nameRevision.current;
+    if (!currentProjectId) {
+      target.postMessage({type:'laper:projectName',name:'本地画布',editable:false},origin);
+      return;
+    }
+    void getProject(currentProjectId).then(project => {
+      if (!project || revision !== nameRevision.current || frame.current?.contentWindow !== target) return;
+      setDisplayName(project.name);
+      target.postMessage({type:'laper:projectName',name:project.name,editable:!project.trashedAt},origin);
+    }).catch(() => showToast('暂时无法读取项目名称，请检查项目是否可用'));
+  };
   const syncSettings = () => {
     const target = frame.current?.contentWindow;
     if (!target || latest.current.connection !== 'ready') return;
     target.postMessage({ type: 'lum:appearanceRequest' }, origin);
     target.postMessage({ type: "laper:settings", open: latest.current.settingsOpen }, origin);
-    void loadDoc<{name:string}>('project:meta').then(meta=>{
-      if(meta?.name && currentProjectId && frame.current?.contentWindow === target) {
-        setDisplayName(meta.name);
-        target.postMessage({type:'laper:projectName',name:meta.name},origin);
-      }
-    }).catch(()=>{});
+    syncName();
   };
   useLayoutEffect(() => {
     const receive = (event: MessageEvent) => {
       if (event.origin !== origin || event.source !== frame.current?.contentWindow) return;
       const type = lumBridgeType(event.data?.type);
+      if (type === 'lum:renameProject' && event.ports[0]) {
+        const port = event.ports[0];
+        const { name, previousName, projectId } = event.data;
+        if (!currentProjectId || projectId !== entry.get('project') || !latest.current.active ||
+          typeof previousName !== 'string' || typeof name !== 'string' || !name.trim() || name.trim().length > 120) {
+          port.postMessage({error:'请在当前项目输入 1 至 120 字的名称'});
+          port.close();
+          return;
+        }
+        nameRevision.current++;
+        void renameProject(currentProjectId,name,previousName).then(() => {
+          port.postMessage({name:name.trim()});
+          window.dispatchEvent(new Event('dsh:project-renamed'));
+        }, error => {
+          port.postMessage({error:error instanceof Error ? error.message : '项目改名失败'});
+          syncName();
+        }).finally(() => port.close());
+        return;
+      }
+      if (type === "lum:workspaceReady" && frame.current) {
+        frame.current.dataset.workspaceReady = event.data.ready === true ? 'true' : 'false';
+      }
       if (type === "lum:ready") {
         // 画布自行刷新时，连接状态未变，也要重新同步宿主状态。
         if (latest.current.connection === 'ready') {

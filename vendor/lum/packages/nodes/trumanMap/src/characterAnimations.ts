@@ -1,5 +1,6 @@
 import { AnimationClip, NormalAnimationBlendMode } from "three";
 import data from "./characterAnimationData.json";
+import { conversationTracks, createDramaticClips, dramaticActions } from "./dramaticActions";
 
 const mirroredAnimations = [
   { sourceId: "cc0PickUp", id: "cc0PickUpRight", name: "右手台面拾取" },
@@ -20,6 +21,9 @@ function mirrorBounds(bounds: { min: number[]; max: number[] }) {
   return { min: [-bounds.max[0]!, bounds.min[1]!, bounds.min[2]!], max: [-bounds.min[0]!, bounds.max[1]!, bounds.max[2]!] };
 }
 export const characterAnimationCatalog = Object.freeze([
+  ...dramaticActions.map(({ id, name, duration }) => ({
+    id, name, duration, category: "剧情表演", sourceName: name, sourceUrl: "", license: "内置", author: "Lum",
+  })),
   ...sourceCatalog,
   ...mirroredAnimations.map(mirror => {
     const source = sourceCatalog.find(entry => entry.id === mirror.sourceId)!;
@@ -27,6 +31,9 @@ export const characterAnimationCatalog = Object.freeze([
   }),
 ].map(entry => Object.freeze(entry)));
 
+export const animationGroups = [...new Set(characterAnimationCatalog.map(entry => entry.category))].map(category => ({
+  category, entries: characterAnimationCatalog.filter(entry => entry.category === category),
+}));
 export function getCharacterAnimation(id: string) { return characterAnimationCatalog.find(entry => entry.id === id); }
 
 let clips: AnimationClip[] | undefined;
@@ -46,6 +53,12 @@ export function createCharacterAnimationClips(): readonly AnimationClip[] {
       }
       clips.push(clip);
     }
+    for (const clip of clips) {
+      if (["cc0Talk", "cc0Idle", "cc0SitIdle"].includes(clip.name)) {
+        clip.tracks.push(...conversationTracks(clip.duration, clip.name === "cc0Talk"));
+      }
+    }
+    clips.push(...createDramaticClips());
   }
   return clips;
 }

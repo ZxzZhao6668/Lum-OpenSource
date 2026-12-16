@@ -1,4 +1,4 @@
-import { concatImagePrompt, concatVideoPrompt, dialogueText, normalizeShotDocument, type ShotDocument } from "@lum/node-shot-script/shotData";
+import { concatImagePrompt, concatVideoPrompt, dialogueText, mentionedAssets, normalizeShotDocument, type ShotDocument } from "@lum/node-shot-script/shotData";
 import { resolveTracks, shotConstraint } from "@lum/node-shot-script/shotBlocking";
 import { directionError, directionText, promptSource, type ShotDirection } from "@lum/node-shot-script/shotDirection";
 import type { BoardFrame } from "./boardTimelineModel";
@@ -110,9 +110,25 @@ export function importShotDocument(raw: unknown, project: BoardProject, label: s
   const doc = normalizeShotDocument(raw);
   if (!doc.shots.length) throw Error("此脚本还没有镜头");
   const templates = originalShotTemplates(doc);
-  const { assets, assetCatalog, references, names, addedCount } = prepareScriptAssets(project, doc.assets);
+  const removed = new Set(doc.writingSync?.removed?.map(shot => shot.id));
+  // 写作设定可能跨越全剧。按本集镜头的资产表、场次和明确的 @ 引用收集，其余由「同步资产中心」单独添加。
+  const inUse = new Map<string, string[]>();
+  if (doc.writingSync) {
+    for (const shot of doc.shots) {
+      if (removed.has(shot.id)) continue;
+      const assigned = [...(shot.originalAssets ?? [])];
+      if (shot.originalScene && doc.assets.some(asset => asset.kind === "scene" && asset.name === shot.originalScene)) {
+        assigned.push(shot.originalScene);
+      }
+      const text = [shot.description, shot.videoPrompt, shot.imagePrompt, directionText(shot.direction), dialogueText(shot)].join("\n");
+      inUse.set(shot.id, mentionedAssets(text, doc.assets, assigned).map(asset => asset.name));
+    }
+  }
+  const used = new Set([...inUse.values()].flat());
+  const catalog = doc.writingSync ? doc.assets.filter(asset => used.has(asset.name)) : doc.assets;
+  const { assets, assetCatalog, references, names, addedCount } = prepareScriptAssets(project, catalog);
   const result: BoardImport = { scenes: [], assets, assetCatalog,
-    script: { assetCount: doc.assets.length, addedAssets: addedCount, imageAssets: references.size } };
+    script: { assetCount: catalog.length, addedAssets: addedCount, imageAssets: references.size } };
   const scriptNames = new Map<string, string>();
   for (const asset of doc.assets) {
     const name = names.get(asset);
@@ -140,13 +156,15 @@ export function importShotDocument(raw: unknown, project: BoardProject, label: s
 
   let previousScene: string | undefined;
   for (const [index, source] of doc.shots.entries()) {
+    // 写作已撤下的镜头仅保留在原有节点和已导入的集，不再向新集追加。
+    if (removed.has(source.id)) continue;
     if (source.promptSource && (source.imagePrompt || source.videoPrompt) && source.promptSource !== promptSource(source,doc)) {
       throw Error("第 " + (index+1) + " 镜已改稿，请在脚本的「合成提示词」中重新合成或核对后沿用。");
     }
     const stage = doc.blocking?.shots[source.id];
     const stageScene = doc.blocking?.scenes.find(scene => scene.id === stage?.sceneId);
     const clip = doc.mode === "original" ? originalClipIdentity(source) : undefined;
-    const template = clip && templates.get(clip.key);
+    const template = doc.writingSync ? templates.get(source.id) : clip && templates.get(clip.key);
     const sourceScene = source.originalScene || template?.originalScene;
     const sceneKey = stageScene?.id ?? sourceScene;
     if (!result.scenes.length || previousScene !== sceneKey) {
@@ -186,9 +204,11 @@ export function importShotDocument(raw: unknown, project: BoardProject, label: s
       shot.segments = [{ id: crypto.randomUUID(), from: 0, to: shot.duration, scene: description,
         shotSize: source.shotSize, camera: source.camera, dialogue, cut: "起始", ...(note && { note }) }];
     }
-    if (direction) shot.segments = importDirectionBeats(shot.segments, direction, shot.duration, shot.name, rewrite);
+    // 原稿自动提取的节拍已在原格内，避免把画面、声音和运镜写两遍。手改节拍仍可细分时间轴。
+    const originalBeats = originalFrames && template?.direction && JSON.stringify(direction?.beats) === JSON.stringify(template.direction.beats);
+    if (direction && !originalBeats) shot.segments = importDirectionBeats(shot.segments, direction, shot.duration, shot.name, rewrite);
     const referenceText = [shot.prompt, shot.imagePrompt, description, ...shot.segments.flatMap(frame => [frame.scene, frame.camera, frame.dialogue, frame.note])].join("\n");
-    const linkedNames = new Set((source.originalAssets ?? []).map(name => scriptNames.get(name) ?? name));
+    const linkedNames = new Set((inUse.get(source.id) ?? source.originalAssets ?? []).map(name => scriptNames.get(name) ?? name));
     for (const part of referenceText.split("@").slice(1)) {
       const name = canonicalNames.find(candidate => part.startsWith(candidate));
       if (name) linkedNames.add(name);
@@ -201,9 +221,14 @@ export function importShotDocument(raw: unknown, project: BoardProject, label: s
     if (shot.refs.length > 64) throw Error(shot.name + "超过 64 个引用素材，请先精简脚本引用。");
     if (stage?.startFrame) shot.frames.first = importKeyframe(shot.name + "首帧", stage.startFrame.url, stage.startFrame.mimeType);
     if (stage?.endFrame) shot.frames.last = importKeyframe(shot.name + "尾帧", stage.endFrame.url, stage.endFrame.mimeType);
-    if (origin) shot.scriptSource = makeScriptSource({ canvasPath: origin.canvasPath, nodeId: origin.nodeId }, clip?.key ?? source.id, shot);
+    if (origin) {
+      // 旧稿沿用首次绑定的来源键。新稿用节点的稳定 ID，避免插镜后仅按 CLIP 编号套用素材。
+      const key = doc.writingSync ? doc.writingSync.legacyKeys?.[source.id] ?? source.id : clip?.key ?? source.id;
+      shot.scriptSource = makeScriptSource({ canvasPath: origin.canvasPath, nodeId: origin.nodeId }, key, shot);
+    }
     result.scenes.at(-1)!.shots.push(shot);
   }
+  if (!result.scenes.length) throw Error("当前拍摄稿没有可同步的镜头，请检查脚本中保留的旧镜。");
   return result;
 }
 

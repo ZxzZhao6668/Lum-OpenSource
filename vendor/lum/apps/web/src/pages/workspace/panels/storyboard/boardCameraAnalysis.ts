@@ -4,6 +4,7 @@ import type { BoardShot } from "./boardProject";
 
 export type CameraSuggestion = {
   label: string;
+  shotNumbers: number[];
   assetName: string;
   coverageLabel: string;
   reason: string;
@@ -167,7 +168,7 @@ export function parseCameraSuggestions(text: string, source: CameraAnalysisSourc
     throw new Error("AI 没有返回有效的机位建议，请重新分析");
   }
 
-  const suggestions: Array<Omit<CameraSuggestion, "assetName" | "coverageLabel"> & { shotNumbers: number[] }> = [];
+  const suggestions: Array<Omit<CameraSuggestion, "assetName" | "coverageLabel">> = [];
   let missingCoverage = false;
   for (const row of result.suggestions as unknown[]) {
     if (!row || typeof row !== "object" || Array.isArray(row)) continue;
@@ -197,5 +198,5 @@ export function parseCameraSuggestions(text: string, source: CameraAnalysisSourc
   }
   if (!suggestions.length && missingCoverage) throw new Error("AI 没有标明机位对应的镜头，请重新分析整场或选择指定镜头");
   if (!suggestions.length) throw new Error("AI 没有找到可用的机位，请重新分析或手动取景");
-  return suggestions.map(({ shotNumbers, ...suggestion }) => ({ ...suggestion, ...cameraCoverage(shotNumbers, source, suggestion.label) }));
+  return suggestions.map(suggestion => ({ ...suggestion, ...cameraCoverage(suggestion.shotNumbers, source, suggestion.label) }));
 }

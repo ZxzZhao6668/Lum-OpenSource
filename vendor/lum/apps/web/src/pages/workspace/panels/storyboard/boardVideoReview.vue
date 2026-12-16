@@ -112,7 +112,7 @@ const props = defineProps<{
   castStages?: Record<string,string>; previousShot?: BoardShot; assets: BoardAsset[]; referenceIds: string[];
 }>();
 const emit = defineEmits<{ seek: [time: number]; pause: []; close: [] }>();
-const ai = useNodeAi(), loadFfmpeg = useNodeFfmpeg();
+const ai = useNodeAi("视频审片"), loadFfmpeg = useNodeFfmpeg();
 const addRetake = inject(addBoardRetakeKey, undefined);
 const supportsAsr = isBrowserAudioAsrSupported();
 const opened = ref(false), busy = ref(""), loading = ref(false), error = ref("");

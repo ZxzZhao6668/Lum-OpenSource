@@ -15,10 +15,10 @@
         <el-select v-if="readCharacters" v-model="actorIds" multiple filterable clearable collapseTags collapseTagsTooltip size="small" placeholder="选用资产中心角色图（可选）" aria-label="角色参考图" :disabled="busy || disabled" :loading="loadingActors" @visibleChange="loadActors">
           <el-option v-for="actor in actors" :key="actor.id" :value="actor.id" :label="actor.name" />
         </el-select>
-        <p>使用所选文本模型、项目手册和已连接的参考资料。切集或收起面板会停止生成。</p>
+        <p>使用所选文本模型、项目手册和已连接的参考资料。切集或收起后继续生成，候选稿保留在本集。</p>
         <div class="actions">
           <el-button type="primary" size="small" :loading="busy" :disabled="disabled || !episode.content.trim()" @click="generateDraft">{{ episode.draft ? '重新生成候选稿' : '生成本集候选稿' }}</el-button>
-          <el-button v-if="busy" size="small" @click="controller?.abort()">停止</el-button>
+          <el-button v-if="task" size="small" :disabled="task.saving || task.controller.signal.aborted" @click="task.controller.abort()">{{ task.saving ? "保存中" : "停止" }}</el-button>
           <el-button v-else text size="small" :disabled="disabled" @click="saveVersion">保存当前版本</el-button>
         </div>
       </div>
@@ -66,34 +66,34 @@
 </template>
 
 <script setup lang="ts">
-import { computed, inject, onScopeDispose, ref, shallowRef, watch } from "vue";
+import { computed, inject, onScopeDispose, ref, watch } from "vue";
 import { ElButton, ElInput, ElMessage, ElMessageBox, ElOption, ElRadioButton, ElRadioGroup, ElSelect } from "element-plus";
 import { IconX } from "@tabler/icons-vue";
 import { episodeDesignPrompt, episodeHistoryLimit, episodeSeconds, type ScriptDocument, type ScriptEpisode } from "@lum/node-shared/scriptDocument";
 import { stageCharactersKey, type StageCharacter } from "@lum/node-shared/stageCharacters";
 import designView from "./designView.vue";
 import {
-  adoptDraft, extractAssets, modes, parseStudioResponse, restoreVersion, saveDraft, snapshotEpisode, studioRequest, studioSource,
-  type StudioGenerate, type StudioMode,
+  adoptDraft, extractAssets, modes, restoreVersion, snapshotEpisode, studioSource,
+  type StudioGenerate, type StudioMode, type StudioTask,
 } from "./studio";
 
-const props = defineProps<{ document: ScriptDocument; episode: ScriptEpisode; generate: StudioGenerate; disabled?: boolean }>();
+const props = defineProps<{ document: ScriptDocument; episode: ScriptEpisode; generate: StudioGenerate; task?: StudioTask; disabled?: boolean }>();
 const emit = defineEmits<{ change: []; close: [] }>();
 const pages = { draft: "候选稿", design: "已采用", versions: "历史版本" };
 const page = ref<keyof typeof pages>(props.episode.draft || !props.episode.design ? "draft" : "design");
-const mode = ref<StudioMode>(props.episode.draft?.design.mode ?? "protect");
-const instruction = ref("");
-const controller = shallowRef<AbortController>();
-const busy = computed(() => !!controller.value);
+const mode = ref<StudioMode>(props.task?.mode ?? props.episode.draft?.design.mode ?? "protect");
+const instruction = ref(props.task?.instruction ?? "");
+const busy = computed(() => !!props.task);
 const source = computed(() => studioSource(props.document, props.episode));
 const stale = computed(() => props.episode.draft?.source !== source.value);
 const activeDesign = computed(() => !!episodeDesignPrompt(props.episode));
 const readCharacters = inject(stageCharactersKey, undefined);
 const actors = ref<StageCharacter[]>([]);
-const actorIds = ref<string[]>([]);
+const actorIds = ref<string[]>([...props.task?.actorIds ?? []]);
 const loadingActors = ref(false);
 let disposed = false;
-onScopeDispose(() => { disposed = true; controller.value?.abort(); });
+onScopeDispose(() => { disposed = true; });
+if (actorIds.value.length) void loadActors(true);
 watch(() => props.episode.draft, draft => { if (draft) page.value = "draft"; });
 
 function dateLabel(value: string) {
@@ -122,21 +122,7 @@ async function generateDraft() {
   if (busy.value || props.disabled) return;
   const previousId = props.episode.draft?.id;
   if (previousId && !await confirmChange("新稿生成成功后会替换当前候选稿，已采用版本保持不变。", "重新生成")) return;
-  const { document, episode } = props;
-  const selected = mode.value;
-  const original = source.value;
-  const task = new AbortController();
-  controller.value = task;
-  try {
-    const { prompt, system } = studioRequest(document, episode, selected, instruction.value);
-    const result = await props.generate(prompt, system, task.signal, [...actorIds.value]);
-    if (disposed || task.signal.aborted || props.episode !== episode || props.document !== document) return;
-    saveDraft(document, episode, original, previousId, parseStudioResponse(result, selected));
-    emit("change");
-    page.value = "draft";
-    ElMessage.success("候选稿已生成，请核对后采用。");
-  } catch (error) { if (!task.signal.aborted) report(error); }
-  finally { controller.value = undefined; }
+  await props.generate(props.episode, mode.value, instruction.value, [...actorIds.value]);
 }
 function editDraft(content: string) {
   const draft = props.episode.draft;

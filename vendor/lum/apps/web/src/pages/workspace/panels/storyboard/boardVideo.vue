@@ -7,7 +7,7 @@
   </teleport>
   <teleport :to="historyTarget">
     <boardVideoHistory ref="historyPanel" v-show="stage === 'video'" :video="video" :directory="directory" :busy="busy" :adopting="adopting" :actionError="error"
-      :shot="shot" :previousShot="previousShot" :assets="assets" :referenceIds="referenceIds"
+      :shot="shot" :previousShot="previousShot" :assets="assets" :referenceIds="referenceIds" :tracking="jobs.tracking"
       :persist="persist" @recover="recover" @adopt="adopt" />
     <section v-if="stage !== 'video'" class="frameHistory">
       <h3>图片生成记录</h3>
@@ -108,7 +108,8 @@
       <p v-if="problem" class="error" role="status">{{ problem }}</p>
       <teleport :to="submitTarget"><button type="button" class="generateShot" :disabled="!!problem || !model || busy" :title="problem || (!model ? '请先配置视频模型' : undefined)" @click="review">{{ busy ? '正在处理…' : '生成分镜视频' }}</button></teleport>
     </template>
-    <p v-if="error" class="error" role="alert">{{ error }}</p>
+    <p v-if="videoJob" role="status">本镜视频处理中，可切换镜头。<button type="button" @click="videoJob.abort()">停止等待</button> 已提交的任务仍会继续。</p>
+    <p v-if="error || jobs.errors.get('video')" class="error" role="alert">{{ error || jobs.errors.get('video') }}</p>
   </section>
   <el-dialog :modelValue="!!draft" title="确认视频生成" width="min(760px, 92vw)" alignCenter appendToBody destroyOnClose @update:modelValue="!$event && closeReview()">
     <template v-if="reviewedDraft">
@@ -175,11 +176,12 @@ import { boardImageRecords, composeBoardVideoPrompt } from "./boardTimelineModel
 import boardContinuityClip from "./boardContinuityClip.vue";
 import { boardCardNumber, createBoardCardPng } from "./boardCard";
 import boardVideoHistory from "./boardVideoHistory.vue";
+import type { BoardShotJobs } from "./boardFrameJobs";
 import { storeAssetBlob } from "./boardAssetImages";
 import { compressVideoReference } from "./boardVideoReferenceCompression";
 
 const props = defineProps<{
-  shot: BoardShot; referenceIds: string[]; directory: string; prompt: string; promptOverride?: string; ratio: string; persist: () => Promise<void>; assets: BoardAsset[]; addAsset: (asset: BoardAsset) => void;
+  jobs: BoardShotJobs; shot: BoardShot; referenceIds: string[]; directory: string; prompt: string; promptOverride?: string; ratio: string; persist: () => Promise<void>; assets: BoardAsset[]; addAsset: (asset: BoardAsset) => void;
   historyTarget: HTMLElement; modeTarget: HTMLElement; submitTarget: HTMLElement;
   adoptVersion: (shot: BoardShot, version: BoardVideoVersion) => Promise<void>;
   previousShot?: BoardShot;
@@ -198,11 +200,13 @@ const generationPrompt = computed({
     else video.value.promptOverride = text;
   },
 });
-const ai = useNodeAi();
+const ai = useNodeAi("视频提示词");
 const models = shallowRef<NodeMediaModel[]>([]);
 const modelKey = (item: NodeMediaModel) => JSON.stringify([item.providerId, item.modelId]);
 const model = computed(() => models.value.find(item => modelKey(item) === video.value.model));
-const loading = ref(false), error = ref(""), busy = ref(false), adopting = ref(false);
+const loading = ref(false), error = ref(""), localBusy = ref(false), adopting = ref(false);
+const videoJob = computed(() => props.jobs.active.get("video"));
+const busy = computed(() => localBusy.value || !!videoJob.value);
 const lifetime = new AbortController();
 onScopeDispose(() => { lifetime.abort(); closeReview(); });
 useModelForm(video, model);
@@ -309,7 +313,7 @@ async function uploadFrame(event: Event) {
   input.value = "";
   if (!file || busy.value) return;
   const edge = activeEdge.value;
-  busy.value = true;
+  localBusy.value = true;
   error.value = "";
   try {
     const mime = getMediaMimeType(file);
@@ -323,7 +327,7 @@ async function uploadFrame(event: Event) {
     await props.persist();
   } catch (cause) {
     if (!lifetime.signal.aborted) error.value = message(cause);
-  } finally { busy.value = false; }
+  } finally { localBusy.value = false; }
 }
 const adoptedPrevious = computed(() => {
   const previous = (props.previousShot ?? props.previousSceneShot)?.video;
@@ -355,11 +359,11 @@ const previousPerformance = computed(() => {
 async function bringPreviousTail() {
   const selectedWorkflow = workflow.value;
   if (busy.value || selectedWorkflow === "multi" || !previousTailAvailable.value) return;
-  busy.value = true;
+  localBusy.value = true;
   error.value = "";
   try { await props.usePreviousTail(selectedWorkflow); }
   catch (cause) { if (!lifetime.signal.aborted) error.value = message(cause); }
-  finally { busy.value = false; }
+  finally { localBusy.value = false; }
 }
 const media = computed(() => {
   try {
@@ -399,6 +403,7 @@ watch(resolutions, items => {
   if (model.value && !items.includes(video.value.resolution)) video.value.resolution = items[0] ?? "";
 }, { immediate: true, flush: "sync" });
 const problem = computed(() => {
+  if (!videoJob.value && video.value.versions.some(version => version.state === "pending")) return "本镜已有待取回的视频，请在生成记录中复查原任务。";
   if (media.value.error) return media.value.error;
   const shot = props.shot;
   if (!generationPrompt.value.trim()) return "请填写视频提示词。";
@@ -438,7 +443,7 @@ async function loadModels(refresh = true) {
 onMounted(() => {
   void loadModels(false);
   const pending = video.value.versions.find(v => v.state === "pending");
-  if (pending) void recover(pending);
+  if (pending && !props.jobs.errors.has("video")) void recover(pending);
 });
 
 type PreparedImage = { path: string; blob: Blob; url: string };
@@ -714,7 +719,7 @@ async function review() {
   const sourcePlan = submission.value;
   if (busy.value || draft.value || !sourcePlan) return;
   if (!sourcePlan.input) { error.value = sourcePlan.error; return; }
-  busy.value = true; error.value = "";
+  localBusy.value = true; error.value = "";
   const prepared: PreparedImage[] = [];
   try {
     const id = crypto.randomUUID();
@@ -745,21 +750,29 @@ async function review() {
   } catch (cause) {
     prepared.forEach(card => URL.revokeObjectURL(card.url));
     if (!lifetime.signal.aborted) error.value = message(cause);
-  } finally { busy.value = false; }
+  } finally { localBusy.value = false; }
 }
-async function track(version: BoardVideoVersion, input?: NodeVideoRequest) {
-  const persist = props.persist, directory = props.directory;
+async function track(version: BoardVideoVersion, signal: AbortSignal, input?: NodeVideoRequest) {
+  const { persist, directory, jobs, shot } = props;
+  if (!shot.video?.versions.includes(version)) throw Error("本镜视频记录已变化，请重新核对");
   let terminalFailure = false;
   const options = { taskId: version.id, onStatus(status: NodeMediaTaskStatus) {
     terminalFailure = status.state === "failed" || status.state === "cancelled" || status.state === "interrupted" && !status.resumable;
   } };
   try {
-    const results = input ? await ai.generateVideo(input, lifetime.signal, options) : await ai.resumeMedia(directory, version.id, lifetime.signal, options);
+    const results = await jobs.trackMedia(version.id, () => input
+      ? jobs.ai.generateVideo(input, signal, options)
+      : jobs.ai.resumeMedia(directory, version.id, signal, options));
+    signal.throwIfAborted();
+    jobs.verify();
+    if (!shot.video?.versions.includes(version)) return;
     const result = results.find(r => r.mediaType === "video" && /^video\//.test(r.mimeType) && isBoardAssetPath(r.path));
     if (!result) throw Error("原任务未返回有效视频文件");
     Object.assign(version, { state: "ready", path: result.path, mimeType: result.mimeType, message: undefined });
   } catch (cause) {
-    if (lifetime.signal.aborted) return;
+    if (signal.aborted) throw cause;
+    jobs.verify();
+    if (!shot.video?.versions.includes(version)) return;
     version.state = terminalFailure || !!(cause as { mediaTaskRejected?: boolean })?.mediaTaskRejected ? "failed" : "interrupted";
     version.message = message(cause);
   }
@@ -772,10 +785,14 @@ async function generate() {
   const input = reviewInput.value;
   const displayPrompt = input.prompt === reviewed.input.prompt ? reviewed.prompt : input.prompt;
   closeReview();
-  busy.value = true; error.value = "";
-  const state = video.value, persist = props.persist;
-  try {
-    const signal = lifetime.signal;
+  error.value = "";
+  const state = video.value, { persist, jobs, shot } = props;
+  await jobs.run("video", async signal => {
+    const verify = () => {
+      signal.throwIfAborted();
+      jobs.verify();
+      if (state !== shot.video) throw new Error("本镜视频设置已替换，未提交视频");
+    };
     const workspace = useWorkspaceFiles(input.directory);
     if (prepared.length) {
       signal.throwIfAborted();
@@ -791,7 +808,7 @@ async function generate() {
         await workspace.write(image.path, image.blob, true, signal);
       }
     }
-    signal.throwIfAborted();
+    verify();
     const { directory, outputDirectory, ...request } = input;
     state.versions.unshift({ id, state: "pending", modelLabel, createdAt: new Date().toISOString(),
       ...(reviewed.performance || reviewed.directionText || input.prompt !== reviewed.input.prompt
@@ -800,7 +817,7 @@ async function generate() {
     const version = state.versions[0]!;
     try {
       await persist();
-      signal.throwIfAborted();
+      verify();
     } catch (cause) {
       const index = state.versions.indexOf(version);
       if (index >= 0) state.versions.splice(index, 1);
@@ -808,16 +825,13 @@ async function generate() {
       if (signal.aborted) await persist();
       throw cause;
     }
-    await track(version, input);
-  } catch (cause) { if (!lifetime.signal.aborted) error.value = message(cause); }
-  finally { busy.value = false; }
+    await track(version, signal, input);
+  });
 }
 async function recover(version: BoardVideoVersion) {
   if (busy.value) return;
-  busy.value = true; error.value = "";
-  try { await track(version); }
-  catch (cause) { error.value = message(cause); }
-  finally { busy.value = false; }
+  error.value = "";
+  await props.jobs.run("video", signal => track(version, signal));
 }
 async function adopt(version: BoardVideoVersion) {
   if (adopting.value) return;

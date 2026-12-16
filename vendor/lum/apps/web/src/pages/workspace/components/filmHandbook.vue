@@ -180,6 +180,7 @@ import {
   IconTrash, IconUser, IconUsers, IconWorld,
 } from "@tabler/icons-vue";
 import type { BoardAsset, BoardProject } from "../panels/storyboard/boardProject";
+import { mergeWritingHandbook, type WritingProduction } from "../panels/writing/writingProduction";
 import type { listFilmSources } from "./filmSources";
 import { filmFields as globals } from "./filmAnalysis";
 import filmAnalysis from "./filmAnalysis.vue";
@@ -298,18 +299,41 @@ async function save() {
     saved.value=next;
     error.value="";
     visible.value=false;
-    ElMessage.success("导演手册已保存");
+    if (!syncingWriting) ElMessage.success("导演手册已保存");
+    return true;
   } catch {
     error.value="保存失败，项目手册可能已被其他窗口修改。请先保留本次编辑，再重新读取。";
   } finally { saving.value=false; }
+}
+let syncingWriting = false;
+async function importWritingSettings(data: WritingProduction) {
+  if (visible.value || syncingWriting || loading.value || saving.value || extracting.value) {
+    throw Error("导演手册正在使用，请先完成编辑后再同步。");
+  }
+  syncingWriting = true;
+  try {
+    await reload();
+    if (broken.value) throw Error(error.value);
+    lifetime.signal.throwIfAborted();
+    const { book, added, report } = mergeWritingHandbook(saved.value, data);
+    if (added) {
+      draft.value = book;
+      if (!await save()) throw Error(error.value || "请打开导演手册核对保存结果。");
+    }
+    return report;
+  } finally {
+    syncingWriting = false;
+  }
 }
 void reload();
 window.addEventListener("focus", () => {
   if (!visible.value) void reload();
 }, { signal: lifetime.signal });
 defineExpose({
+  importWritingSettings,
   read: () => saved.value,
   open: () => {
+    if (syncingWriting) { ElMessage.info("正在同步编剧资料，请稍后打开手册。"); return; }
     if (!visible.value) {
       visible.value=true;
       reset();

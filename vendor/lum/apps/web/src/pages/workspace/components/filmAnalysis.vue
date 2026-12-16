@@ -109,7 +109,7 @@ const props = defineProps<{
 const emit = defineEmits<{ close: []; apply: [book:FilmMemory, count:number] }>();
 const visible=ref(true), busy=ref(false), listing=ref(false), reading=ref(false);
 const config=ref<{ model?:string; followDefaultModel?:boolean }>({});
-const ai=useNodeAi();
+const ai=useNodeAi("导演手册");
 const film=useFilmMemory();
 const { selected, models, choose, loading } = useTextModel(config,busy);
 const modelKey = (model:NodeAiModel) => JSON.stringify([model.providerId,model.modelId]);

@@ -74,7 +74,7 @@ const { node } = useNode();
 const flow = useVueFlow();
 const files = useNodeFiles();
 const loadFfmpeg = useNodeFfmpeg();
-const ai = useNodeAi();
+const ai = useNodeAi("承接上一镜");
 const nodeEvent = useNodeEvent();
 const callTools = useNodeToolsContext();
 const getCanvas = inject<(() => { id: string } | undefined) | undefined>("canvas", undefined);

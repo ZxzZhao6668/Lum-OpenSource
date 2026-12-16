@@ -143,7 +143,15 @@ function mergeShot(local: BoardShot, incoming: BoardShot, choices: Choices) {
 
 type Location = { scene: BoardScene; topId: string; shot: BoardShot };
 
-function initialPlaceholder(episode: BoardEpisode) {
+export function linkedEpisode(episode: BoardEpisode, origin: Origin) {
+  function matches(shot: BoardShot): boolean {
+    return shot.scriptSource?.canvasPath === origin.canvasPath && shot.scriptSource.nodeId === origin.nodeId
+      || !!shot.mergedFrom?.some(matches);
+  }
+  return episode.scenes.some(scene => scene.shots.some(matches));
+}
+
+export function initialPlaceholder(episode: BoardEpisode) {
   const scene = episode.scenes[0], shot = scene?.shots[0];
   if (!scene || !shot || episode.scenes.length !== 1 || scene.shots.length !== 1 ||
     scene.name !== "场景 1" || scene.openingBlocking || scene.transition ||

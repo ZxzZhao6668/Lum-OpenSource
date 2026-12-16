@@ -1,6 +1,7 @@
 import type { ModelDefinition } from "../modelGeometry";
 import { chineseBeastDesigns } from "./chineseBeasts";
 import { worldBeastDesigns } from "./worldBeasts";
+import { ancientLandscapeDesigns } from "./ancientLandscape";
 import type { SceneAsset } from "../sceneDocument";
 import { groundParts } from "./shared";
 import { produceDesigns } from "./produce";
@@ -483,6 +484,7 @@ const masterDesigns = [
   ...woodyExpansionBatchFourteenDesigns,
   ...chineseBeastDesigns,
   ...worldBeastDesigns,
+  ...ancientLandscapeDesigns,
 ];
 
 export const masterNatureAssets: SceneAsset[] = masterDesigns.map((entry, design) => ({

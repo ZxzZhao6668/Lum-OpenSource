@@ -12,7 +12,7 @@ def _cine_lights(rig, radius, back, right, indoor):
     direct = [item for item in active if item['type'] not in ('ambient','hemisphere')]
     main = max(direct or active, key=lambda item: item['intensity'], default=None)
     evening = studio.get('lighting') == 'evening'
-    soft = studio.get('lighting') == 'soft'
+    soft = studio.get('lighting') == 'soft' or profile == 'detail'
     key = Vector(rgb(main['color'] if main else '#fff1d8'))
     level = min(1.0, main['intensity'] if main else 1.0) / (1 + .45 * max(0,len(direct)-1))
     side = -1
@@ -26,6 +26,7 @@ def _cine_lights(rig, radius, back, right, indoor):
     def area(name, offset, tint, width, strength):
         data = bpy.data.lights.new(name, 'AREA')
         data.shape = 'DISK'
+        soft_shadow(data)
         data.size = reach * width * (1.25 if soft else 1)
         data.energy = level * strength * reach**2
         data.color = tint
@@ -50,20 +51,35 @@ def _cine_mist(radius, distance, indoor):
     node, link = group.nodes.new, group.links.new
     offset = node('ShaderNodeVectorMath')
     offset.operation = 'ADD'
-    link(node('ShaderNodeNewGeometry').outputs['Position'], offset.inputs[0])
+    position = node('ShaderNodeNewGeometry').outputs['Position']
+    link(position, offset.inputs[0])
     _cine['mistOffset'] = offset.inputs[1]
     noise = node('ShaderNodeTexNoise')
-    noise.inputs['Scale'].default_value = 1.25 / radius
+    noise.inputs['Scale'].default_value = 1.25 / max(2,radius)
     noise.inputs['Detail'].default_value = 2
     link(offset.outputs[0], noise.inputs['Vector'])
     depth = node('ShaderNodeMapRange')
     depth.clamp = True
-    depth.inputs['From Min'].default_value = .32 * distance
-    depth.inputs['From Max'].default_value = 2.25 * distance
-    depth.inputs['To Max'].default_value = .14 if indoor else .24
+    depth.interpolation_type = 'SMOOTHSTEP'
+    depth.inputs['From Min'].default_value = max(1.5, .28 * distance)
+    depth.inputs['From Max'].default_value = max(8 if indoor else 18, 2.65 * distance)
+    depth.inputs['To Max'].default_value = .16 if indoor else .36
     link(node('ShaderNodeCameraData').outputs['View Distance'], depth.inputs['Value'])
+    # A low-lying veil follows world height. High balconies keep more contrast.
+    xyz = node('ShaderNodeSeparateXYZ')
+    link(position, xyz.inputs[0])
+    height = node('ShaderNodeMapRange')
+    height.clamp = True
+    height.inputs['From Min'].default_value = .2
+    height.inputs['From Max'].default_value = max(4, radius * 1.6)
+    height.inputs['To Min'].default_value = 1
+    height.inputs['To Max'].default_value = .56
+    link(xyz.outputs['Z'], height.inputs['Value'])
+    variation = node('ShaderNodeMapRange')
+    variation.inputs['To Min'].default_value = .68
+    link(noise.outputs['Fac'], variation.inputs['Value'])
     density = depth.outputs[0]
-    for factor in (noise.outputs['Fac'], node('ShaderNodeLightPath').outputs['Is Camera Ray']):
+    for factor in (height.outputs[0], variation.outputs[0], node('ShaderNodeLightPath').outputs['Is Camera Ray']):
         multiply = node('ShaderNodeMath')
         multiply.operation = 'MULTIPLY'
         link(density, multiply.inputs[0])

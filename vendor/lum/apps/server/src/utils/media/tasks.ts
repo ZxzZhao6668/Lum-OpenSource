@@ -8,7 +8,7 @@ import { audioGenerationSchema, generationProgressSchema, imageGenerationSchema,
 import { z } from "zod";
 import { error, errorFromCause, success } from "@/lib/responseFormat";
 import conf from "@/utils/conf";
-import { generateMedia, type MediaGenerationCheckpoint } from "@/utils/media/generation";
+import { generateMedia, type CodexImageStage, type MediaGenerationCheckpoint } from "@/utils/media/generation";
 import { resolveWorkspacePath } from "@/utils/workspace/files";
 
 import { enhancementProvider, executeEnhancement, frozenEnhancementSchema, legacyFlashUnitPrice } from "./enhancement";
@@ -71,6 +71,7 @@ type MediaTask = {
   key: string;
   // 本机授权只在提交时传递，不保存到任务记录，也不从历史任务恢复。
   allowCodexImage?: boolean;
+  codexImageStage?: CodexImageStage;
   record: TaskRecord;
   blobs: BlobReference[];
   prepared?: { source: ProviderTaskData; data: ProviderTaskData; blobs: BlobReference[] };
@@ -298,6 +299,8 @@ async function snapshot(task: MediaTask) {
     validUntil: frozen.validUntil, outputSize: frozen.capabilities.outputSize,
     ...(frozen.quote ? { cost: frozen.quote.cost, seconds: frozen.quote.seconds } : {}) } : undefined;
   const progress = enhancementProgress(task);
+  const codexImageProgress = state === "running" && task.active && task.codexImageStage
+    ? { stage: task.codexImageStage, startedAt: task.record.createdAt } : undefined;
   const generationProgress = !frozen && (state === "running" || task.record.generationProgress?.stage === "accepted") ? task.record.generationProgress : undefined;
   const checkpoint = task.record.checkpoint.providerData;
   const req = task.record.request;
@@ -307,7 +310,11 @@ async function snapshot(task: MediaTask) {
   const remoteId = a7wTask || starcubeTask ? checkpoint?.taskId : undefined;
   const externalTaskId = (typeof remoteId === "string" || typeof remoteId === "number" && Number.isSafeInteger(remoteId))
     && /^[A-Za-z0-9_-]{1,128}$/.test(String(remoteId)) ? String(remoteId) : undefined;
-  return { taskId, state, preparation, externalTaskId, resumable: await resumable(task), nodeId, canvasPath, providerData: publicData(task), ...(generationProgress ? { generationProgress } : {}), ...(progress ? { progress } : {}), ...(result ? { result } : {}) };
+  return {
+    taskId, state, preparation, externalTaskId, resumable: await resumable(task), nodeId, canvasPath, providerData: publicData(task),
+    ...(codexImageProgress ? { codexImageProgress } : {}), ...(generationProgress ? { generationProgress } : {}),
+    ...(progress ? { progress } : {}), ...(result ? { result } : {}),
+  };
 }
 
 async function execute(task: MediaTask, resume: boolean) {
@@ -320,6 +327,10 @@ async function execute(task: MediaTask, resume: boolean) {
         Object.assign(record.checkpoint, patch);
         await persist(task);
       }),
+      // 本机生图阶段只由当前会话的事件驱动，不写入磁盘或冒充供应商接单回执。
+      reportCodexStage: (stage: CodexImageStage) => {
+        if (record.state === "running" && task.active && !resume) task.codexImageStage = stage;
+      },
       reportProgress: (progress: ProviderGenerationProgress) => locked(task.key, async () => {
         if (record.state !== "running" || record.enhancement || (resume && progress.stage !== "accepted")) return;
         if (progress.stage === "accepted" && progress.externalTaskId?.toLowerCase() === record.taskId.toLowerCase()) {
@@ -361,6 +372,7 @@ async function execute(task: MediaTask, resume: boolean) {
   } finally {
     await locked(task.key, async () => {
       task.active = false;
+      task.codexImageStage = undefined;
       task.controller = undefined;
       task.settledAt = Date.now();
       activeCount--;

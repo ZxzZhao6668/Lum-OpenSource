@@ -214,6 +214,13 @@ async function poll(ctx: Context, id: string): Promise<MediaAsset[]> {
       throw failed("星云任务 " + id + " 生成失败。" + detail);
     }
     if (task.status === "success") {
+      if (task.output_type === "image" || task.image_url) {
+        const url = httpsLink(task.image_url);
+        if (!url) throw new Error("星云图片任务 " + id + " 已完成，请稍后取回原任务获取图片直链。");
+        const path = new URL(url).pathname.toLowerCase();
+        const mimeType = path.endsWith(".webp") ? "image/webp" : /\.jpe?g$/.test(path) ? "image/jpeg" : "image/png";
+        return [{ mediaType: "image", type: "url", mimeType, url }];
+      }
       // Prefer the delivery endpoint, which resolves authenticated relative paths into public links.
       let url: string | undefined;
       try { url = resultLink((await readTask(ctx, path + "/video-link?check=0")).video_url); }
@@ -240,7 +247,7 @@ async function recover(ctx: Context, clientId: string, submissionDetail = "") {
   for (let offset = 0; ; ) {
     let page: Json;
     try {
-      page = await readTask(ctx, "/api/studio/tasks?q=" + encodeURIComponent(clientId) + "&limit=50&offset=" + offset);
+      page = await readTask(ctx, "/api/studio/tasks?client_task_id=" + encodeURIComponent(clientId) + "&limit=50&offset=" + offset);
     } catch (error) {
       ctx.signal?.throwIfAborted();
       throw new Error("星云查单失败，请保留业务编号 " + clientId + " 并稍后取回原任务。" + ctx.tool.errorMessage(error));
@@ -254,11 +261,101 @@ async function recover(ctx: Context, clientId: string, submissionDetail = "") {
   throw new Error("星云暂未查到业务编号 " + clientId + " 的任务，请稍后取回原任务。" + submissionDetail);
 }
 
+const imageModels: { id: string; imageSizes: string[]; maxRefs: number; defaultEffort?: string }[] = [
+  { id: "seedream_5.5", imageSizes: ["1.5K","2K","3K"], maxRefs: 10 },
+  { id: "nova3", imageSizes: ["2K","1K","4K","8K"], maxRefs: 10 },
+  { id: "gpt_image_2_6_sunburst", imageSizes: ["2K","1K","4K"], maxRefs: 16, defaultEffort: "medium" },
+  { id: "gpt_image_2_6_flare", imageSizes: ["1K","2K","4K"], maxRefs: 16, defaultEffort: "low" },
+];
+function imageSettings(request: { model: string; size?: string; ratio?: string; other?: Record<string, unknown> }) {
+  const model = imageModels.find(item => item.id === request.model);
+  if (!model) throw failed("请选择已接入的星云图片模型。");
+  const quality = request.size?.trim().toUpperCase() || model.imageSizes[0]!;
+  const ratio = request.ratio || "16:9";
+  if (!model.imageSizes.includes(quality)) throw failed(model.id + " 支持 " + model.imageSizes.join("、") + "。");
+  const supported = [...ratios, "21:9"];
+  if (!supported.includes(ratio)) throw failed("星云生图支持 " + supported.join("、") + "。");
+  const effort = model.defaultEffort ? String(request.other?.effort || model.defaultEffort) : undefined;
+  if (effort && !["low", "medium", "high", "xhigh", "max"].includes(effort)) throw failed("请重新选择图片模型的推理强度。");
+  return { model: model.id, quality, aspect_ratio: ratio, ...(effort ? { effort } : {}) };
+}
+async function imagePrice(ctx: Context, request: Extract<ProviderPriceRequest, { type: "image" }>) {
+  try {
+    const { model, quality, effort } = imageSettings(request);
+    const response = await ctx.tool.fetch(baseUrl + "/api/pricing", { redirect: "error", signal: AbortSignal.timeout(6000) });
+    if (!response.ok) return null;
+    const catalog = object(await response.json());
+    const prices = object(object(object(catalog.images).models)[model]);
+    const raw = effort ? object(object(prices.prices_per_image_by_effort)[quality])[effort] : object(prices.prices_per_image)[quality];
+    const count = request.n ?? 1;
+    if (typeof raw !== "number" || !Number.isFinite(raw) || raw < 0 || !Number.isSafeInteger(count) || count < 1) return null;
+    return { price: Number((raw * count).toFixed(4)) + " 积分", tips: "公开参考价，" + quality + (effort ? " · " + effort : "") + "，每张 " + raw + " 积分。结算以客户卡账单为准。" };
+  } catch { ctx.signal?.throwIfAborted(); return null; }
+}
+
+async function submit(ctx: Context, endpoint: string, params: ProviderTaskData, links: string[]) {
+  const clientId = uniqueId();
+  const body = { ...params, client_task_id: clientId };
+  // Recovery only requires the ID. Do not persist signed URLs or the original video link.
+  const privateSource = !!params.video_url || links.some(link => new URL(link).search);
+  await ctx.saveTaskData?.(privateSource ? { clientId } : { clientId, submission: body });
+  ctx.signal?.throwIfAborted();
+  await ctx.reportProgress?.({ stage: "submitting" });
+  let response: Json;
+  try {
+    response = await api(ctx, endpoint, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }, 60_000);
+  } catch (error) {
+    ctx.signal?.throwIfAborted();
+    if (object(error).rejected) throw failed(ctx.tool.errorMessage(error));
+    return recover(ctx, clientId, ctx.tool.errorMessage(error));
+  }
+  if (response.status !== "success" || !isTaskId(response.task_id)) return recover(ctx, clientId);
+  return accepted(ctx, clientId, response.task_id);
+}
+
 export default {
-  id: "yunwenke", label: "星云", version: "1.2.0", apiUrl: "https://api.yunwenke.com",
-  readme: "填写映界 Studio 客户卡，三个模型共用此卡，生成时长为 4–30 整秒。特惠 2.5（按条）支持 16:9 和 9:16，可用纯文字、最多 30 张图片，或图片搭配最多 10 段音频。星云 2.5（按条）与星云 2.5（按秒）还可使用最多 10 段参考视频，视频画幅须与任务一致，总时长不能超过生成时长。用 @图片1、@视频1、@音频1 引用各类素材，本地素材会自动上传。结算以当前卡密账单为准。文档 https://api.yunwenke.com/static/studio/api-docs.html",
+  id: "yunwenke", label: "星云", version: "1.3.0", apiUrl: "https://api.yunwenke.com",
+  readme: "填写映界 Studio 客户卡，图片、视频和超分共用此卡。Seedream 5.5 与 Nova Banana 3 最多 10 张参考图，两款 GPT Image 2.6 最多 16 张并支持五档推理强度。单张 PNG、JPEG、WebP 不超过 25 MB。视频超分从视频节点进入，选择 4–60 秒原片，支持 720p、1080p、4K，需原片公网 HTTPS 直链。普通视频生成时长为 4–30 整秒。特惠 2.5（按条）支持 16:9 和 9:16，可用纯文字、最多 30 张图片，或图片搭配最多 10 段音频。星云 2.5（按条）与星云 2.5（按秒）还可使用最多 10 段参考视频，视频画幅须与任务一致，总时长不能超过生成时长。用 @图片1、@视频1、@音频1 引用各类素材，本地素材会自动上传。结算以当前卡密账单为准。文档 https://api.yunwenke.com/static/studio/api-docs.html",
   rules,
   models: [{
+    id: "seedream_5.5", label: "Seedream 5.5", type: "image", mode: ["text", ["imageReference:10"]], imageBatchMax: 1,
+    imageSizes: ["1.5K","2K","3K"], imageRatios: ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"],
+  }, {
+    id: "nova3", label: "Nova Banana 3", type: "image", mode: ["text", ["imageReference:10"]], imageBatchMax: 1,
+    imageSizes: ["2K","1K","4K","8K"], imageRatios: ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"],
+  }, {
+    id: "gpt_image_2_6_sunburst", label: "GPT Image 2.6 Sunburst", type: "image", mode: ["text", ["imageReference:16"]], imageBatchMax: 1,
+    imageSizes: ["2K","1K","4K"], imageRatios: ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"],
+    rules: [{ type: "select", field: "effort", title: "推理强度", value: "medium", options: [
+      { label: "低", value: "low" }, { label: "中", value: "medium" }, { label: "高", value: "high" },
+      { label: "超高", value: "xhigh" }, { label: "最高", value: "max" },
+    ] }],
+  }, {
+    id: "gpt_image_2_6_flare", label: "GPT Image 2.6 Flare", type: "image", mode: ["text", ["imageReference:16"]], imageBatchMax: 1,
+    imageSizes: ["1K","2K","4K"], imageRatios: ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"],
+    rules: [{ type: "select", field: "effort", title: "推理强度", value: "low", options: [
+      { label: "低", value: "low" }, { label: "中", value: "medium" }, { label: "高", value: "high" },
+      { label: "超高", value: "xhigh" }, { label: "最高", value: "max" },
+    ] }],
+  }, {
+    id: "video-upscale", label: "视频超分 · video-upscale", type: "video", operation: "upscale",
+    enhancementCapabilities: {
+      requiresPublicSourceUrl: true, outputSize: "provider",
+      unitPricing: { pointsPerSecond: 0.4, minimumSeconds: 4, pointsPerQuery: 0 },
+      outputPresets: [{ id: "1080p", label: "1080P" }, { id: "720p", label: "720P" }, { id: "4k", label: "4K" }],
+      maxInputBytes: 500000000, maxOutputBytes: 2000000000, maxWidth: 32000, maxHeight: 32000, maxPixels: 1024000000,
+      maxScale: 16, maxDuration: 60, minFps: 0.01, maxFps: 240, interpolation: ["none"], slowMotion: [1], audio: ["preserve"],
+    },
+  }, {
+    id: "video-upscale-1", label: "视频超分 · video-upscale-1", type: "video", operation: "upscale",
+    enhancementCapabilities: {
+      requiresPublicSourceUrl: true, outputSize: "provider",
+      unitPricing: { pointsPerSecond: 0.4, minimumSeconds: 4, pointsPerQuery: 0 },
+      outputPresets: [{ id: "1080p", label: "1080P" }, { id: "720p", label: "720P" }, { id: "4k", label: "4K" }],
+      maxInputBytes: 500000000, maxOutputBytes: 2000000000, maxWidth: 32000, maxHeight: 32000, maxPixels: 1024000000,
+      maxScale: 16, maxDuration: 60, minFps: 0.01, maxFps: 240, interpolation: ["none"], slowMotion: [1], audio: ["preserve"],
+    },
+  }, {
     id: "xingyun-2.5-tiao", label: "星云 2.5（按条）", type: "video",
     mode: ["text", ["imageReference:30", "videoReference:10", "audioReference:10"]],
     imageRatios: ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"],
@@ -275,6 +372,7 @@ export default {
     durationResolutionMap: [{ duration: [5,4,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30], resolution: ["720p", "480p", "1080p", "4K"] }],
   }],
   async getPrice(this: Context, request: ProviderPriceRequest) {
+    if (request.type === "image") return imagePrice(this, request);
     if (request.type !== "video" || !Object.hasOwn(rates, request.model)) return null;
     const { model, resolution, duration } = settings(request);
     let unit = rates[model]![resolution]!;
@@ -318,23 +416,56 @@ export default {
       this.signal?.throwIfAborted();
       throw failed("尚未提交生成。" + this.tool.errorMessage(error));
     }
-    const clientId = uniqueId();
-    const body = { ...params, prompt, client_task_id: clientId,
-      ...(imageUrls.length ? { image_urls: imageUrls } : {}), ...(videoUrls.length ? { video_urls: videoUrls } : {}), ...(audioUrls.length ? { audio_urls: audioUrls } : {}) };
-    // Signed reference links may grant access to private media. The business ID alone is sufficient for recovery.
-    const hasSignedLink = [...imageUrls, ...videoUrls, ...audioUrls].some(url => new URL(url).search);
-    await this.saveTaskData?.(hasSignedLink ? { clientId } : { clientId, submission: body });
-    await this.reportProgress?.({ stage: "submitting" });
-    let response: Json;
+    return submit(this, "/api/generate-video", { ...params, prompt,
+      ...(imageUrls.length ? { image_urls: imageUrls } : {}), ...(videoUrls.length ? { video_urls: videoUrls } : {}),
+      ...(audioUrls.length ? { audio_urls: audioUrls } : {}) }, [...imageUrls, ...videoUrls, ...audioUrls]);
+  },
+  async generateImage(this: Context, request: ImageRequest) {
+    key(this);
+    const params = imageSettings(request);
+    const spec = imageModels.find(item => item.id === params.model)!;
+    const inputs = request.images ?? [];
+    if (request.mask || (request.n ?? 1) !== 1) throw failed("星云生图每次请求限一张，不支持蒙版。");
+    if (inputs.length > spec.maxRefs) throw failed("该模型最多支持 " + spec.maxRefs + " 张参考图。");
+    const prompt = request.prompt.trim().replace(/@?\{\{\s*ref\s+(\d+)\s*\}\}/gi, "@图片$1");
+    if (!prompt || [...prompt].length > 5000) throw failed("星云图片提示词须为 1–5000 个字符。");
+    for (const match of prompt.matchAll(/@图片(\d+)/g)) {
+      if (!inputs[Number(match[1]) - 1]) throw failed("提示词中的 " + match[0] + " 缺少对应参考图。");
+    }
+    const files = inputs.map(input => {
+      const file = prepareInput(input, "image");
+      if (file.size > 25 * mib || (file.ext && !["jpg", "png", "webp"].includes(file.ext))) {
+        throw failed("星云生图参考图只能使用 PNG、JPEG 或 WebP，每张最多 25 MB。");
+      }
+      return file;
+    });
+    let links: string[];
     try {
-      response = await api(this, "/api/generate-video", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }, 60_000);
+      if (files.some(file => !file.url)) await this.reportProgress?.({ stage: "uploading" });
+      links = await upload(this, files, "image");
     } catch (error) {
       this.signal?.throwIfAborted();
-      if (object(error).rejected) throw failed(this.tool.errorMessage(error));
-      return recover(this, clientId, this.tool.errorMessage(error));
+      throw failed("尚未提交生图。" + this.tool.errorMessage(error));
     }
-    if (response.status !== "success" || !isTaskId(response.task_id)) return recover(this, clientId);
-    return accepted(this, clientId, response.task_id);
+    return submit(this, links.length ? "/v1/images/edits" : "/v1/images/generations",
+      { ...params, prompt, n: 1, ...(links.length ? { image_urls: links } : {}) }, links);
+  },
+  async startVideoUpscale(this: Context, request: VideoUpscalePreparationRequest) {
+    key(this);
+    const { model, source, options } = request;
+    if (!["video-upscale", "video-upscale-1"].includes(model)) throw failed("请选择星云视频超分模型。");
+    const resolution = options.outputPreset?.toLowerCase() || "1080p";
+    if (!["720p", "1080p", "4k"].includes(resolution)) throw failed("星云超分支持 720p、1080p 或 4K。");
+    const edge = resolution === "4k" ? 2160 : parseInt(resolution, 10);
+    if (Math.min(source.metadata.width, source.metadata.height) > edge) {
+      throw failed("选择的清晰度低于原片，请提高超分档位。");
+    }
+    const duration = source.metadata.duration;
+    if (!duration || duration < 4 || duration > 60) throw failed("星云超分需要 4–60 秒的原片。");
+    const videoUrl = httpsLink(source.publicUrl);
+    if (!videoUrl) throw failed("请提供与原片一致的公网 HTTPS 视频直链。");
+    if (!this.saveTaskData) throw failed("请更新 Lum 以保存超分任务号。");
+    return submit(this, "/api/generate-video", { model, resolution, video_url: videoUrl }, [videoUrl]);
   },
   async resumeTask(this: Context, data: ProviderTaskData) {
     key(this);

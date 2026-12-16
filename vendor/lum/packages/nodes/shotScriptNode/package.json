@@ -1,11 +1,12 @@
 {
   "name": "@lum/node-shot-script",
-  "version": "1.7.1",
+  "version": "1.8.4",
   "private": true,
   "exports": {
     "./shotDirection": "./src/shotDirection.ts",
     "./shotData": "./src/shotData.ts",
     "./importOriginalScript": "./src/importOriginalScript.ts",
+    "./writingSync": "./src/writingSync.ts",
     "./originalAnalysis": "./src/originalAnalysis.ts",
     "./shotBlocking": "./src/shotBlocking.ts",
     "./storyboardGrid": "./src/storyboardGrid.ts"

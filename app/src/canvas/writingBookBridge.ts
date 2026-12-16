@@ -1,9 +1,9 @@
 import { canvasOrigin } from '../runtimeConfig';
 import { currentProjectId } from '../projects/projectIdentity';
 import { createProject, listWritingProjectChoices, requireOpenableProject } from '../projects/projectStore';
-import type { Chapter } from './writingBook';
+import type { ArchivedChapter, Chapter } from './writingBook';
 
-type Book = { projectId: string; token: string; chapters: Chapter[] };
+type Book = { projectId: string; token: string; chapters: Chapter[]; archived: ArchivedChapter[] };
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
 function editedChapters(previous: Chapter[], value: unknown) {
@@ -35,6 +35,12 @@ export function installWritingBookBridge(frame: () => Window | null | undefined)
       frame()?.postMessage({type:'lum:writingBookChanged', projectId:opened.projectId}, canvasOrigin);
     };
   } catch { /* 没有跨窗口通知时，送入脚本前仍会读取数据库核对本章。 */ }
+  function notify(projectId:string, episodeIds:string[]) {
+    try {
+      changes?.postMessage({projectId, episodeIds});
+      window.dispatchEvent(new Event('dsh:content-updated'));
+    } catch { /* 修改已提交，通知失败不影响保存结果。 */ }
+  }
   const receive = (event: MessageEvent) => {
     const target = frame();
     if (!target || event.origin !== canvasOrigin || event.source !== target) return;
@@ -50,13 +56,29 @@ export function installWritingBookBridge(frame: () => Window | null | undefined)
         respond({projects, linked:currentProjectId});
         return;
       }
-      const {readWritingBook, saveWritingBook, isWritingChapterCurrent} = await import('./writingBook');
-      if (data.action === 'save' || data.action === 'verify') {
+      const {readWritingBook, saveWritingBook, isWritingChapterCurrent, splitWritingChapter, moveWritingChapter} = await import('./writingBook');
+      if (data.action === 'save' || data.action === 'verify' || data.action === 'split' ||
+          data.action === 'archive' || data.action === 'restore') {
         if (!opened || opened.token !== data.token) throw Error('已切换写作项目，请下载未保存的文稿再重新载入。');
         const {projectId, chapters} = opened;
+        if (data.action === 'archive' || data.action === 'restore') {
+          if (typeof data.chapterId !== 'string') throw Error('请先选择章节。');
+          const next = await moveWritingChapter(projectId,chapters,opened.archived,data.action,data.chapterId);
+          opened = {...opened,...next};
+          notify(projectId,[data.chapterId]);
+          respond({saved:true,...next});
+          return;
+        }
         if (data.action === 'verify') {
           const expected = chapters.find(chapter => chapter.id === data.chapterId);
           respond({current: !!expected && await isWritingChapterCurrent(projectId, expected)});
+          return;
+        }
+        if (data.action === 'split') {
+          const next = await splitWritingChapter(projectId, chapters, data.chapterId, data.parts);
+          opened.chapters = next;
+          notify(projectId,data.parts.map((part:Chapter) => part.id));
+          respond({saved:true, chapters:next});
           return;
         }
         const next = editedChapters(chapters, data.chapters);
@@ -64,10 +86,7 @@ export function installWritingBookBridge(frame: () => Window | null | undefined)
         if (episodeIds.length) {
           await saveWritingBook(projectId, chapters, next);
           opened.chapters = next;
-          try {
-            changes?.postMessage({projectId, episodeIds});
-            window.dispatchEvent(new Event('dsh:content-updated'));
-          } catch { /* The document is already saved. */ }
+          notify(projectId,episodeIds);
         }
         respond({saved:true});
         return;
@@ -76,9 +95,9 @@ export function installWritingBookBridge(frame: () => Window | null | undefined)
       if (data.action === 'open' && (typeof data.projectId !== 'string' || (data.projectId !== 'legacy' && !uuid.test(data.projectId)))) throw Error('项目编号无效。');
       if (data.action === 'create' && (typeof data.name !== 'string' || !['novel','script'].includes(data.kind))) throw Error('请填写项目名称并选择类型。');
       const project = data.action === 'create' ? await createProject(data.name, data.kind) : await requireOpenableProject(data.projectId);
-      const chapters = await readWritingBook(project.id);
+      const {chapters,archived} = await readWritingBook(project.id);
       if (!chapters.length) throw Error('项目中没有可编辑的章节。');
-      opened = {projectId:project.id, token:crypto.randomUUID(), chapters};
+      opened = {projectId:project.id, token:crypto.randomUUID(), chapters, archived};
       respond({...opened, name:project.name});
     }).catch(error => respond({
       problem:error instanceof Error ? error.message : '写作项目暂时不可用。',

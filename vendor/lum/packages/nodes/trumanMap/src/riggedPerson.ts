@@ -5,6 +5,7 @@ import {
 } from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { createCharacterAnimationClips } from "./characterAnimations";
+import { addActorFace, skullGeometry } from "./actorFace";
 
 let personClips: AnimationClip[] | undefined;
 
@@ -84,12 +85,25 @@ export function createRiggedPerson(color: string): Group {
   }
   const torsoChain = ["hips", "spine", "chest", "neck"];
   const headChain = ["head", "headTip"];
-  addPart(new CapsuleGeometry(0.205, 0.41, 6, 16, 18).scale(1, 1, 0.72).translate(0, 1.07, 0), 0, torsoChain);
-  addPart(new SphereGeometry(0.16, 24, 16).translate(0, 1.59, 0), 0, headChain);
+  function taper(geometry: BufferGeometry, radius: (y: number) => number, x = 0) {
+    const p = geometry.getAttribute("position");
+    for (let i = 0; i < p.count; i++) {
+      const r = radius(p.getY(i));
+      p.setX(i, x + (p.getX(i) - x) * r);
+      p.setZ(i, p.getZ(i) * r);
+    }
+    geometry.computeVertexNormals();
+    return geometry;
+  }
+  const torso = new CapsuleGeometry(.205, .41, 8, 24, 20).scale(1, 1, .72).translate(0, 1.07, 0);
+  addPart(taper(torso, y => .88 + .12 * MathUtils.smoothstep(y, 1.04, 1.14) + .10 * (1 - MathUtils.smoothstep(y, .9, 1.04))), 0, torsoChain);
+  addPart(new CapsuleGeometry(.061, .13, 4, 16, 6).translate(0, 1.481, 0), 0, ["chest", "neck", "head"]);
+  addPart(skullGeometry().translate(0, 1.605, 0), 0, headChain);
   for (const [side, sign] of [["left", 1], ["right", -1]] as const) {
     const armChain = [`${side}UpperArm`, `${side}ForeArm`, `${side}Hand`, `${side}Fingers`];
     const armJoints = armChain.map(name => restPositions.get(name)!);
-    const arm = new CapsuleGeometry(0.065, 0.53, 6, 16, 20).translate(0, 1.115, 0);
+    const arm = taper(new CapsuleGeometry(.065, .48, 6, 16, 22).translate(0, 1.145, 0),
+      y => .57 + .36 * MathUtils.smoothstep(y, .9, 1.055) + .12 * MathUtils.smoothstep(y, 1.15, 1.3));
     const armPositions = arm.getAttribute("position");
     for (let index = 0; index < armPositions.count; index++) {
       point.fromBufferAttribute(armPositions, index);
@@ -103,6 +117,17 @@ export function createRiggedPerson(color: string): Group {
     arm.computeVertexNormals();
     // ACT: 连续肢体仅在关节邻域混权；骨段主体保留刚性，极端弯曲仍可能产生局部压缩。
     addPart(arm, 0, armChain);
+    // 腕骨带动掌面和拇指，其余四指在旧骨架的 Fingers 关节上一起屈伸。
+    const hand = armJoints[2]!;
+    const palm = new SphereGeometry(1, 16, 10).scale(.044, .06, .026).translate(hand.x, hand.y - .04, hand.z + .008);
+    addPart(palm, 0, [armChain[2]!, armChain[3]!]);
+    const thumb = new CapsuleGeometry(.012, .044, 4, 8).rotateZ(sign * .39).translate(hand.x + sign * .042, hand.y - .058, hand.z + .02);
+    addPart(thumb, 0, [armChain[2]!]);
+    for (const [i, length] of [.039, .046, .041, .029].entries()) {
+      const finger = new CapsuleGeometry(.009, length, 3, 8, 4).rotateX(-.17).rotateZ(sign * (1.5 - i) * .045);
+      finger.translate(hand.x + sign * (1.5 - i) * .019, hand.y - .076 - length / 2, hand.z + .017);
+      addPart(finger, 0, [armChain[2]!, armChain[3]!]);
+    }
     const clavicle = restPositions.get(`${side}Clavicle`)!;
     const shoulder = armJoints[0]!;
     const shoulderDirection = shoulder.clone().sub(clavicle);
@@ -110,17 +135,12 @@ export function createRiggedPerson(color: string): Group {
     bridge.applyQuaternion(new Quaternion().setFromUnitVectors(new Vector3(0, 1, 0), shoulderDirection.normalize()));
     bridge.translate(...clavicle.clone().add(shoulder).multiplyScalar(0.5).toArray());
     addPart(bridge, 0, [`${side}Clavicle`]);
-    addPart(new CapsuleGeometry(0.085, 0.70, 6, 16, 24).translate(sign * 0.11, 0.435, 0), 0, [`${side}Thigh`, `${side}Shin`, `${side}Foot`, `${side}Toe`]);
+    // 保留旧动作库解算用的踝高、膝和鞋底，收紧小腿与脚踝的轮廓。
+    const leg = new CapsuleGeometry(.085, .70, 6, 16, 28).translate(sign * .11, .435, 0);
+    taper(leg, y => 1 - .30 * MathUtils.smoothstep(y, .08, .16) * (1 - MathUtils.smoothstep(y, .16, .36))
+      + .13 * MathUtils.smoothstep(y, .50, .75), sign * .11);
+    addPart(leg, 0, [`${side}Thigh`, `${side}Shin`, `${side}Foot`, `${side}Toe`]);
   }
-
-  const eyeBar = new CapsuleGeometry(0.009, 0.155, 4, 8, 6).rotateZ(Math.PI / 2).translate(0, 1.61, 0);
-  const eyes = eyeBar.getAttribute("position");
-  for (let index = 0; index < eyes.count; index++) {
-    point.fromBufferAttribute(eyes, index);
-    eyes.setZ(index, Math.sqrt(Math.max(0, 0.16 ** 2 - point.x ** 2 - (point.y - 1.59) ** 2)) + point.z * 0.2 + 0.0015);
-  }
-  eyeBar.computeVertexNormals();
-  addPart(eyeBar, 1, headChain);
   const chestMark = new BoxGeometry(0.10, 0.10, 0.004, 4, 4, 1).translate(0, 1.17, 0);
   const mark = chestMark.getAttribute("position");
   for (let index = 0; index < mark.count; index++) {
@@ -144,6 +164,7 @@ export function createRiggedPerson(color: string): Group {
     mesh.name = "riggedPersonBody";
     mesh.add(hips);
     mesh.bind(new Skeleton(bones));
+    addActorFace(head, materials[0]!, materials[1]!);
     mesh.normalizeSkinWeights();
     mesh.castShadow = true;
     mesh.receiveShadow = true;

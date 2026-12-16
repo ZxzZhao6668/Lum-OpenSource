@@ -1,6 +1,6 @@
 {
   "name": "@lum/node-audio-generation",
-  "version": "2.2.1",
+  "version": "2.2.4",
   "private": true,
   "type": "module",
   "scripts": {

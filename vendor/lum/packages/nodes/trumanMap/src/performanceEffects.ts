@@ -5,6 +5,10 @@ import {
 import type { Material, Object3D, Scene } from "three";
 import type { PerformanceEffectClip } from "./performanceClips";
 
+// 飞出的部件会临时改原网格或实例矩阵，合并代理不能在这一段代画或重新烘焙。
+const detachedSources = new WeakSet<Object3D>();
+export function hasDetachedParts(source?: Object3D) { return !!source && detachedSources.has(source); }
+
 export type PerformanceEffectSample = {
   key: string;
   source: Object3D;
@@ -164,6 +168,7 @@ export function createPerformanceEffects(scene: Scene) {
   let disposed = false;
 
   function restoreParts(record: EffectRecord) {
+    detachedSources.delete(record.source);
     for (const part of record.parts) {
       if (part.instance !== undefined && part.mesh instanceof InstancedMesh && part.instanceMatrix) {
         part.mesh.setMatrixAt(part.instance, part.instanceMatrix);
@@ -277,6 +282,7 @@ export function createPerformanceEffects(scene: Scene) {
         const key = source.uuid + ":" + part.id;
         if (claimed.has(key)) { part.fragment.visible = false; continue; }
         claimed.add(key);
+        detachedSources.add(source);
         if (part.instance !== undefined && part.mesh instanceof InstancedMesh) { part.mesh.setMatrixAt(part.instance, zero); part.mesh.instanceMatrix.needsUpdate = true; }
         else part.mesh.layers.mask = 0;
         matrix.multiplyMatrices(origin, part.local);

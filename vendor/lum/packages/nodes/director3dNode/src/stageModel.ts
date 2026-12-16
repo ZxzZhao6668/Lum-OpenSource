@@ -1,25 +1,48 @@
-import { Box3, BufferGeometry, Color, Float32BufferAttribute, LoadingManager, Mesh, MeshStandardMaterial, Vector3, type Object3D } from "three";
+import { Box3, BufferAttribute, BufferGeometry, Color, LoadingManager, Matrix4, Mesh, MeshStandardMaterial, Vector3, type Object3D } from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { GLTFExporter } from "three/examples/jsm/exporters/GLTFExporter.js";
-import { isStageMesh, type StageMesh } from "@lum/node-shared/stageMesh";
+import { isStageMesh, stageMeshCost, stageMeshLimits, stageMeshMessage, type StageMesh } from "@lum/node-shared/stageMesh";
 
+// 预览按原物件合并为一次绘制。直接写入最终缓冲，避免用大号 JS 数组多次展开实例。
 export function createStageMesh(parts: StageMesh, tint: string, clay: boolean) {
-  const positions: number[] = [], indices: number[] = [], colors: number[] = [];
+  const { vertices, triangles } = stageMeshCost(parts);
+  const positions = new Float32Array(vertices * 3), colors = new Float32Array(vertices * 3);
+  const indices = vertices > 65535 ? new Uint32Array(triangles * 3) : new Uint16Array(triangles * 3);
+  const point = new Vector3(), matrix = new Matrix4();
+  let offset = 0, cursor = 0;
   for (const part of parts) {
-    const offset = positions.length / 3;
     const color = new Color(clay ? "#e5e3dd" : part.color).multiply(new Color(clay ? "#ffffff" : tint));
-    for (const n of part.positions) positions.push(n);
-    for (const n of part.indices) indices.push(n + offset);
-    for (let i = 0; i < part.positions.length; i += 3) { const ao = part.ao?.[i / 3] ?? 1; colors.push(color.r * ao, color.g * ao, color.b * ao); }
+    const m = part.instances;
+    for (let j = 0; j < (m?.length ?? 12); j += 12) {
+      if (m) matrix.set(m[j]!,m[j+1]!,m[j+2]!,m[j+3]!, m[j+4]!,m[j+5]!,m[j+6]!,m[j+7]!, m[j+8]!,m[j+9]!,m[j+10]!,m[j+11]!, 0,0,0,1);
+      const reverse = m && matrix.determinant() < 0;
+      for (let i = 0; i < part.indices.length; i += 3) {
+        indices[cursor++] = offset + part.indices[i]!;
+        indices[cursor++] = offset + part.indices[i + (reverse ? 2 : 1)]!;
+        indices[cursor++] = offset + part.indices[i + (reverse ? 1 : 2)]!;
+      }
+      for (let i = 0; i < part.positions.length; i += 3) {
+        point.fromArray(part.positions, i);
+        if (m) point.applyMatrix4(matrix);
+        point.toArray(positions, offset * 3);
+        const ao = part.ao?.[i / 3] ?? 1;
+        colors[offset * 3] = color.r * ao;
+        colors[offset * 3 + 1] = color.g * ao;
+        colors[offset * 3 + 2] = color.b * ao;
+        offset++;
+      }
+    }
   }
   const geometry = new BufferGeometry();
-  geometry.setAttribute("position", new Float32BufferAttribute(positions, 3));
-  geometry.setAttribute("color", new Float32BufferAttribute(colors, 3));
-  geometry.setIndex(indices); geometry.computeVertexNormals();
+  geometry.setAttribute("position", new BufferAttribute(positions, 3));
+  geometry.setAttribute("color", new BufferAttribute(colors, 3));
+  geometry.setIndex(new BufferAttribute(indices, 1));
+  geometry.computeVertexNormals();
   return new Mesh(geometry, new MeshStandardMaterial({ vertexColors: true, roughness: .85 }));
 }
 
 export async function importStageModel(file: File): Promise<StageMesh> {
+  const limit = stageMeshLimits.object;
   if (!/\.glb$/i.test(file.name) || !file.size || file.size > 12 * 1024 * 1024) throw new Error("请选择不超过 12 MB 的 GLB 模型");
   const bytes = await file.arrayBuffer(), view = new DataView(bytes);
   if (bytes.byteLength < 20 || view.getUint32(0, true) !== 0x46546c67 || view.getUint32(4, true) !== 2 || view.getUint32(8, true) !== bytes.byteLength || view.getUint32(16, true) !== 0x4e4f534a) throw new Error("不是有效的 GLB 2.0 文件");
@@ -29,7 +52,7 @@ export async function importStageModel(file: File): Promise<StageMesh> {
   if (json.asset?.version !== "2.0" || json.skins?.length || json.animations?.length || json.extensionsRequired?.length) throw new Error("请导出普通静态 GLB：不含骨骼、动画或压缩扩展");
   if (!Array.isArray(json.buffers) || json.buffers.length !== 1 || json.buffers.some((item: any) => item.uri)) throw new Error("模型必须自带网格，不能引用外部文件");
   if (!Number.isInteger(json.buffers[0].byteLength) || json.buffers[0].byteLength <= 0 || !Array.isArray(json.scenes) || json.scenes.length !== 1 || !Array.isArray(json.nodes) || !Array.isArray(json.meshes) || !Array.isArray(json.accessors) || !Array.isArray(json.bufferViews)) throw new Error("请导出只包含一个场景的完整 GLB");
-  if ((json.accessors?.length ?? 0) > 1024 || (json.nodes?.length ?? 0) > 512 || (json.meshes?.length ?? 0) > 128 || json.accessors?.some((item: any) => !Number.isInteger(item.count) || item.count < 0 || item.count > 180000 || item.sparse)) throw new Error("模型数据过大或使用了不支持的稀疏网格，请先简化");
+  if ((json.accessors?.length ?? 0) > 1024 || (json.nodes?.length ?? 0) > 512 || (json.meshes?.length ?? 0) > 128 || json.accessors?.some((item: any) => !Number.isInteger(item.count) || item.count < 0 || item.count > limit.vertices || item.sparse)) throw new Error("模型数据过大或使用了不支持的稀疏网格，请先简化");
   if (json.meshes?.some((item: any) => item.primitives?.some((part: any) => part.targets?.length || (part.mode !== undefined && part.mode !== 4)))) throw new Error("仅支持三角形静态网格，请先应用形态和几何修改器");
   const components: Record<string, number> = { SCALAR: 1, VEC2: 2, VEC3: 3, VEC4: 4, MAT2: 4, MAT3: 9, MAT4: 16 };
   const componentBytes: Record<number, number> = { 5120: 1, 5121: 1, 5122: 2, 5123: 2, 5125: 4, 5126: 4 };
@@ -71,7 +94,7 @@ export async function importStageModel(file: File): Promise<StageMesh> {
       const position = json.accessors[part.attributes?.POSITION], indices = part.indices === undefined ? undefined : json.accessors[part.indices];
       if (!position || position.type !== "VEC3" || (part.indices !== undefined && (!indices || indices.type !== "SCALAR" || ![5121,5123,5125].includes(indices.componentType)))) throw new Error("模型顶点或索引引用无效");
       totalVertices += position.count; totalTriangles += (indices?.count ?? position.count) / 3; totalParts++;
-      if (totalVertices > 60000 || totalTriangles > 20000 || totalParts > 64 || !Number.isInteger(totalTriangles)) throw new Error("模型实例合计超过2万三角面或64个材质区域，请简化后导入");
+      if (totalVertices > limit.vertices || totalTriangles > limit.triangles || totalParts > limit.parts || !Number.isInteger(totalTriangles)) throw new Error(stageMeshMessage);
     }
   }
   // Keep basic material colors. Stripping images also prevents hidden network loads and oversized texture decoding.
@@ -99,11 +122,11 @@ export async function importStageModel(file: File): Promise<StageMesh> {
     result.scene.traverse(object => {
       if (!(object instanceof Mesh)) return;
       const geometry = object.geometry, position = geometry.getAttribute("position");
-      if (!position || position.count > 60000) throw new Error("模型顶点过多，请先简化");
+      if (!position || position.count > limit.vertices) throw new Error("模型顶点过多，请先简化");
       const groups = geometry.groups.length ? geometry.groups : [{ start: 0, count: geometry.index?.count ?? position.count, materialIndex: 0 }];
       for (const group of groups) {
         total += group.count / 3;
-        if (total > 20000 || parts.length >= 64) throw new Error("单个模型最多 2 万个三角面、64 个材质区域，请先简化");
+        if (total > limit.triangles || parts.length >= limit.parts) throw new Error(stageMeshMessage);
         const positions: number[] = [], indices: number[] = [], remap = new Map<number, number>();
         for (let i = group.start; i < group.start + group.count; i++) {
           const index = geometry.index?.getX(i) ?? i;

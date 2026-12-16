@@ -47,6 +47,7 @@ type AssetJobs = {
   prepare: (entry: AssetEntry, model: NodeMediaModel, settings: AssetImageSettings) => ReturnType<typeof prepareDirectedImage>;
   generateImages: (entry: AssetEntry, model: NodeMediaModel, settings: AssetImageSettings) => Promise<AssetRecord[]>;
   isCameraQueued: (entryId: string) => boolean;
+  isTracking: (recordId: string) => boolean;
   startCameraBatch: (entries: AssetEntry[], model: NodeMediaModel, settings: AssetImageSettings, pendingSave: Promise<void>) => Promise<AssetBatchResult>;
   batch: {
     running: Readonly<Ref<boolean>>;
@@ -63,7 +64,7 @@ export function useAssetBatch() { return useAssetJobs().batch; }
 
 export function provideAssetJobs(directory:string,project:Ref<BoardProject|null>,persist:()=>Promise<void>){
   const film = useFilmMemory();
-  const ai=useNodeAi(),running=shallowReactive(new Map<string,Promise<void>>());
+  const ai=useNodeAi("资产中心"),running=shallowReactive(new Map<string,Promise<void>>());
   const generatingEntries = shallowReactive(new Set<string>());
   const reservedCameras = shallowReactive(new Set<string>());
   const isCameraQueued = (entryId: string) => reservedCameras.has(entryId);
@@ -234,7 +235,7 @@ export function provideAssetJobs(directory:string,project:Ref<BoardProject|null>
       if(request)await persist();
       if(!live || project.value!==work || !work.assetCatalog?.some(item=>item.id===entry.id && item.records.some(r=>r.id===record.id)))return;
       started=true;
-      const options={taskId:record.id,onStatus:(s:{state?:string;resumable?:boolean;result?:unknown})=>{terminal=!!s.result && !(s.state==="interrupted" && s.resumable);}};
+      const options={taskId:record.id,activityTitle:"资产中心 · "+entry.name,onStatus:(s:{state?:string;resumable?:boolean;result?:unknown})=>{terminal=!!s.result && !(s.state==="interrupted" && s.resumable);}};
       const results=request?await ai.generateImage(request,undefined,options):await ai.resumeMedia(directory,record.id,undefined,options);
       if(!live || project.value!==work)return;
       received=true;
@@ -257,6 +258,6 @@ export function provideAssetJobs(directory:string,project:Ref<BoardProject|null>
     if(work)for(const entry of work.assetCatalog??[])for(const r of entry.records)
       if(r.state==="pending")void run(entry,r).catch(()=>{});
   },{immediate:true});
-  provide(assetJobsKey,{run,prepare,generateImages,isCameraQueued,startCameraBatch,batch:{running:batchRunning,start}});
+  provide(assetJobsKey,{run,prepare,generateImages,isCameraQueued,isTracking:id=>running.has(id),startCameraBatch,batch:{running:batchRunning,start}});
   return computed(() => batchRunning.value || reservedCameras.size > 0 || generatingEntries.size > 0 || running.size > 0);
 }

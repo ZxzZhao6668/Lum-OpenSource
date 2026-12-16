@@ -414,7 +414,7 @@ async function playBeat(beat: ActingBeat) {
   catch { if (player.value === audio && reading.value) error.value = "回听失败，请检查音频。"; }
 }
 
-const ai = useNodeAi();
+const ai = useNodeAi("表演导演");
 const models = shallowRef<NodeAiModel[]>([]), modelId = ref(""), busy = ref(false), loading = ref(false);
 const modelKey = (item: NodeAiModel) => JSON.stringify([item.providerId, item.modelId]);
 const context = computed(() => JSON.stringify({

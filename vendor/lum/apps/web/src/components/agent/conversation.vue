@@ -1,5 +1,10 @@
 <template>
-  <div class="agentConversation">
+  <div
+    class="agentConversation"
+    @dragenter.capture="input?.dragEnterAttachments($event)"
+    @dragover.capture="input?.dragOverAttachments($event)"
+    @dragleave.capture="input?.dragLeaveAttachments($event)"
+    @drop.capture="input?.dropAttachments($event)">
     <messageList
       :messages="messages"
       :directory="directory"
@@ -124,6 +129,7 @@ import axios from "axios";
 import { IconChevronDown, IconCornerDownRight, IconListDetails, IconLoader2, IconPencil, IconPhoto, IconPhotoOff, IconTrash, IconVector } from "@tabler/icons-vue";
 import { ElMessage } from "element-plus";
 import { getReadableFileExtension, getReadableFileMimeType } from "@lum/server/documentFormats";
+import { startCodexActivity } from "@lum/nodes-scaffold/nodeAi";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 import { syncLumAgentSkills } from "@/lib/lumAgentSkills";
 import { onAgentStopped, stopAgent } from "@/lib/agentControl";
@@ -142,6 +148,8 @@ import { createRevision, nodeTitle, revisionSelection, type RevisionCanvas, type
 import canvasRevisionReview from "./conversation/canvasRevisionReview.vue";
 import { useCodexTasks } from "./codexTasks";
 import { prepareDirection, useDirectionHistory } from "./codexDirection";
+import { imageStylePrompt, mixedStylePrompt, videoStylePrompt } from "./videoStyle";
+import { isCodexAttachmentType } from "./codexVision";
 import codexTaskList from "./conversation/codexTaskList.vue";
 import messageList from "./conversation/messageList.vue";
 import messageInput from "./conversation/messageInput.vue";
@@ -236,7 +244,7 @@ const selectedDirector = ref<string | undefined>(savedDraft?.director);
 function currentDraft(): CodexDraft | undefined {
   if (!draftKey || !props.codexCanvasId || !input.value) return;
   const draft = input.value.captureDraft();
-  if (selectedDirector.value || !includeImages.value || draft.content || draft.nodes.length || draft.packageText || draft.quickTask) {
+  if (selectedDirector.value || !includeImages.value || draft.content || draft.nodes.length || draft.attachments.length || draft.packageText || draft.quickTask) {
     return { canvasId: props.codexCanvasId, director: selectedDirector.value, includeImages: includeImages.value, input: draft };
   }
 }
@@ -285,6 +293,8 @@ watch(() => props.codexCanvasId && props.active && remoteRunning.value && !busy.
   if (!sessionFile || !directory || !props.codexCanvasId) return;
   const canvasId = props.codexCanvasId;
   const polling = new AbortController();
+  const activity = startCodexActivity("agent", "画布助手");
+  activity.update("checking");
   let timer: ReturnType<typeof setTimeout>;
   const refresh = async () => {
     try {
@@ -294,11 +304,15 @@ watch(() => props.codexCanvasId && props.active && remoteRunning.value && !busy.
       runId = session.runId;
       remoteRunning.value = session.running ?? false;
       if (!remoteRunning.value) return;
-    } catch { if (polling.signal.aborted) return; }
+      activity.update("checking");
+    } catch {
+      if (polling.signal.aborted) return;
+      activity.update("delayed");
+    }
     timer = setTimeout(refresh, 1800);
   };
   timer = setTimeout(refresh, 900);
-  onCleanup(() => { clearTimeout(timer); polling.abort(); });
+  onCleanup(() => { clearTimeout(timer); polling.abort(); activity.finish(); });
 }, { immediate: true });
 const selectedModelChoice = computed(() => (props.codexCanvasId ? codexTextModels : modelChoices).value.find(item => item.value === selectedModel.value));
 const projectEffort = ref(pendingMessage?.reasoningEffort ?? props.initialSession?.thinkingLevel ?? "");
@@ -426,6 +440,19 @@ function submitMessage(mode?: "steer" | "followUp") {
   return sendMessage(editingId.value ? messages.value.find(item => item.id === editingId.value) : undefined);
 }
 
+function startAgentActivity(providerId: string, signal: AbortSignal) {
+  if (providerId !== "lum-codex" || signal.aborted) return;
+  const activity = startCodexActivity("agent", "画布助手");
+  signal.addEventListener("abort", activity.finish, { once: true });
+  return {
+    update: activity.update,
+    finish() {
+      signal.removeEventListener("abort", activity.finish);
+      activity.finish();
+    },
+  };
+}
+
 async function sendQueuedMessage(streamingBehavior: "steer" | "followUp") {
   const instance = input.value;
   const draft = instance?.getDraft();
@@ -445,8 +472,10 @@ async function sendQueuedMessage(streamingBehavior: "steer" | "followUp") {
   submitting.value = true;
   pendingRunIds.add(requestRunId);
   let accepted = false;
+  const activity = startAgentActivity(model.providerId, requestController.signal);
   try {
     if (useSkills && /^\/skill:/.test(prompt)) await syncLumAgentSkills(directory, requestController.signal);
+    activity?.update("connecting");
     const response = await fetch("/api/agent", {
       method: "POST",
       headers: { "Accept-Language": locale.value, "Content-Type": "application/json", "x-lum-workspace": "1" },
@@ -455,6 +484,7 @@ async function sendQueuedMessage(streamingBehavior: "steer" | "followUp") {
       signal: requestController.signal,
     });
     // 队列快照由原回复流发送；这个短请求只确认接收，不能结束或覆盖正在生成的回复。
+    if (response.ok) activity?.update("waiting");
     for await (const event of readAgentEvents(response, requestController.signal)) {
       if (event.type !== "accepted" || event.runId !== expectedRunId) continue;
       accepted = true;
@@ -471,6 +501,7 @@ async function sendQueuedMessage(streamingBehavior: "steer" | "followUp") {
       let refreshed = false;
       if ((error as { terminal?: boolean })?.terminal && !controller && !busy.value && runId === expectedRunId) {
         try {
+          activity?.update("checking");
           const { data } = await axios.get<{ code: number; data: AgentConversation; message?: string }>("/api/agent/get", {
             params: { directory, sessionFile }, headers: { "x-lum-workspace": "1" }, signal: requestController.signal, timeout: 10000,
           });
@@ -501,6 +532,7 @@ async function sendQueuedMessage(streamingBehavior: "steer" | "followUp") {
       }
     }
   } finally {
+    activity?.finish();
     pendingRunIds.delete(requestRunId);
     queueController = undefined;
     submitting.value = false;
@@ -695,11 +727,18 @@ async function sendMessage(source?: AgentMessage, nodeRequest?: { prompt: string
   const sessionFile = props.sessionFile;
   const draft = instance?.getDraft();
   const editing = source && editingId.value === source.id;
-  const prompt = (feedback?.prompt ?? nodeRequest?.prompt ?? (source && !editing ? source.content : (draft?.prompt ?? ""))).trim();
+  let prompt = (feedback?.prompt ?? nodeRequest?.prompt ?? (source && !editing ? source.content : (draft?.prompt ?? ""))).trim();
   const explicitSkill = /^\/skill:/.test(prompt);
   let useSkills = props.codexCanvasId ? !feedback && !nodeRequest && (explicitSkill || !!draft?.useSkills)
     : !!nodeRequest || explicitSkill || !!draft?.useSkills;
   const attachments = reactive((feedback ? [] : nodeRequest ? nodeRequest.attachments ?? [] : source && !editing ? source.attachments ?? [] : draft?.attachments ?? []).map(item => ({ ...item })));
+  const localMedia = !!props.codexCanvasId && attachments.length > 0;
+  if (!prompt && attachments.length) {
+    const video = attachments.some(item => item.mimeType.startsWith("video/"));
+    const image = attachments.some(item => item.mimeType.startsWith("image/"));
+    if (video) prompt = image ? mixedStylePrompt : videoStylePrompt;
+    else if (image && localMedia) prompt = imageStylePrompt;
+  }
   const mentionedIds = nodeRequest || feedback ? [] : source && !editing ? (source.mentions ?? []).filter(mention => prompt.includes(`{{mention:${mention.id}}}`)).map(mention => mention.id)
     : draft?.mentionedIds ?? [];
   const references = source && !editing ? source.mentions ?? [] : draft?.mentions ?? [];
@@ -719,8 +758,13 @@ async function sendMessage(source?: AgentMessage, nodeRequest?: { prompt: string
       return ElMessage.warning("修改预览无法写入剧本节点。请将作用范围切到「当前画布」后再发送，原创设定已保留。");
     }
     if (activeCanvas.value?.id !== props.codexCanvasId || directory !== workspaceStore.project?.directory) return ElMessage.warning("画布已不可用，请重新发送消息");
-    if (attachments.length || mentions.some(item => item.source.kind !== "canvas" || item.source.canvasId !== props.codexCanvasId)) {
-      return ElMessage.warning("Codex 支持文字和当前画布的节点引用");
+    if (localMedia && (nodeRequest || attachments.length > 10 || attachments.some(item =>
+      !item.file?.size || item.file.size > 100 * 1024 * 1024 || !isCodexAttachmentType(item.mimeType)))) {
+      return ElMessage.warning("Codex 每轮支持最多 10 个本地图片或视频附件，每个不超过 100 MB。请检查或重新拖入附件。");
+    }
+    if (localMedia && !includeImages.value) return ElMessage.warning("请在「仅文字」中开启「附带相关画面」再分析图片或视频。");
+    if (mentions.some(item => item.source.kind !== "canvas" || item.source.canvasId !== props.codexCanvasId)) {
+      return ElMessage.warning("Codex 支持文字、本地图片或视频和当前画布的节点引用");
     }
   }
   const directorBrief = !source && !nodeRequest && !feedback && prompt ? instance.getDirectorBrief(prompt) : undefined;
@@ -733,8 +777,8 @@ async function sendMessage(source?: AgentMessage, nodeRequest?: { prompt: string
   const referenced = mentions.flatMap(item => item.source.kind === "canvas" ? [item.source.nodeId] : []);
   const selection = scopeKind.value === "scene" ? selected?.sceneNodes : selected?.selected;
   const selectedIds = selection?.map(node => node.id) ?? [];
-  const rawIds = [...new Set(feedback?.nodeIds ?? [...referenced, ...selectedIds])];
-  const review = !!contextCanvas && !feedback && !source && (draft?.review || (!!rawIds.length && /审片|检查穿帮|检查连戏/.test(prompt)));
+  const rawIds = [...new Set(feedback?.nodeIds ?? [...referenced, ...(localMedia ? [] : selectedIds)])];
+  const review = !!contextCanvas && !localMedia && !feedback && !source && (draft?.review || (!!rawIds.length && /审片|检查穿帮|检查连戏/.test(prompt)));
   if (review && !includeImages.value) return ElMessage.warning("请在「仅文字」中开启附带相关画面，再进行审片。");
   if (review && !rawIds.length) return ElMessage.warning("请选中或 @ 要审看的图片、视频或分镜脚本节点。");
   const idsForContext = !contextCanvas || (!review && !referenced.length && /^(你好|在吗|谢谢|hello|hi)[！!？?。.\s]*$/i.test(prompt)) ? [] : rawIds.slice(0, 24);
@@ -783,8 +827,10 @@ async function sendMessage(source?: AgentMessage, nodeRequest?: { prompt: string
   // ACT: 保留到本流结束，停止后才读到的缓冲调用也不能再执行。
   const stoppedRunIds = new Set<string>();
   let canvasCall: { controller: AbortController; runIds: string[] } | undefined;
+  const activity = startAgentActivity(model.providerId, requestController.signal);
   const unlistenStop = onAgentStopped(runIds => {
     for (const id of runIds) stoppedRunIds.add(id);
+    if (stoppedRunIds.has(requestRunId)) activity?.finish();
     if (canvasCall?.runIds.some(id => stoppedRunIds.has(id))) canvasCall.controller.abort();
   });
   try {
@@ -799,28 +845,31 @@ async function sendMessage(source?: AgentMessage, nodeRequest?: { prompt: string
       }
     }
     const direction = contextCanvas ? await prepareDirection({
-      directory, canvas: contextCanvas, ids: idsForContext, prompt, review, includeImages: includeImages.value,
+      directory, canvas: contextCanvas, ids: idsForContext, prompt, review, attachments, includeImages: includeImages.value,
       signal: requestController.signal, progress: text => { visualProgress.value = text; },
       current: () => !!key && key === taskKey() && canvasId === activeCanvas.value?.id && !isSuperseded(),
       tasks: summary(), decisions: summarize(idsForContext),
     }) : undefined;
     visualProgress.value = "";
-    if (!source && !nodeRequest && !feedback) await instance.clearDraft();
+    if (!localMedia && !source && !nodeRequest && !feedback) await instance.clearDraft();
     requestController.signal.throwIfAborted();
-    await uploadAttachments(attachments, directory, requestController.signal);
+    if (!localMedia) await uploadAttachments(attachments, directory, requestController.signal);
     direction?.verify();
     if (!isSuperseded()) remoteRunning.value = true;
     pendingRunIds.add(requestRunId);
+    activity?.update("connecting");
     const response = await fetch("/api/agent", {
       method: "POST",
       headers: { "Accept-Language": locale.value, "Content-Type": "application/json", "x-lum-workspace": "1" },
-      body: JSON.stringify({ prompt, useSkills, directorBrief, mentions, attachments: attachments.map(({ name, path, mimeType }) => ({ name, path, mimeType })), directory, runId: requestRunId, providerId: model.providerId, modelId: model.modelId,
+      body: JSON.stringify({ prompt, useSkills, directorBrief, mentions, attachments: localMedia ? [] : attachments.map(({ name, path, mimeType }) => ({ name, path, mimeType })), directory, runId: requestRunId, providerId: model.providerId, modelId: model.modelId,
         ...(props.codexCanvasId ? { codexEffort: reasoningEffort.value || undefined, codexContext: direction?.context } : { thinkingLevel: reasoningEffort.value || undefined }),
         sessionFile, resendFrom, canvas: canvasContext ? { id: canvasId, tools: canvasContext.tools, revisionScope } : undefined }),
       signal: requestController.signal,
     });
     connected = response.ok;
+    if (connected) activity?.update("waiting");
     for await (const event of readAgentEvents(response, requestController.signal)) {
+      if (isSuperseded()) activity?.finish();
       if (feedback && event.type === "userMessage" && event.revisionRequestId === requestRunId) acknowledgeFeedback?.();
       if (isSuperseded() && !["subAgent", "subAgentEvent", "report", "agentMessage"].includes(event.type)) {
         if (event.type === "userMessage") {
@@ -845,6 +894,9 @@ async function sendMessage(source?: AgentMessage, nodeRequest?: { prompt: string
         scope += `${toolEvent.file}/`;
         toolEvent = toolEvent.event;
       }
+      if (toolEvent.type === "thinking") activity?.update(toolEvent.done ? "waiting" : "reasoning");
+      if (toolEvent.type === "text") activity?.update("writing");
+      if (toolEvent.type === "tool") activity?.update(toolEvent.tool.status === "running" ? "tool" : "waiting");
       if (toolEvent.type === "question") {
         pendingQuestions.set(`${scope}${toolEvent.toolCallId}`, toolEvent.callId);
         if (!notifiedQuestions.has(toolEvent.callId) && !stopping.value && !projectStops.value
@@ -861,7 +913,9 @@ async function sendMessage(source?: AgentMessage, nodeRequest?: { prompt: string
         canvasCall = { controller: new AbortController(), runIds: canvasRunIds };
         if (canvasRunIds.some(id => stoppedRunIds.has(id))) canvasCall.controller.abort();
         try {
+          activity?.update("tool");
           await sendCanvasResult(toolEvent, canvasContext, AbortSignal.any([requestController.signal, canvasCall.controller.signal]));
+          activity?.update("waiting");
         } finally { canvasCall = undefined; }
         continue;
       }
@@ -896,6 +950,12 @@ async function sendMessage(source?: AgentMessage, nodeRequest?: { prompt: string
               stream.begin(reply);
             }
             userMessage.entryId = event.id;
+            // 本地图片和视频不存入历史记录，请求未被接收时保留原草稿。
+            if (localMedia && input.value === instance && !source && !isSuperseded()) {
+              const current = instance.getDraft();
+              if (current.prompt === draft?.prompt && current.attachments.length === attachments.length &&
+                attachments.every((item, i) => item.file === current.attachments[i]?.file)) await instance.clearDraft();
+            }
             if (props.codexCanvasId && messages.value.find(item => item.role === "user" && item.entryId) === userMessage) emit("sent", prompt);
             userMessage.queueId = event.queueId;
             userMessage.delivery = event.delivery;
@@ -960,6 +1020,7 @@ async function sendMessage(source?: AgentMessage, nodeRequest?: { prompt: string
     }
     else stream.receive({ type: "error", message });
   } finally {
+    activity?.finish();
     nodeRequest?.signal.removeEventListener("abort", abortNodeRequest);
     unlistenStop();
     // ACT: Bun 的流断开事件可能不触发；主动结束仍在等待的提问，不依赖断开通知。

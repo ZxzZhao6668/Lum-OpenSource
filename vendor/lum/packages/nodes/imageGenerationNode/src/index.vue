@@ -14,7 +14,7 @@
     :style="{ width: (outputFile || inpaintGuideUrl) && imageWidth ? `${imageWidth + 2}px` : undefined }">
     <template v-if="editor?.mode" #top><div ref="paintToolbar" /></template>
     <template #topActions>
-      <el-button text title="图像工具" aria-label="图像工具" :disabled="workbenchUnavailable" @click.stop="openWorkbench">图像工具</el-button>
+      <el-button text title="图像工具" aria-label="图像工具" :disabled="workbenchUnavailable" @click.stop="openWorkbench">{{ workbenchPanel?.busy ? '图像工具 · 处理中' : '图像工具' }}</el-button>
       <el-button class="panoramaButton" :icon="IconPanoramaHorizontal" :disabled="generating || deleting || uploading || editor?.busy || lighting?.generating || multiAngle?.generating || gridSplit?.splitting || panorama?.busy || !previewUrl" text title="全景图" aria-label="全景图" @click.stop="panorama?.open($event)">全景图<icon-chevron-down class="menuChevron" :size="14" /></el-button>
       <el-button :icon="IconBrush" :disabled="generating || deleting || uploading || lighting?.generating || multiAngle?.generating || panorama?.busy || !previewUrl || gridSplit?.splitting" text title="局部重绘" aria-label="局部重绘" @click.stop="startEditor('inpaint')">局部重绘</el-button>
       <el-button :icon="IconSun" :disabled="generating || deleting || uploading || lighting?.generating || multiAngle?.generating || panorama?.busy || !previewUrl || gridSplit?.splitting" text title="打光" aria-label="打光" @click.stop="openLighting">打光</el-button>
@@ -27,7 +27,7 @@
       <el-button :icon="IconPencil" :disabled="generating || deleting || uploading || lighting?.generating || multiAngle?.generating || panorama?.busy || !previewUrl || gridSplit?.splitting" text title="标记" aria-label="标记" @click.stop="startEditor('mark')" />
     </template>
     <generationNotice v-slot="{ waitText }" :notice="submissionNotice" :generating="generating" :uploading="uploading" mediaLabel="图片">
-      <div v-loading="generating || uploading" class="imageContent nopan" :aria-busy="generating || uploading"
+      <div v-loading="(generating && !submissionNotice?.codex) || uploading" class="imageContent nopan" :aria-busy="generating || uploading"
         :data-lum-activity="uploading ? 'uploading' : generating ? 'generating' : undefined" :aria-label="waitText || '图片预览'"
         element-loading-custom-class="generationWait nodrag nopan" :element-loading-text="batchProgress ? [batchProgress, waitText].filter(Boolean).join(' · ') : waitText">
         <imageEditor
@@ -48,6 +48,8 @@
         <imageBatchGallery v-if="data.imageBatch && !editor?.mode" :key="data.imageBatch.id" :group="data.imageBatch"
           :activeUrl="outputFile?.url" :busy="replacementBusy"
           :label="String(node.data.label || '图片')" @select="selectCandidate" @retry="retryCandidate" @saved="markSaved" @direct="directOutput" />
+        <codexImageProgress v-if="submissionNotice?.codex && !uploading" :key="taskData.mediaTask?.taskId"
+          :activity="submissionNotice.codex" :label="submissionNotice.text" :batch="batchProgress" />
       </div>
     </generationNotice>
     <template v-if="editor?.mode !== 'mark'" #bottom>
@@ -149,7 +151,7 @@
   <imagePanorama ref="panorama" :src="imagePreviewUrl" :source="outputFile" :disabled="workbenchVisible || generating || deleting || uploading || editor?.busy || lighting?.generating || multiAngle?.generating || gridSplit?.splitting" @open="openPanorama" />
   <imageGridSplit ref="gridSplit" :src="imagePreviewUrl" :disabled="workbenchVisible || generating || deleting || uploading || lighting?.generating || multiAngle?.generating || panorama?.busy" :active="node.selected" />
   <el-image-viewer v-if="inpaintPreviewVisible && inpaintGuideUrl" :urlList="[inpaintGuideUrl]" teleported @close="inpaintPreviewVisible = false" />
-  <imageWorkbench v-if="workbenchVisible" ref="workbenchPanel" :source="workbenchSource" @close="workbenchVisible = false" />
+  <imageWorkbench v-if="workbenchVisible || workbenchPanel?.busy" ref="workbenchPanel" :visible="workbenchVisible" :source="workbenchSource" @close="workbenchVisible = false" />
   <el-image-viewer
     v-if="previewVisible && previewUrl"
     :urlList="[imagePreviewUrl]"
@@ -175,6 +177,7 @@ import mediaPanel from "@lum/node-shared/mediaPanel";
 import { useImageReplacement } from "@lum/node-image/useImageReplacement";
 import modelLabel from "@lum/node-shared/modelLabel";
 import generationNotice from "@lum/node-shared/generationNotice";
+import codexImageProgress from "./components/codexImageProgress.vue";
 import { showNodeError } from "@lum/node-shared/showNodeError";
 import { useDefaultModel } from "@lum/node-shared/useDefaultModel";
 import { canReadProjectSetup, previewProjectStyle, type NodeProjectAppearance } from "@lum/node-shared/projectSetupBridge";
@@ -440,19 +443,23 @@ function styleReferencePrompt(prompt:string, images:typeof refList.value) {
 function requestImagePrompt(prompt: string, references: typeof refList.value, providerId: string) {
   // 图片请求没有混合素材映射，指定用途后让正文和用途说明都使用实际上传的图片序号。
   // 脚本分镜用真实 @ 标签选图。即使未另设图片用途，也要按上传次序把标签变为参考图编号。
-  if (providerId !== "lum-codex" && !usePrompt.value && !data.value.shotBatchStamp) return prompt;
+  const xingyun = providerId === "yunwenke";
+  if (!xingyun && providerId !== "lum-codex" && !usePrompt.value && !data.value.shotBatchStamp) return prompt;
   const images = references.filter(item => item.dataType === "IMAGE");
   const inpaint = data.value.inpaint;
   // 勾选引用模式时 generationPrompt 已按实际上传顺序重排图片，普通模式的编号还包含文本节点。
   const ordered = data.value.promptReferenceSelection && !inpaint ? images : refList.value;
-  return prompt.replace(/\{\{ref\s+(\d+)\}\}/g, (_, number) => {
+  // 星云只对实际上传的图片编号，同时吸收占位符前已有的 @。
+  const token = xingyun ? /[@＠]{0,2}\{\{\s*ref\s+(\d+)\s*\}\}/gi : /\{\{ref\s+(\d+)\}\}/g;
+  const imageLabel = (index: number) => xingyun ? `@图片${index}` : `参考图 ${index}`;
+  return prompt.replace(token, (_, number) => {
     const reference = ordered[Number(number) - 1];
     if (reference?.dataType === "STRING") return `参考 ${number}`;
     if (reference?.dataType !== "IMAGE" || !reference.value) throw Error("提示词引用已失效，请重新 @ 选择素材");
-    if (inpaint && reference.value.url === inpaint.source) return "参考图 1";
+    if (inpaint && reference.value.url === inpaint.source) return imageLabel(1);
     const index = images.indexOf(reference);
     if (index < 0) throw Error("提示词引用已失效，请重新 @ 选择素材");
-    return `参考图 ${index + 1 + (inpaint ? 2 + inpaint.images.length : 0)}`;
+    return imageLabel(index + 1 + (inpaint ? 2 + inpaint.images.length : 0));
   });
 }
 const generationInput = computed<Omit<NodeImageRequest, "directory"> | undefined>(() => {
@@ -505,7 +512,7 @@ const promptLimitError = computed(() => {
     if (book.media && book.enabled && missingCast(book,data.value.castStages)) return "手册中的角色或造型已更换，请重新选择。";
     if (attachedCast.value.length !== Object.keys(data.value.castPictures ?? {}).length) return "角色定妆图已变化或手册已关闭，请核对附图。";
     if (attachedCast.value.length && selectedModel.value?.mode?.length) {
-      const max = maxImageReferences(selectedModel.value) || (selectedModel.value.mode.includes("singleImage") ? 1 : 0);
+      const max = maxImageReferences(selectedModel.value);
       if (imageSources.value.length>max) return "含定妆图共 "+imageSources.value.length+" 张，当前模型最多接受 "+max+" 张，请调整参考图。";
     }
   }
@@ -802,7 +809,7 @@ async function startGeneration(expectedTaskId?: string, workbench?: WorkbenchSub
     if (!result) throw new Error("供应商未返回图片");
     rememberReturnedImages(results, taskData.value.mediaTask!.taskId, !inpaintData && !workbench);
     outputs.value.image = { dataType: "IMAGE", value: { url: result.path, mimeType: result.mimeType } };
-  })
+  }, input)
     .catch((error) => showNodeError(error, "图片生成失败"))
     .finally(() => {
       generationController = undefined;
@@ -811,7 +818,7 @@ async function startGeneration(expectedTaskId?: string, workbench?: WorkbenchSub
 }
 
 nodeEvent.on("save", (reason) => {
-  if (reason === "reload" && workbenchPanel.value?.busy) throw new Error("图像工作台处理中，请稍后刷新节点");
+  if (reason && workbenchPanel.value?.busy) throw new Error(reason === "leave" ? "图像工作台处理中，请完成或停止后再离开项目" : "图像工作台处理中，请稍后刷新节点");
   if (reason === "reload" && (generating.value || uploading.value || deleting.value || editor.value?.busy || lighting.value?.generating || multiAngle.value?.generating || panorama.value?.busy)) throw new Error("图片处理中，请完成后再刷新节点");
 });
 nodeEvent.on("delete", async () => {

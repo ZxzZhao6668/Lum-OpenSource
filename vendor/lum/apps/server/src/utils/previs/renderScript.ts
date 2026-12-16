@@ -1,5 +1,6 @@
 import detailActor from "./detailActor";
 import cineStage from "./cineStage";
+import stageGeometry from "./stageGeometry";
 import stageRetarget from "./stageRetarget";
 import bakeScript from "./bakeScript";
 import presetCatalog from "../../../../../packages/nodes/director3dNode/src/presets/catalog.json";
@@ -48,30 +49,45 @@ shutter = direction.get('shutter',0) if advanced else 0
 if advanced:
     studio['renderer'] = 'eevee'
     studio['clayEnvironment'] = profile=='detail'
-    if profile=='cinema': studio['materialMode']='pbr'
+    studio['materialMode'] = 'clay' if profile=='detail' else 'pbr'
     scene.render.image_settings.color_mode = 'RGB'
     scene.render.image_settings.compression = 18
     scene.render.motion_blur_shutter = shutter
-    scene.view_settings.exposure = .3
+    scene.view_settings.exposure = .12 if profile=='detail' else .3
 if studio.get('materialMode') == 'pbr' or any(part.get('ao') for value in doc['objectList'] for part in value.get('meshParts',[])): studio['renderer'] = 'eevee'
 if studio.get('renderer') == 'eevee':
-    scene.render.engine = 'BLENDER_EEVEE'
+    try:
+        scene.render.engine = 'BLENDER_EEVEE'
+    except TypeError:
+        scene.render.engine = 'BLENDER_EEVEE_NEXT'
     scene.render.film_transparent = False
     scene.view_settings.view_transform = 'AgX'
     if advanced:
-        scene.eevee.taa_render_samples = 16 if profile=='detail' else 32
+        high_pixels = job['width'] * job['height'] > 2073600
+        scene.eevee.taa_render_samples = (24 if high_pixels else 32) if profile=='detail' else 32
     scene.eevee.use_raytracing = True
     scene.eevee.use_fast_gi = True
     scene.eevee.fast_gi_method = 'AMBIENT_OCCLUSION_ONLY'
     scene.eevee.fast_gi_distance = 3
     scene.eevee.fast_gi_quality = .5
     scene.eevee.fast_gi_ray_count = 4
+    if profile == 'detail':
+        # Keep the AO search close to eaves, foliage and feet, separate from long sun shadows.
+        eevee = scene.eevee
+        eevee.fast_gi_distance = 1.2
+        eevee.fast_gi_quality = .82
+        eevee.fast_gi_ray_count = 4 if high_pixels else 6
+        eevee.fast_gi_step_count = 8 if high_pixels else 12
+        eevee.fast_gi_thickness_near = .08
+        eevee.use_shadows = True
+        eevee.shadow_ray_count = 2 if high_pixels else 3
+        eevee.shadow_step_count = 10
     scene.world.use_nodes = True
     fill = next((light for light in doc['sceneConfig']['lights'] if light['type'] in ('ambient','hemisphere')), {'color':'#ffffff','intensity':0})
     world_nodes = scene.world.node_tree.nodes
     lighting_background = world_nodes['Background']
     lighting_background.inputs['Color'].default_value = (*rgb(fill['color']), 1)
-    lighting_background.inputs['Strength'].default_value = fill['intensity']
+    lighting_background.inputs['Strength'].default_value = fill['intensity'] * (.7 if profile=='detail' else 1)
     # Camera background stays unchanged while fill light and PBR reflections are adjustable.
     camera_background = world_nodes.new('ShaderNodeBackground')
     camera_background.inputs['Color'].default_value = (*rgb(doc['sceneConfig']['scene']['background']), 1)
@@ -93,20 +109,30 @@ def configure_material(material, color, alpha=1, roughness=.85, metalness=0):
         shader.inputs['Metallic'].default_value = metalness
     return material
 def material_finish(value):
+    if profile == 'detail':
+        return .82, 0
     if studio.get('materialMode') == 'pbr' and value.get('stageRole') == 'environment':
         return studio.get('pbrRoughness',.45), studio.get('pbrMetalness',0)
     return value['material'].get('roughness',.85), value['material'].get('metalness',0)
 axis = bpy.data.objects.new('Y-up to Z-up', None)
 scene.collection.objects.link(axis)
 axis.rotation_euler = (pi/2, 0, 0)
+def soft_shadow(light):
+    if profile != 'detail': return
+    light.use_shadow = True
+    if hasattr(light,'use_shadow_jitter'): light.use_shadow_jitter = True
+    if hasattr(light,'shadow_filter_radius'): light.shadow_filter_radius = 1.15
+
 if studio.get('renderer') == 'eevee':
     for index, item in enumerate(doc['sceneConfig']['lights']):
         if item['type'] in ('ambient', 'hemisphere'): continue
         light = bpy.data.lights.new('StageLight'+str(index), 'SUN' if item['type']=='directional' else 'AREA')
         light.energy = min(item.get('intensity',2),8) if light.type=='SUN' else min(item.get('intensity',2),8)*250
         light.color = rgb(item.get('color','#ffffff'))
-        if light.type=='SUN': light.angle = .08
+        if light.type=='SUN':
+            light.angle = (.16 if studio.get('lighting') == 'soft' else .105) if profile=='detail' else .08
         else: light.size = 6
+        soft_shadow(light)
         lamp=bpy.data.objects.new(light.name,light);scene.collection.objects.link(lamp);lamp.parent=axis
         lamp.location=Vector(tuple(item.get('position',{'x':-8,'y':12,'z':8})[k] for k in ('x','y','z')))
         target=Vector(tuple(item.get('target',{'x':0,'y':0,'z':0})[k] for k in ('x','y','z')))
@@ -200,36 +226,13 @@ def mannequin(root, value, material):
     return parts
 ${detailActor}
 ${stageRetarget}
+${stageGeometry}
 def primitive(root, value, material):
     g=value['geometry']; kind=value['objType']
     def p(key, default): return g.get(key,default)
     if kind in ['preset','mesh']:
-        preset=next(item for item in preset_catalog if item['id']==value['presetId']) if kind=='preset' else {'parts':value['meshParts']}
-        vertices=[]; faces=[]; assignments=[]; materials=[]; aoValues=[]
-        tint=rgb(value['material']['color'])
-        for part in preset['parts']:
-            aoValues.extend(part.get('ao',[1]*(len(part['positions'])//3)))
-            offset=len(vertices); pts=part['positions']; idx=part['indices']
-            vertices.extend([tuple(pts[i:i+3]) for i in range(0,len(pts),3)])
-            faces.extend([tuple(offset+j for j in idx[i:i+3]) for i in range(0,len(idx),3)])
-            color=rgb(part['color']); mat=bpy.data.materials.new(part['color'])
-            result_color=rgb('#e5e3dd') if studio.get('clayEnvironment') and value.get('stageRole')=='environment' else tuple(color[i]*tint[i] for i in range(3))
-            configure_material(mat,result_color,value['material'].get('opacity',1),*material_finish(value))
-            assignments.extend([len(materials)]*(len(idx)//3));materials.append(mat)
-        obj=mesh(value.get('presetId',value.get('name','model')),vertices,faces,root,materials[0])
-        for mat in materials[1:]:obj.data.materials.append(mat)
-        for face,index in zip(obj.data.polygons,assignments):face.material_index=index;face.use_smooth=False
-        if any('ao' in part for part in preset['parts']):
-            attribute=obj.data.color_attributes.new(name='bakedAo',type='FLOAT_COLOR',domain='POINT')
-            for entry,factor in zip(attribute.data,aoValues):entry.color=(factor,factor,factor,1)
-            for mat in materials:
-                shader=mat.node_tree.nodes.get('Principled BSDF')
-                color=tuple(shader.inputs['Base Color'].default_value)
-                node=mat.node_tree.nodes.new('ShaderNodeVertexColor'); node.layer_name='bakedAo'
-                multiply=mat.node_tree.nodes.new('ShaderNodeMixRGB'); multiply.blend_type='MULTIPLY'
-                multiply.inputs[0].default_value=1; multiply.inputs[1].default_value=color
-                mat.node_tree.links.new(node.outputs['Color'],multiply.inputs[2])
-                mat.node_tree.links.new(multiply.outputs[0],shader.inputs['Base Color'])
+        geometry=next(item['parts'] for item in preset_catalog if item['id']==value['presetId']) if kind=='preset' else value['meshParts']
+        stage_mesh(root,value,geometry)
         return
     if kind=='box':
         w,h,d=p('width',1)/2,p('height',1)/2,p('depth',1)/2
@@ -271,6 +274,10 @@ def primitive(root, value, material):
         n=max(3,int(p('radialSegments',8))); m=max(1,int(p('capSegments',4))); r=p('radius',1); length=p('length',1)
         profile=[(sin(j/m*pi/2)*r,-length/2-cos(j/m*pi/2)*r) for j in range(m+1)]+[(cos(j/m*pi/2)*r,length/2+sin(j/m*pi/2)*r) for j in range(m+1)]
         surface(kind,[[(sin(i/n*2*pi)*radius,y,cos(i/n*2*pi)*radius) for i in range(n)] for radius,y in profile],root,material)
+if studio.get('ground') and not job.get('bake'):
+    ground = configure_material(bpy.data.materials.new('Stage ground'),rgb('#e4e3df'),1,.95)
+    mesh('Stage ground',[(-175,-.01,-175),(-175,-.01,175),(175,-.01,175),(175,-.01,-175)],[(0,1,2,3)],axis,ground)
+
 objects={}; defaults={}
 for value in doc['objectList']:
     root=empty(value.get('name',value['threeJsonId']),axis,vec(value['position']))
@@ -278,7 +285,7 @@ for value in doc['objectList']:
     root.rotation_quaternion=quat({'x':rot.get('rotationX',0),'y':rot.get('rotationY',0),'z':rot.get('rotationZ',0)})
     root.scale=(scale.get('scaleX',1),scale.get('scaleY',1),scale.get('scaleZ',1))
     material=bpy.data.materials.new(value['threeJsonId'])
-    base_color='#e5e3dd' if studio.get('clayEnvironment') and value.get('stageRole')=='environment' else value['material']['color']
+    base_color=clay_color(value) or value['material']['color']
     configure_material(material,rgb(base_color),value['material'].get('opacity',1),*material_finish(value))
     parts={}
     if value['objType']=='mannequin':

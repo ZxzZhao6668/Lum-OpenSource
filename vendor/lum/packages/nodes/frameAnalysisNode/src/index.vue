@@ -305,12 +305,15 @@ nodeEvent.on("canConnect", (connection, context) => {
 });
 nodeEvent.on("save", async reason => {
   if (reason === "reload" && busy.value) throw new Error("拉片处理中，请完成或取消后再刷新节点");
-  if (uploading.value) throw new Error("素材上传中，请稍后切换画布或删除节点");
-  if (player.value?.capturing) throw new Error("截图保存中，请稍后切换画布或删除节点");
-  await cancelAndWait();
+  if (reason === "leave" && busy.value) throw new Error("拉片处理中，请完成或取消后再离开项目");
+  // 其他节点保存任务进度时也会触发画布保存。只等已提交的拆解草稿写入，拉片结果在完成后同步。
+  await dramaSaveJob;
 });
 // ACT: 结果文件由多个生成节点及撤销历史引用，删除本节点仅停止任务，保留已提交素材。
 nodeEvent.on("delete", async () => {
+  if (uploading.value) throw new Error("素材上传中，请稍后删除节点");
+  if (player.value?.capturing) throw new Error("截图保存中，请稍后删除节点");
+  if (transferring.value) throw new Error("正在转为脚本，请稍后删除节点");
   await cancelAndWait();
   await releaseDramaScratch();
 });

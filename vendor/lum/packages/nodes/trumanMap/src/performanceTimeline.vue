@@ -12,6 +12,10 @@
           <i class="headerDivider" aria-hidden="true" />
           <div class="editTools" role="group" aria-label="编辑">
             <button type="button" :disabled="disabled || interacting || cameraCount >= maxCameras" aria-label="添加机位" title="添加机位" @click="emit('addCamera')"><icon-camera-plus :size="16" /><span class="toolLabel">机位</span></button>
+            <el-popover ref="actionMenu" trigger="click" placement="top-start" :width="288" :disabled="disabled || interacting || actionsReadOnly" @before-enter="actionMenuKey++">
+              <template #reference><button type="button" :disabled="disabled || interacting || actionsReadOnly" aria-label="人物动作库" title="人物动作库 · 新增或替换表演动作"><icon-user-plus :size="16" /><span class="toolLabel">动作</span></button></template>
+              <actorActionMenu :key="actionMenuKey" :objects="objects" :tracks="tracks" :groups="groups" :subjectId="subjectId" :selectedTrackId="selectedTrackId" :selectedClipId="selectedClipId" :disabled="disabled || interacting || actionsReadOnly" @apply="applyActorAction" />
+            </el-popover>
             <button v-if="overrunCount" type="button" class="lineFix" :disabled="disabled || interacting" :title="`有${overrunCount}个镜头太短、台词说不完：把它们拉长到台词需要的时长，后面的镜头整体往后推`" @click="emit('fixLineTiming')">⚠ 台词太长 {{ overrunCount }} 处 · 拉长</button>
             <button type="button" :disabled="disabled || interacting || cameraCount + 3 > maxCameras" aria-label="一键分镜" title="一键分镜：给主体（选中的人；没选时挑走动线最长的人，没人走动就挑画面中心最近的人）排全景、中景跟拍、近景三台机位，镜头按全景→中景→近景交替切好；选中两个人时排对话戏正反打（双人全景+两个过肩，不越轴），选中3到6人排群戏（全景+每人近景轮切）。再点一次重新生成，每段都可再拖、再切" @click="emit('autoCoverage', undefined, coveragePace)"><icon-movie :size="16" /><span class="primaryLabel">分镜</span></button>
             <el-popover trigger="click" placement="top-start" :width="300" popperClass="dialogueCoveragePopover" :disabled="disabled || interacting">
@@ -107,6 +111,8 @@ const scriptSpeakers = computed(() => dialogueScript.value.trim() ? extractSpeak
 const upstreamScenes = computed(() => props.upstreamScript ? splitScenes(props.upstreamScript).filter(scene => extractSpeakers(scene).length >= 1).slice(0, 8) : []);
 function sceneTitle(scene: string) { return scene.split(/\r?\n/)[0]?.trim() ?? ""; }
 import { ElPopover } from "element-plus";
+import { IconUserPlus } from "@tabler/icons-vue";
+import actorActionMenu from "./actorActionMenu.vue";
 import { IconEye, IconEyeOff, IconScissors, IconPlayerSkipBack, IconPlayerPlay, IconPlayerPause, IconRotate, IconChevronDown, IconChevronRight, IconTrash, IconCamera, IconCameraPlus, IconMapPinPlus, IconZoomIn, IconZoomOut, IconArrowNarrowRight, IconRoute, IconFolder, IconFolderPlus, IconFolderOff, IconMagnet, IconArrowsHorizontal, IconBroadcast, IconMovie } from "@tabler/icons-vue";
 import { getCameraGap, getCameraShot, getCamerasDuration, getProgramSegments, minFilmSeconds, numberProgramSegments, type CameraShot, type SceneCamera, type ShotKey } from "./cameraDocument";
 import type { TimelineFolder } from "./sceneDocument";
@@ -115,7 +121,7 @@ import { findClipRoutePoint, getClipRoute, getClipRouteTiming, setClipRouteArriv
 import { performanceColor } from "./performanceOverlay";
 import type { SceneObject, SceneObjectGroup } from "./sceneDocument";
 
-const props = defineProps<{ folders?: TimelineFolder[]; snapping?: boolean; tracks: PerformanceTrack[]; objects: SceneObject[]; groups?: SceneObjectGroup[]; cameras?: SceneCamera[]; worldSeconds: number; clock?: () => number; starts?: Record<string, number>; selectedTrackId?: string; selectedPoint?: number; selectedClipId?: string; selectedCameraId?: string; selectedShotId?: string; selectedShotKey?: string; disabled?: boolean; collapsed?: boolean; running: boolean; completed?: boolean; range?: { start: number; end: number }; height?: number; canExportFrames?: boolean; exportHint?: boolean; upstreamScript?: string }>();
+const props = defineProps<{ folders?: TimelineFolder[]; snapping?: boolean; tracks: PerformanceTrack[]; objects: SceneObject[]; groups?: SceneObjectGroup[]; cameras?: SceneCamera[]; worldSeconds: number; clock?: () => number; starts?: Record<string, number>; actionsReadOnly?: boolean; subjectId?: string; selectedTrackId?: string; selectedPoint?: number; selectedClipId?: string; selectedCameraId?: string; selectedShotId?: string; selectedShotKey?: string; disabled?: boolean; collapsed?: boolean; running: boolean; completed?: boolean; range?: { start: number; end: number }; height?: number; canExportFrames?: boolean; exportHint?: boolean; upstreamScript?: string }>();
 // 按对白分镜的剧本，本次编辑会话里保留。
 const dialogueScript = ref("");
 // 剪辑节奏：一键分镜时每个镜头的时长倍数（动作戏快切、文戏舒缓），本次编辑会话里保留。
@@ -123,10 +129,18 @@ const paceOptions = [{ name: "快切", value: 0.6, title: "镜头约2秒一切�
 const coveragePace = ref(1);
 const emit = defineEmits<{ hide: []; change: [id: string, patch: Partial<PerformanceTrack>]; select: [id: string, index?: number]; selectClip: [id: string, clipId: string]; removeClip: [id: string, clipId: string]; remove: [id: string]; addCamera: []; autoCoverage: [script?: string, pace?: number]; exportShots: []; exportEdl: []; exportFrames: []; exportVideo: [longEdge: number]; fixLineTiming: []; selectCamera: [id: string, shotId?: string]; createShot: [id: string, start: number, end: number]; changeShot: [id: string, shotId: string, start: number, end: number]; removeShot: [id: string, shotId: string]; removeCamera: [id: string]; "update:collapsed": [value: boolean]; togglePlayback: []; seek: [seconds: number, phase: "start" | "move" | "end" | "cancel"]; "update:folders": [value: TimelineFolder[]]; "update:snapping": [value: boolean]; "update:height": [value: number]; pickProgram: [cameraId: string, time: number];
   splitShot: [cameraId: string, shotId: string, time: number]; splitClip: [trackId: string, clipId: string, time: number];
+  applyActorAction: [track: PerformanceTrack, clipId: string];
   moveItems: [items: TimelineItem[], delta: number]; removeItems: [items: TimelineItem[]];
   renameCamera: [id: string, name: string]; toggleCamera: [id: string]; duplicateItems: [items: TimelineItem[]];
   addShotKey: [cameraId: string, shotId: string, at: number, clientX?: number]; selectShotKey: [cameraId: string, shotId: string, keyId: string, clientX?: number];
   moveShotKey: [cameraId: string, shotId: string, keyId: string, at: number, clientX?: number]; removeShotKey: [] }>();
+const actionMenu = ref<{ hide: () => void }>();
+const actionMenuKey = ref(0);
+function applyActorAction(track: PerformanceTrack, clipId: string) {
+  if (props.disabled || interacting.value || props.actionsReadOnly) return;
+  emit("applyActorAction", track, clipId);
+  actionMenu.value?.hide();
+}
 // 时间轴上可框选、成组移动、切割的东西：镜头段（owner=机位）或演绎片段（owner=动线）。
 export type TimelineItem = { kind: "shot" | "clip"; owner: string; id: string };
 type Block = { index: number; offset: number; seconds: number; label: string; approximate: boolean; clip: PerformanceClip };

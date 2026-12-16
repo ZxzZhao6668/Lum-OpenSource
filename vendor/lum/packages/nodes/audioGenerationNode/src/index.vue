@@ -150,7 +150,21 @@ let generationController: AbortController | undefined;
 let generation: Promise<void> | undefined;
 let modelsRequest: Promise<void> | undefined;
 let modelsRefreshPending = false;
-const generationState = useNodeGeneration(outputs, () => generationController?.abort(), { ai });
+function rememberSpokenSource(url: string, text: unknown) {
+  if (typeof text === "string" && text) data.value.spokenSource = { url, text };
+  else delete data.value.spokenSource;
+}
+const generationState = useNodeGeneration(outputs, () => generationController?.abort(), {
+  ai,
+  restoreOutputs(results, task) {
+    const result = results[0];
+    if (task.mediaType === "audio" && result?.mediaType === "audio") {
+      // 恢复时上游文本可能已经更改，使用提交时提取的台词。
+      rememberSpokenSource(result.path, (task.recoveryData as { spokenText?: unknown } | undefined)?.spokenText);
+    }
+    return false;
+  },
+});
 const { generating, pendingRecovery, cancelling, submissionNotice } = generationState;
 const processing = computed(() => generating.value || cancelling.value || deleting.value || transcribing.value || !!actions.value?.processing);
 const { uploading, disabled: inputDisabled, uploadAudio } = useAudioInput(files, () => processing.value || !!pendingRecovery.value, file => {
@@ -296,12 +310,11 @@ async function startGeneration() {
   generation = generationState.run(async () => {
     const { directory } = await workspace.list();
     controller.signal.throwIfAborted();
-    const [result] = await generationState.generate("audio", { ...input, directory }, controller.signal);
+    const [result] = await generationState.generate("audio", { ...input, directory }, controller.signal, speechOnly ? { spokenText: input.prompt } : undefined);
     controller.signal.throwIfAborted();
     if (!result) throw new Error("供应商未返回音频");
     outputs.value.audio = { dataType: "AUDIO", value: { url: result.path, mimeType: result.mimeType } };
-    if (speechOnly) data.value.spokenSource = { url: result.path, text: input.prompt };
-    else delete data.value.spokenSource;
+    rememberSpokenSource(result.path, speechOnly ? input.prompt : undefined);
   }).catch(error => showNodeError(error, "音频生成失败")).finally(() => {
     generationController = undefined;
   });
@@ -309,7 +322,8 @@ async function startGeneration() {
 }
 
 nodeEvent.on("save", reason => {
-  if (uploading.value || (reason === "reload" && busy.value)) throw new Error("音频处理中，请完成或取消后再刷新节点");
+  if (reason === "leave" && uploading.value) throw new Error("音频正在替换，请完成后再离开项目");
+  if (reason === "reload" && busy.value) throw new Error("音频处理中，请完成或取消后再刷新节点");
 });
 nodeEvent.on("delete", async () => {
   if (uploading.value) throw new Error("音频正在替换，请稍后删除节点");

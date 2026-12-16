@@ -3,6 +3,7 @@ import { dirname, join } from "node:path";
 import { lstat, mkdir, readdir, readFile, writeAtomic } from "@lum/file";
 import conf from "@/utils/conf";
 import { lockWorkspaceFiles, resolveWorkspacePath } from "@/utils/workspace/files";
+import { stageMeshMessage } from "@lum/node-shared/stageMesh";
 import { isStageLibraryEntry, isStageLibraryModel, stageMeshDimensions, type StageLibraryEntry, type StageLibraryModel } from "@lum/node-shared/stageLibrary";
 
 let seedPromise: Promise<void> | undefined;
@@ -71,14 +72,16 @@ export async function preview(id: string) {
 }
 
 export async function save(input: unknown) {
-  if (!isStageLibraryModel(input)) throw Object.assign(new Error("模型格式无效或超过 2 万三角面"), { status: 400 });
+  if (!isStageLibraryModel(input)) throw Object.assign(new Error(stageMeshMessage), { status: 400 });
   const root = await libraryDirectory(), id = `user${randomUUID().replaceAll("-", "")}`;
   const model: StageLibraryModel = { version: 1, id, name: input.name.trim(), category: input.category, tags: [...new Set(input.tags)], source: input.source, license: input.license, meshParts: input.meshParts, dimensions: stageMeshDimensions(input.meshParts), triangles: input.meshParts.reduce((sum, part) => sum + part.indices.length / 3, 0) };
+  const text = JSON.stringify(model);
+  if (Buffer.byteLength(text) > 12 * 1024 * 1024) throw Object.assign(new Error("模型转换后超过本地库 12 MB 上限，请简化模型"), { status: 413 });
   const path = join(root, `${id}.json`), release = lockWorkspaceFiles([path]);
   try {
-    await writeAtomic(path, JSON.stringify(model));
+    await writeAtomic(path, text, { exclusive: true });
     const { meshParts, version, ...entry } = model;
-    await writeAtomic(join(root, `${id}.meta.json`), JSON.stringify(entry));
+    await writeAtomic(join(root, `${id}.meta.json`), JSON.stringify(entry), { exclusive: true });
     return entry;
   } finally { release(); }
 }

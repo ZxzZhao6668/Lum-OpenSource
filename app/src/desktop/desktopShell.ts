@@ -69,13 +69,40 @@ export function installDesktopShell() {
   const cancel = dialog.querySelector<HTMLButtonElement>('[data-action="cancel"]')!;
   const confirm = dialog.querySelector<HTMLButtonElement>('[data-action="confirm"]')!;
   let previousFocus: HTMLElement | undefined;
+  let quitAttempt = 0;
   const respond = (choice: 'cancel' | 'confirm') => {
+    quitAttempt++;
     dialog.close();
     bridge.respondToQuit(choice);
     if (choice === 'cancel' && previousFocus?.isConnected) previousFocus.focus({ preventScroll: true });
   };
   cancel.addEventListener('click', () => respond('cancel'));
-  confirm.addEventListener('click', () => respond('confirm'));
+  confirm.addEventListener('click', async () => {
+    if (confirm.disabled || confirm.hidden) return;
+    const frame = document.querySelector<HTMLIFrameElement>('iframe[data-production-frame]');
+    // 已连接的工作区先取保存回执。首页和连接失败页仍允许关闭，由原生离开保护兜底。
+    if (frame?.dataset.workspaceReady === 'true' && !frame.closest('[hidden], .is-settings')) {
+      const attempt = ++quitAttempt;
+      confirm.disabled = true;
+      title.textContent = '正在保存项目…';
+      description.textContent = '收到保存回执后退出。点「继续创作」可以取消退出。';
+      try {
+        const { prepareWorkspaceNavigation } = await import('../canvas/productionBridge');
+        if (attempt !== quitAttempt) return;
+        await prepareWorkspaceNavigation('leave', true);
+        if (attempt !== quitAttempt) return;
+      } catch (error) {
+        if (attempt !== quitAttempt) return;
+        title.textContent = '尚未退出 Lum';
+        description.textContent = error instanceof Error ? error.message : '未能确认项目已保存，请返回编辑并重试。';
+        cancel.textContent = '返回编辑';
+        confirm.hidden = true;
+        cancel.focus({ preventScroll: true });
+        return;
+      }
+    }
+    respond('confirm');
+  });
   dialog.addEventListener('cancel', event => { event.preventDefault(); respond('cancel'); });
   document.body.append(dialog);
   let releaseEditing: (() => void) | undefined;
@@ -97,6 +124,8 @@ export function installDesktopShell() {
     }
   }, () => releaseEditing?.());
   const unsubscribe = bridge.onQuitRequest(reason => {
+    quitAttempt++;
+    confirm.disabled = false;
     const unsaved = reason === 'unsaved';
     title.textContent = unsaved ? '还有内容未保存' : '结束这次创作？';
     description.textContent = unsaved ? '窗口已为你保留。请等待保存完成，或先导出备份后再退出。' : '退出后，正在生成或渲染的任务会停止。';
@@ -110,6 +139,7 @@ export function installDesktopShell() {
   });
   bridge.ready();
   return () => {
+    quitAttempt++;
     unsubscribe(); unsubscribeWindow(); unsubscribeInstall?.(); releaseEditing?.(); titleObserver.disconnect();
     titlebar.remove(); dialog.remove(); delete document.documentElement.dataset.lumDesktop;
   };

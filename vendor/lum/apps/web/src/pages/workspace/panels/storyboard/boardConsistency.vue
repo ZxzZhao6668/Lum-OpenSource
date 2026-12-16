@@ -50,7 +50,7 @@ import type { BoardFrame } from "./boardTimelineModel";
 const props = defineProps<{ frame:BoardFrame; directory:string; assets:BoardAsset[]; relevant:BoardAsset[] }>();
 const visible = ref(false), busy = ref(false), choice = ref(""), report = ref(""), error = ref("");
 const config = ref<{model?:string; followDefaultModel?:boolean}>({});
-const ai = useNodeAi(), { models, selected, choose } = useTextModel(config,busy);
+const ai = useNodeAi("一致性检查"), { models, selected, choose } = useTextModel(config,busy);
 const film = useFilmMemory();
 const frameMime = computed(()=>getMediaMimeType({name:props.frame.imagePath ?? "",type:""}) || "image/png");
 type Role = { name:string; path:string; mimeType:string; source:string; note?:string };

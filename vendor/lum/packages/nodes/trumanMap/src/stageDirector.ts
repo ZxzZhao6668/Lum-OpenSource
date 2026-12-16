@@ -1,6 +1,7 @@
 import { getAssetItemType } from "./assetMetadata";
 import { capsuleGesture, capsuleHold, capsuleTransition, type CapsuleState } from "./capsulePoses";
 import { getCharacterAnimation } from "./characterAnimations";
+import { dramaticActions } from "./dramaticActions";
 import { getSceneLife } from "./lifeDocument";
 import { findMotionPreset, motionPresets } from "./motionPresets";
 import { getPerformanceClipDuration, getPerformanceClips, type PerformanceClip } from "./performanceClips";
@@ -192,6 +193,9 @@ type Verb =
   | { kind: "clear"; name: string }
   | { kind: "circle"; name: string; speed: number };
 const verbTable: { words: string[]; verb: Verb }[] = [
+  ...dramaticActions.map(({ name, id, aliases }) => ({
+    words: [name, ...aliases], verb: { kind: "anim" as const, name, animation: id },
+  })),
   // 绕着东西或人转圈（抢凳子、绕着篝火、围着人转）：几个人同时绕同一件东西会自动分开站、同方向转。
   { words: ["绕圈跑", "跑着绕", "绕着跑", "转圈跑", "跑圈"], verb: { kind: "circle", name: "绕圈跑", speed: 3 } },
   { words: ["绕圈", "绕着", "转圈", "绕行", "围着转", "兜圈", "绕"], verb: { kind: "circle", name: "绕圈", speed: 1.6 } },
@@ -790,7 +794,8 @@ export function planStageActs(source: SceneDocument, input: StageActInput, optio
         if (!upgrade(actor, `胶囊人没有手臂，不能${verb.name}`)) { skipped.push(`${tag}：没有骨骼人物素材，${actor.label}不能${verb.name}`); continue; }
         // 面对的人：给了to/face用它；说话没给就对着最近的人。
         let faceTarget = target;
-        if (!faceTarget && (verb.kind === "talk" || verb.kind === "preset" && /wave|beckon|bow|salute|nod|shake|point|punch/.test(verb.preset))) {
+        if (!faceTarget && (verb.kind === "talk" || verb.kind === "anim" && ["dramaAsk", "dramaExplain", "dramaRefuse"].includes(verb.animation)
+          || verb.kind === "preset" && /wave|beckon|bow|salute|nod|shake|point|punch/.test(verb.preset))) {
           // 先对着刚才打交道的人，再对着这次一起演的人，最后才是身边最近的人。
           const partner = actor.partner ? document.objects.find(other => other.id === actor.partner) : undefined;
           const near = (list: SceneObject[]) => list.map(other => ({ other, d: dist(positionOf(other), actor.at) })).filter(item => item.d < 5).sort((a, b) => a.d - b.d)[0]?.other;
@@ -875,14 +880,20 @@ export function planStageActs(source: SceneDocument, input: StageActInput, optio
         } else if (verb.kind === "anim") {
           const animation = getCharacterAnimation(verb.animation)!;
           if (seated && verb.animation !== "cc0Consume") { notes.push(`${actor.label}坐着，先起身再${verb.name}`); const standUp = getCharacterAnimation("cc0StandUp")!; actor.steps.push({ kind: "pose", start: begin, duration: standUp.duration, label: "起身", animation: standUp.id }); duration += standUp.duration; actor.state = undefined; }
-          const length = verb.loop ? Math.max(animation.duration, action.seconds ?? Math.max(2, animation.duration)) : animation.duration;
+          const dramatic = animation.category === "剧情表演";
+          const line = dramatic ? action.line?.trim() : undefined;
+          const label = line ? `说：${line}`.slice(0, 160) : verb.name;
+          const requested = action.seconds ?? (line ? Math.max(animation.duration, estimateLineSeconds(line)) : animation.duration);
+          const length = dramatic ? Math.max(animation.duration / 8, Math.min(animation.duration / 0.1, requested))
+            : verb.loop ? Math.max(animation.duration, action.seconds ?? Math.max(2, animation.duration)) : animation.duration;
+          if (dramatic && length !== requested) notes.push(`${actor.label}的${verb.name}按允许的播放速度调整为 ${round(length)} 秒`);
           // 坐着吃喝：坐姿做底、右手在桌面和嘴边来回（动作库的吃喝是站着的），一段最长8秒。
           if (seated && verb.animation === "cc0Consume") for (let offset = 0; offset < length - 0.05; offset += 8) { const piece = Math.min(8, length - offset); actor.steps.push({ kind: "pose", start: round(begin + duration + offset), duration: piece, label: verb.name, base: "cc0SitIdle", motion: seatedEat(piece), target: faceTarget?.id, state: "sit" }); }
-          else actor.steps.push({ kind: "pose", start: round(begin + duration), duration: length, label: verb.name, animation: animation.id, loop: verb.loop, target: faceTarget?.id, ...(verb.hold ? { state: verb.hold } : {}) });
+          else actor.steps.push({ kind: "pose", start: round(begin + duration), duration: length, label, animation: animation.id, loop: verb.loop, target: faceTarget?.id, ...(verb.hold ? { state: verb.hold } : {}) });
           if (verb.animation === "cc0JumpStart") { const land = getCharacterAnimation("cc0JumpLand")!; actor.steps.push({ kind: "pose", start: round(begin + duration + length), duration: land.duration, label: "落地", animation: land.id }); duration += land.duration; }
           duration += length;
           if (verb.hold) actor.state = verb.hold; else if (actor.state === "crouch" || actor.state === "fold") actor.state = undefined;
-          describe(actor, begin, duration, verb.name);
+          describe(actor, begin, duration, line ? `${verb.name}“${line.slice(0, 30)}”` : verb.name);
         } else if (verb.kind === "preset") {
           const preset = findMotionPreset(verb.preset)!;
           if (seated && (preset.id === "kneel" || preset.id === "fall")) { const standUp = getCharacterAnimation("cc0StandUp")!; actor.steps.push({ kind: "pose", start: begin, duration: standUp.duration, label: "起身", animation: standUp.id }); duration += standUp.duration; actor.state = undefined; }
@@ -992,7 +1003,8 @@ function poseClips(step: Extract<Step, { kind: "pose" }>, createId: () => string
   }
   const animation = getCharacterAnimation(step.animation)!;
   if (!step.loop) {
-    clips.push({ id: createId(), name: step.label, kind: "pose", start: round(step.start), sourceDuration: animation.duration, sourceIn: 0, sourceOut: animation.duration, rate: 1, animation: animation.id, ...common });
+    const rate = animation.category === "剧情表演" ? Math.max(0.1, Math.min(8, animation.duration / step.duration)) : 1;
+    clips.push({ id: createId(), name: step.label, kind: "pose", start: round(step.start), sourceDuration: animation.duration, sourceIn: 0, sourceOut: animation.duration, rate, animation: animation.id, ...common });
     return clips;
   }
   // 循环动作（交谈、坐着、蹲着、抱臂）：按真实时长一段段接满；坐姿、抱臂这种待机放慢到0.5倍，段数少一半。

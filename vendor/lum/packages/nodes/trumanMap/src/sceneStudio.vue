@@ -1,5 +1,5 @@
 <template>
-  <div ref="studioRoot" class="sceneStudio" :class="{ splitLayout: timelineVisible && !timelineHidden, filmPreview, shootingMode: shoot.active }" :style="{ '--performanceBottom': dockHeight ? (dockHeight + 16) + 'px' : '0px' }" tabindex="-1" @keydown.stop="handleKeyDown">
+  <div ref="studioRoot" class="sceneStudio" :class="{ hasSidePanel: assetsOpen || (!!editorPanel && !timelineVisible), splitLayout: timelineVisible && !timelineHidden, filmPreview, shootingMode: shoot.active }" :style="{ '--performanceBottom': dockHeight ? (dockHeight + 16) + 'px' : '0px' }" tabindex="-1" @keydown.stop="handleKeyDown">
     <main class="worldCanvas" :class="{ dragOver, trackPicking }" @dragover.prevent.stop @drop.prevent.stop @pointerdown.capture="cancelTrackPick">
       <canvas ref="canvas" tabindex="0" aria-label="3D 场景，左键拖动框选，按住空格再按左键拖动平移画面，中键同样平移，按住右键旋转视角，WASD 移动，Shift 下降，按住右键时空格上升，滚轮放大缩小" @contextmenu.prevent />
       <div v-if="filmPreview && filmAspectValue < 1" class="filmSafeFrame" aria-hidden="true"><i /></div>
@@ -68,13 +68,17 @@
             <details v-if="exportCanvas?.copyBlenderFrame" class="blenderCopy">
               <summary>精细模型 · Blender</summary>
               <header>{{ monitorCamera?.name || "编辑视角" }} {{ monitorRangeLabel }}</header>
-              <p>复制为独立节点，保留已绑定角色图。整镜按当前镜头段采样运镜、走位和骨架姿态，最多 120 帧。复杂布景可能简化为静态方盒，不含滚转、地形、天气和贴图。</p>
+              <p>新建独立节点，保留角色图和布景几何。开启空气透视时默认带薄雾。整镜最多采样 120 帧，超出容量的物件会简化。暂不复制滚转、地形、天气和贴图。</p>
+              <details v-if="blenderWarnings.length">
+                <summary>上次复制有 {{ blenderWarnings.length }} 条简化提示</summary>
+                <p v-for="(warning, index) in blenderWarnings" :key="index">{{ warning }}</p>
+              </details>
               <el-button size="small" :disabled="cameraLocked || !!aiController || !!aiPreviewDocument" @click="copyBlenderFrame()">复制当前帧</el-button>
               <el-button size="small" :disabled="!editTake || cameraLocked || !!aiController || !!aiPreviewDocument" @click="copyBlenderFrame(true)">{{ editTake ? "复制整镜动画" : "选中镜头段后可复制整镜" }}</el-button>
             </details>
           </div>
         </el-popover>
-        <button type="button" class="closeStudio" aria-label="关闭场景" title="保存并关闭场景" @click="requestClose"><icon-x :size="19" /></button>
+        <button type="button" class="closeStudio" :aria-label="closeLabel" :title="closeLabel" @click="requestClose"><icon-x :size="19" /></button>
       </div>
     </header>
 
@@ -92,7 +96,10 @@
           <canvas ref="exportPreview" class="exportPreview" :width="exportPreviewSize.width" :height="exportPreviewSize.height" aria-hidden="true" />
           <div class="exportProgressInfo"><strong>{{ exportPercent }}%</strong><span>{{ exportProgress.phase }}</span><small v-if="exportEtaText">{{ exportEtaText }}</small></div>
           <el-progress :percentage="exportPercent" :showText="false" :strokeWidth="6" />
-          <el-button size="small" @click="cancelExport"><icon-player-stop :size="14" />停止</el-button>
+          <div class="exportControls">
+            <el-button v-if="canBackground" size="small" @click="requestClose">后台导出</el-button>
+            <el-button size="small" @click="cancelExport"><icon-player-stop :size="14" />停止</el-button>
+          </div>
         </div>
       </div>
     </transition>
@@ -312,13 +319,13 @@
     <transition v-bind="panelTransition">
       <aside v-show="assetsOpen" class="assetPanel floatingPanel">
         <button type="button" class="closeAssets" aria-label="收起素材库" @click="assetsOpen = false"><icon-x :size="16" /></button>
-        <div v-if="replaceTargets.length" class="replaceBanner" role="status"><icon-replace :size="14" /><span>点一件素材，替换所选 {{ replaceTargets.length }} 件</span><button type="button" aria-label="取消替换" title="取消替换" @click="replaceTargets = []"><icon-x :size="13" /></button></div>
-        <assetShelf :localAssets="sceneAssets" :loadModel="loadModel" :disabled="locked" @assetsLoaded="availableAssets = $event" @addSet="id => { const template = setTemplates.find(item => item.id === id); if (template) applySetTemplate(template); }" @add="asset => replaceTargets.length ? replaceWithAsset(asset) : addAsset(asset)" @import="importFile" @assetDragStart="startAssetPlacement" @assetDragMove="moveAssetPlacement" @assetDrop="dropAsset" @assetDragCancel="cancelAssetPlacement" />
+
+        <assetShelf :replaceCount="replaceTargets.length" @cancelReplace="replaceTargets = []" :detail="modelValue.film?.detail" @changeDetail="setDetail" :localAssets="sceneAssets" :edgeTarget="modelValue.objects.length ? (selectedObjectIds.length ? '所选建筑' : '全场建筑') : ''" @dressEdges="dressSceneEdges" :loadModel="loadModel" :disabled="locked" @assetsLoaded="availableAssets = $event" @addSet="id => { const template = setTemplates.find(item => item.id === id); if (template) applySetTemplate(template); }" @add="asset => replaceTargets.length ? replaceWithAsset(asset) : addAsset(asset)" @import="importFile" @assetDragStart="startAssetPlacement" @assetDragMove="moveAssetPlacement" @assetDrop="dropAsset" @assetDragCancel="cancelAssetPlacement" />
       </aside>
     </transition>
 
     <div ref="bottomDock" class="bottomDock">
-      <performanceTimeline v-if="timelineVisible" v-show="!timelineHidden" @hide="hideTimeline" :folders="modelValue.timeline?.folders ?? []" :snapping="timelineSnapping" @update:folders="updateTimelineFolders" @update:snapping="setTimelineSnapping" :cameras="studioCameras" :selectedCameraId="selectedCameraId" :selectedShotId="selectedShotId" :clock="timelineClock" @addCamera="addCamera" @autoCoverage="(script, pace) => coverScript(script, pace)" @fixLineTiming="fixLineTiming" :canExportFrames="!!exportCanvas" :exportHint="exportHint" :upstreamScript="upstreamText ?? ''" @selectCamera="selectCamera" @createShot="createCameraShot" @changeShot="changeCameraShot" @removeShot="removeCameraShot" @removeCamera="removeCamera" @pickProgram="pickProgramCamera" @splitShot="splitCameraShotAt" @splitClip="splitPerformanceClipAt" @moveItems="moveTimelineItems" :selectedShotKey="selectedShotKey?.keyId ?? ''" @addShotKey="addShotKey" @selectShotKey="selectShotKey" @moveShotKey="moveShotKey" @removeShotKey="removeShotKey" @removeItems="removeTimelineItems" @renameCamera="renameCamera" @toggleCamera="toggleCameraEnabled" @duplicateItems="duplicateTimelineItems" :height="timelineHeight" @update:height="setTimelineHeight" v-model:collapsed="timelineCollapsed" class="timelinePanel floatingPanel" :tracks="timelineTracks" :objects="aiPreviewDocument?.objects ?? modelValue.objects" :groups="aiPreviewDocument?.objectGroups ?? modelValue.objectGroups" :worldSeconds="timelineWorldSeconds" :starts="timelineStarts" :range="lifeStatus.playbackRange" :selectedTrackId="selectedTrackId" :selectedPoint="selectedPerformancePoint" :selectedClipId="selectedPerformanceClipId" :disabled="locked || !!performanceDraft || timelineHidden" :running="timelineRunning" :completed="timelineCompleted" @change="changeTimelineTrack" @selectClip="selectPerformanceClip" @removeClip="removePerformanceClip" @remove="removePerformanceTrack" @select="selectPerformance" @togglePlayback="toggleTimelinePlayback" @seek="seekTimeline" />
+      <performanceTimeline v-if="timelineVisible" v-show="!timelineHidden" @hide="hideTimeline" :folders="modelValue.timeline?.folders ?? []" :snapping="timelineSnapping" @update:folders="updateTimelineFolders" @update:snapping="setTimelineSnapping" :cameras="studioCameras" :selectedCameraId="selectedCameraId" :selectedShotId="selectedShotId" :clock="timelineClock" @addCamera="addCamera" @autoCoverage="(script, pace) => coverScript(script, pace)" @fixLineTiming="fixLineTiming" :canExportFrames="!!exportCanvas" :exportHint="exportHint" :upstreamScript="upstreamText ?? ''" @selectCamera="selectCamera" @createShot="createCameraShot" @changeShot="changeCameraShot" @removeShot="removeCameraShot" @removeCamera="removeCamera" @pickProgram="pickProgramCamera" @splitShot="splitCameraShotAt" @splitClip="splitPerformanceClipAt" @moveItems="moveTimelineItems" :selectedShotKey="selectedShotKey?.keyId ?? ''" @addShotKey="addShotKey" @selectShotKey="selectShotKey" @moveShotKey="moveShotKey" @removeShotKey="removeShotKey" @removeItems="removeTimelineItems" @renameCamera="renameCamera" @toggleCamera="toggleCameraEnabled" @duplicateItems="duplicateTimelineItems" :height="timelineHeight" @update:height="setTimelineHeight" v-model:collapsed="timelineCollapsed" class="timelinePanel floatingPanel" :tracks="timelineTracks" :objects="aiPreviewDocument?.objects ?? modelValue.objects" :groups="aiPreviewDocument?.objectGroups ?? modelValue.objectGroups" :worldSeconds="timelineWorldSeconds" :starts="timelineStarts" :range="lifeStatus.playbackRange" :selectedTrackId="selectedTrackId" :selectedPoint="selectedPerformancePoint" :selectedClipId="selectedPerformanceClipId" :disabled="locked || !!performanceDraft || timelineHidden" :running="timelineRunning" :completed="timelineCompleted" :subjectId="subjectId" :actionsReadOnly="!!aiPreviewDocument || !!background || timelineSeeking || filmPreview" @applyActorAction="applyActorAction" @change="changeTimelineTrack" @selectClip="selectPerformanceClip" @removeClip="removePerformanceClip" @remove="removePerformanceTrack" @select="selectPerformance" @togglePlayback="toggleTimelinePlayback" @seek="seekTimeline" />
       <form v-show="!filmPreview && !agentHidden" aria-label="场景 Agent" class="quickCreation" :class="{ draggingFiles, compact: agentCollapsed }" @submit.prevent="submitPrompt()" @paste="pastePromptFiles" @dragenter="dragPromptFiles" @dragover="dragPromptFiles" @dragleave="leavePromptFiles" @drop="dropPromptFiles">
         <div v-if="draggingFiles" class="fileDropHint" role="status"><icon-paperclip :size="18" /><span>松开添加附件</span><small>图片或文本文档</small></div>
         <div class="agentDockControls">
@@ -407,7 +414,9 @@ import { builtinAssets } from "./assetLibrary";
 import { getAssetSearchText, isCatalogDerivative, matchesSearchToken } from "./assetCatalog";
 import { summarizeScene, type StudioEventFile, type StudioEventInput, type StudioEventName } from "./editorEvents";
 import { createOccupancy, faceRotation, measureAssetFootprint, rectFor, rectsOverlap, replaceObjectsAsset } from "./setDressing";
+import { copyAssetGroup, findAssetPosition } from "./assetLayout";
 import { buildSetTemplate, findSetTemplateSpot, getWorldHalf, matchSetTemplate, setTemplates, type SetTemplate } from "./setTemplates";
+import { dressBuildingEdges } from "./ancientSets";
 import { createBrowserAsr, isBrowserAsrSupported, type BrowserAsrState, type NodeAiModel } from "@lum/nodes-scaffold/runtime";
 import { answerAgentQuestion, type AgentSteering, type CreationImage, type CreationProgress, type ThinkingLevel } from "./singleAgent";
 import agentModelPicker from "./agentConversation/agentModelPicker.vue";
@@ -430,7 +439,7 @@ import cameraViewfinder, { type ViewfinderDelta } from "./cameraViewfinder.vue";
 import cameraAnchorEditor from "./cameraAnchorEditor.vue";
 import cameraKeyEditor from "./cameraKeyEditor.vue";
 import { cameraTrackSchema, splitCameraShot, type CameraShot, getShotKeyValues, toFraming, type ShotKeyValues, type CameraTake, type CameraTracking, getTopShotFront, toPathAnchors, trackingDefaults, type PathPoint, createSceneCamera, flyCamera, getCameraBasis, getCameraFocalLength, getCameraFov, getCameraGap, getCameraShot, getCameraShotAt, getPathLength, getProgramCamera, getProgramSegments, numberProgramSegments, filmAspect, getFilmFrameHeight, getFilmSize, setFilmFormat, filmFormats, filmFormatNames, type FilmFormat, insertCameraShot, applyTakeMove, applyTakeSize, applyTakeAngle, cameraAngleKinds, describeCameraAngle, cameraMoveKinds, shotSizeKinds, lookCamera, minFilmSeconds, minShotSeconds, moveCamera, reframeCameraTake, removeCameraShot as withoutCameraShot, rollCamera, sampleSceneCamera, setCameraTakePath, updateCameraTake, zoomCamera, type CameraFraming, type SceneCamera } from "./cameraDocument";
-import type { TimelineFolder } from "./sceneDocument";
+import type { ModelDetail, TimelineFolder } from "./sceneDocument";
 import { agentTouchedObjectIds, mergeSceneEdits } from "./sceneMerge";
 import performanceTimeline, { type TimelineItem } from "./performanceTimeline.vue";
 import { getPerformanceDefaultSpeed, getPerformanceEventDuration, getPerformanceObjectIds, getPerformancePointArrival, getPerformanceSegmentLength, getPerformanceSegmentDuration, getPerformanceTracks, insertPerformancePoint, mergePerformanceTracks, type PerformancePoint, type PerformanceTrack } from "./performanceDocument";
@@ -458,6 +467,8 @@ type TerrainBrushOption = { id: TerrainBrush; name: string; profile?: string; ic
 type AiCreationInput = { prompt: string; /** 用户自己这句话（不含界面追加的说明），Agent按它分流。 */ userPrompt?: string; images?: CreationImage[]; modelKey: string; thinkingLevel?: ThinkingLevel; document: SceneDocument; assets: SceneAsset[]; terrainObstacles?: { min: Vector3Value; max: Vector3Value }[]; selectedId?: string; lifeGroupId?: string; performanceClipId?: string; performanceOnly?: boolean; anchor?: SceneAnchor; history?: { role: "user" | "assistant"; content: string; images?: CreationImage[] }[]; historySummary?: string; /** 本轮附的文本文档（剧本、说明、表格）。 */ documents?: { name: string; text: string }[]; /** 用户用 /skill:名字 点名的技能。 */ skill?: string; /** 生成途中的引导：Agent 每做完一步世界工具取一次。 */ takeSteering?: () => AgentSteering[]; signal: AbortSignal; onStatus: (message: string) => void; onProgress: (event: CreationProgress) => void; onPreviewDocument: (document: SceneDocument | null) => void };
 const props = defineProps<{
   modelValue: SceneDocument;
+  canBackground: boolean;
+  background: boolean;
   loadModel: (asset: SceneAsset) => Promise<ArrayBuffer>;
   prepareAsset: (asset: SceneAsset, signal: AbortSignal) => Promise<SceneAsset>;
   importModel: (file: File, signal: AbortSignal) => Promise<SceneAsset>;
@@ -489,7 +500,7 @@ const props = defineProps<{
   /** 对话存取（画布里存在节点素材目录）；load 在还没有存过时返回 null。 */
   conversationStore?: { load: (signal: AbortSignal) => Promise<unknown>; save: (value: StoredAgentSessions) => Promise<void> };
 }>();
-const emit = defineEmits<{ "update:modelValue": [value: SceneDocument]; save: []; close: []; loadModels: []; }>();
+const emit = defineEmits<{ "update:modelValue": [value: SceneDocument]; save: []; close: []; minimize: []; loadModels: []; }>();
 const canvas = ref<HTMLCanvasElement>();
 const panelTransition = { enterActiveClass: "panelEnterActive", enterFromClass: "panelEnterFrom", enterToClass: "panelEnterTo", leaveActiveClass: "panelLeaveActive", leaveFromClass: "panelLeaveFrom", leaveToClass: "panelLeaveTo" };
 const studioRoot = ref<HTMLElement>();
@@ -561,6 +572,7 @@ const sceneAssets = computed(() => props.modelValue.objects.map(object => object
 const brushAvailableAssets = computed(() => [...availableAssets.value, ...sceneAssets.value]);
 const busy = ref("");
 const notice = ref("");
+const blenderWarnings = ref<string[]>([]);
 const stageError = ref("");
 const lifeStatus = shallowRef<LifeStatus>({ pedestrians: 0, vehicles: 0, roads: 0, animals: 0, message: "" });
 const selectedTrackId = ref("");
@@ -586,6 +598,11 @@ const programCamera = computed(() => getProgramCamera(studioCameras.value, filmT
 const filmFormat = computed<FilmFormat>(() => props.modelValue.film?.format ?? "16:9");
 const filmAspectValue = computed(() => filmFormats[filmFormat.value]);
 const filmFormatItems = (Object.keys(filmFormats) as FilmFormat[]).map(key => ({ key, name: filmFormatNames[key], aspect: filmFormats[key] }));
+function setDetail(detail: ModelDetail) {
+  if (locked.value || detail === (props.modelValue.film?.detail ?? "自动")) return;
+  commit({ ...props.modelValue, film: { ...props.modelValue.film, detail } });
+  notice.value = detail === "自动" ? "分层模型会随取景自动调整精度" : "分层模型已锁定为" + detail + "精度";
+}
 function setFilmFormatChoice(key: string) {
   if (locked.value || !(key in filmFormats) || key === filmFormat.value) return;
   const format = key as FilmFormat;
@@ -685,7 +702,10 @@ async function copyBlenderFrame(wholeShot = false) {
     if (disposed) return;
     busy.value = "";
     props.exportCanvas.copyBlenderFrame(frame);
-    notice.value = `已在当前节点右侧新建 Blender 预演，复制了 ${frame.actors} 位演员和 ${frame.modelSnapshot.scene.objectList.length - frame.actors} 件布景${frame.boxes ? `（其中 ${frame.boxes} 件简化为方盒）` : ""}。关闭场景后可打开新节点。`;
+    blenderWarnings.value = frame.warnings;
+    const detail = frame.warnings.slice(0, 3).join("；");
+    notice.value = `已在右侧新建 Blender 预演，${frame.actors} 位演员，${frame.modelSnapshot.scene.objectList.length - frame.actors} 件布景，${frame.triangles.toLocaleString()} 个布景三角面。`
+      + (detail ? detail + (frame.warnings.length > 3 ? "。展开「精细模型」查看全部提示。" : "") : "关闭场景后可打开新节点。");
   } catch (error) { if (!disposed) fail(error); }
   finally { busy.value = ""; }
 }
@@ -1179,25 +1199,42 @@ const selectedObject = computed(() => {
   return objectDragPreview.value?.id === accepted.id ? { ...object, ...objectDragPreview.value.values } : object;
 });
 const selectedObjectGroup = computed(() => props.modelValue.objectGroups?.find(group => group.objectIds.length > 1 && group.objectIds.length === selectedObjectIds.value.length && group.objectIds.every(id => selectedObjectIds.value.includes(id))));
+// 素材、属性面板、底部对话和时间轴共用同一块可操作区域，按实际尺寸避让。
+const stageArea = ref({ left: 84, right: 948, top: 72, bottom: 516 });
+function measureStageArea() {
+  const root = studioRoot.value;
+  if (!root) return;
+  const shelf = root.querySelector<HTMLElement>(".assetPanel");
+  const inspector = root.querySelector<HTMLElement>(".editPanel");
+  const dock = root.querySelector<HTMLElement>(".worldDock");
+  const leftPanel = assetsOpen.value && shelf?.offsetWidth ? shelf : dock;
+  stageArea.value = {
+    left: leftPanel ? leftPanel.offsetLeft + leftPanel.offsetWidth + 8 : 12,
+    right: editorPanel.value && editorPanel.value !== "life" && inspector ? inspector.offsetLeft - 8 : root.clientWidth - 12,
+    top: 72,
+    bottom: root.clientHeight - (dockHeight.value ? dockHeight.value + 24 : 12),
+  };
+}
+watch([assetsOpen, editorPanel, dockHeight], measureStageArea, { flush: "post" });
 function objectHandlePosition(anchor: ObjectAnchor) {
-  const width = canvas.value?.clientWidth ?? 960;
-  const height = canvas.value?.clientHeight ?? 540;
-  // ACT: 右侧任意编辑面板打开时都为手柄预留宽度，避免手柄被面板压住。
-  const reserved = editorPanel.value && editorPanel.value !== "life" ? (editorPanel.value === "view" ? 372 : 336) : 0;
-  // 手柄一排四个共 138px 宽，贴右边时整排留在画面里（原先只留 120，最右的重力开关被切掉一截）。
-  const left = Math.min(Math.max(anchor.handleX + 16, 16), Math.max(16, width - reserved - 154));
-  // 手柄块以 top 为中线、上下各约 47px：上沿让开右上角的撤销/保存按钮（到 70px），也不压住物体工具条。
-  let top = Math.min(Math.max(anchor.handleY, 125), Math.max(125, height - 150));
+  const area = stageArea.value;
+  const left = Math.max(area.left, Math.min(anchor.handleX + 16, area.right - 138));
+  const first = area.top + 47;
+  const last = area.bottom - 47;
   const toolbar = toolbarPlacement(anchor);
-  const half = toolbarWidth.value / 2;
-  if (left < toolbar.left + half + 8 && left + 138 > toolbar.left - half - 8 && top - 47 < toolbar.top + 8 && top + 47 > toolbar.top - 44) top = toolbar.top + 8 + 47;
+  const half = toolbarWidth.value / 2 + 8;
+  let top = Math.max(first, Math.min(anchor.handleY, last));
+  if (left < toolbar.left + half && left + 138 > toolbar.left - half && top - 47 < toolbar.top + 8 && top + 47 > toolbar.top - 56) {
+    top = toolbar.top + 55 <= last ? toolbar.top + 55 : toolbar.top - 103;
+  }
   return { left, top };
 }
-/** 物体工具条的位置：left 是水平中线，top 是它的下沿（工具条自身向上长）。 */
 function toolbarPlacement(anchor: ObjectAnchor) {
-  const width = canvas.value?.clientWidth ?? 960;
-  const half = toolbarWidth.value / 2 + 12;
-  return { left: Math.round(Math.min(Math.max(anchor.x, half), Math.max(half, width - half))), top: Math.round(Math.max(anchor.y - 12, 116)) };
+  const area = stageArea.value;
+  const half = Math.min(toolbarWidth.value, area.right - area.left) / 2;
+  const left = Math.min(Math.max(anchor.x, area.left + half), area.right - half);
+  const top = Math.min(area.bottom, Math.max(anchor.y - 12, area.top + 48));
+  return { left: Math.round(left), top: Math.round(top) };
 }
 // ACT: 点选素材后只在视口右侧悬浮升降/旋转手柄；蓝色包围盒和右侧工具条不再覆盖素材本身。
 // 正在拖手柄时即使物体暂时没有屏幕锚点也保留手柄（停在按下的位置）：卸载它会丢掉指针捕获，拖动半路中断。
@@ -1218,7 +1255,10 @@ const toolbarStyle = computed(() => {
   const anchor = objectAnchor.value;
   if (!anchor) return {};
   const { left, top } = toolbarPlacement(anchor);
-  return { left: `${left}px`, top: `${top}px` };
+  const area = stageArea.value;
+  const width = area.right - area.left;
+  return { left: `${left}px`, top: `${top}px`, maxWidth: `${Math.max(0, width)}px`,
+    display: width < 130 || area.bottom < area.top + 48 ? "none" : undefined };
 });
 const objectHandleStyle = computed(() => {
   // ACT: 拖高度时手柄和模型一起上升，像抓着模型本身；拖旋转/倾斜/缩放时手柄停在按下的位置——包围盒一变手柄就漂走，
@@ -1226,6 +1266,8 @@ const objectHandleStyle = computed(() => {
   const anchor = objectAnchor.value;
   if (!anchor || handleDrag.value && handleDrag.value.kind !== "height") return handleDrag.value?.style ?? {};
   const { left, top } = objectHandlePosition(anchor);
+  const area = stageArea.value;
+  if (!handleDrag.value && (left + 138 > area.right || top - 47 < area.top || top + 47 > area.bottom)) return { display: "none" };
   return { left: `${left}px`, top: `${top}px` };
 });
 const handleBadge = computed(() => {
@@ -1246,7 +1288,7 @@ const sceneAnchorCoordinates = computed(() => sceneAnchor.value ? [sceneAnchor.v
 const sceneAnchorTitle = computed(() => `${sceneAnchorName.value} · XYZ（m）：${sceneAnchorCoordinates.value}`);
 const terrainMinRadius = computed(() => Math.max(1, Math.ceil((props.modelValue.terrain?.size ?? 80) / (props.modelValue.terrain?.segments ?? 64) * 2) / 2));
 const locked = computed(() => !!busy.value || !!props.saving);
-const navigationEnabled = computed(() => !props.saving);
+const navigationEnabled = computed(() => !props.saving && !props.background);
 function round(value: number) { return Math.round(value * 1000) / 1000; }
 function viewportDocument(value = props.modelValue) {
   value = aiPreviewDocument.value && aiController.value ? { ...mergedAiPreview(value).merged, view: value.view, time: value.time } : value;
@@ -2112,6 +2154,13 @@ let exportController: AbortController | undefined;
 function cancelExport() { exportController?.abort(new DOMException("已取消导出", "AbortError")); }
 const exportProgress = shallowRef<ExportProgress>();
 const exportPercent = computed(() => exportProgress.value ? Math.min(99, Math.floor(exportProgress.value.done / Math.max(1, exportProgress.value.total) * 100)) : 0);
+const backgroundTask = computed(() => {
+  if (exportProgress.value) return `正在导出 ${exportPercent.value}%`;
+  if (aiController.value) return pendingQuestionTool() ? "AI 等待回答" : "AI 正在创作";
+  if (compacting.value) return "正在压缩上下文";
+  return promptQueue.value.length ? "等待继续创作" : "";
+});
+const closeLabel = computed(() => !backgroundTask.value ? "保存并关闭场景" : props.canBackground ? "返回画布，任务在后台继续" : "请等待任务完成或先停止任务");
 const exportEtaText = computed(() => exportProgress.value ? exportEta(exportProgress.value) : "");
 const exportPreview = ref<HTMLCanvasElement>();
 const exportPreviewSize = shallowRef({ width: 288, height: 162 });
@@ -3089,6 +3138,20 @@ function removeTimelineItems(items: TimelineItem[]) {
   if (selectedShotId.value && items.some(item => item.kind === "shot" && item.id === selectedShotId.value)) selectedShotId.value = "";
   if (selectedPerformanceClipId.value && items.some(item => item.kind === "clip" && item.id === selectedPerformanceClipId.value)) selectedPerformanceClipId.value = "";
 }
+function applyActorAction(track: PerformanceTrack, clipId: string) {
+  if (locked.value || performanceDraft.value || timelineSeeking.value || aiPreviewDocument.value || props.background || filmPreview.value) return;
+  try {
+    const life = getSceneLife(props.modelValue.life);
+    const current = life.tracks ?? [];
+    const tracks = current.some(item => item.id === track.id)
+      ? current.map(item => item.id === track.id ? track : item)
+      : [...current, track];
+    updateLife({ ...life, enabled: true, tracks });
+    void nextTick(() => {
+      if (!disposed && timelineTracks.value.some(item => item.id === track.id)) selectPerformanceClip(track.id, clipId);
+    });
+  } catch (error) { fail(error); }
+}
 function changeTimelineTrack(id: string, patch: Partial<PerformanceTrack>) {
   if (performanceDraft.value) return;
   changePerformance(id, track => ({ ...track, ...patch }));
@@ -3539,6 +3602,16 @@ const setTemplateIcons = { 古装: IconBuildingPavilion, 现代: IconBuildingSky
 const setTemplateGenres = (["古装", "民国", "现代", "奇幻"] as const).filter(genre => setTemplates.some(template => template.genre === genre));
 const setGenre = ref<"" | (typeof setTemplateGenres)[number]>("");
 const visibleSetTemplates = computed(() => setGenre.value ? setTemplates.filter(template => template.genre === setGenre.value) : setTemplates);
+function dressSceneEdges(density: 1 | 2 | 3) {
+  if (locked.value || disposed || !viewport) return;
+  try {
+    const base = latestScene(), additions = dressBuildingEdges(base, selectedObjectIds.value, density, viewport);
+    if (!additions.length) { notice.value = "建筑边缘没有适合当前密度的空位，已保留原景"; return; }
+    const group = { id: crypto.randomUUID(), name: "环境补景", objectIds: additions.map(object => object.id) };
+    commit({ ...base, objects: [...base.objects, ...additions], objectGroups: [...(base.objectGroups ?? []), group] });
+    notice.value = `沿建筑补了 ${additions.length} 件草石和陈设，可在世界资产中选择“环境补景”或撤销`;
+  } catch (error) { fail(error); }
+}
 // 已有场景（素材库“整套景”）：在当前视野中心附近找一块放得下的空地，保留原有物体和时间。
 async function applySetTemplate(template: SetTemplate) {
   if (locked.value || disposed) return;
@@ -3559,7 +3632,8 @@ async function applySetTemplate(template: SetTemplate) {
     if (editorPanel.value !== "life") performanceHint.value = true;
     await nextTick();
     await viewport?.whenReady();
-    fitSeatedPeople();
+    if (template.shot && next.cameras?.length && !base.cameras?.length) notice.value = `打开“演绎”可播放或修改“${template.shot.name}”`;
+    if (next.objects.slice(base.objects.length).some(object => object.asset.shape === "seatedPerson")) fitSeatedPeople(new Set(base.objects.map(object => object.id)));
   } catch (error) { if (!disposed) fail(error); }
   finally { if (!disposed) busy.value = ""; }
 }
@@ -3569,13 +3643,13 @@ async function applySetTemplate(template: SetTemplate) {
  * 搭完景按射线实测：大腿下面几处往下打取最低的座面（高过0.92米的是桌面、柜台，不算），身子那一列打到比座面高0.2米以上的东西（靠背）就往前挪到让开为止，
  * 再把人放到座面上；差不到3厘米不动。并进上一步撤销。
  */
-function fitSeatedPeople() {
+function fitSeatedPeople(keep?: ReadonlySet<string>) {
   if (!viewport) return;
   const document = props.modelValue;
   const peopleIds = document.objects.filter(object => /person/i.test(object.asset.shape ?? "")).map(object => object.id);
   let changed = 0;
   const objects = document.objects.map(object => {
-    if (object.asset.shape !== "seatedPerson" || !object.visible) return object;
+    if (object.asset.shape !== "seatedPerson" || !object.visible || keep?.has(object.id)) return object;
     const angle = object.rotation.y * Math.PI / 180, fx = Math.sin(angle), fz = Math.cos(angle);
     const base = object.position.y;
     // along：沿人的正面方向的偏移；返回(base+0.2, base+limit]内最高的表面，没有就undefined。
@@ -3681,69 +3755,49 @@ function redo() {
 function visibleCenter() {
   const rect = canvas.value?.getBoundingClientRect();
   if (!rect) return undefined;
-  let left = rect.left, right = rect.right, top = rect.top + 64, bottom = rect.bottom - dockHeight.value - 16;
-  for (const element of studioRoot.value?.querySelectorAll<HTMLElement>(".assetPanel, .editPanel") ?? []) {
-    const box = element.getBoundingClientRect();
-    if (!box.width || !box.height) continue;
-    if (box.height > rect.height * 0.45 && box.left < rect.left + rect.width / 2) left = Math.max(left, box.right);
-    else if (box.height > rect.height * 0.45) right = Math.min(right, box.left);
-    else if (box.top > rect.top + rect.height / 2) bottom = Math.min(bottom, box.top);
-  }
-  return right - left > 120 && bottom - top > 120 ? { x: (left + right) / 2, y: (top + bottom) / 2 } : { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+  const { left, right, top, bottom } = stageArea.value;
+  const x = right - left > 120 ? (left + right) / 2 : rect.width / 2;
+  const y = bottom > top ? (top + bottom) / 2 : rect.height / 2;
+  return { x: rect.left + x, y: rect.top + y };
 }
-/** 别的物体占住的地面圆（中心与半径）。 */
-function objectFootprints(except = "") {
-  return props.modelValue.objects.filter(object => object.visible && object.id !== except).map(object => {
-    const bounds = viewport?.getBounds(object.id);
-    return bounds ? { x: bounds.center.x, z: bounds.center.z, radius: Math.max(0.4, Math.max(bounds.size.x, bounds.size.z) / 2) } : { x: object.position.x, z: object.position.z, radius: 0.8 };
-  });
+// 窄视口没有留下操作空间时，添加后收起素材库以露出新物件和工具条。
+function revealPlacedObject() {
+  if (assetsOpen.value && stageArea.value.right - stageArea.value.left < 260) assetsOpen.value = false;
 }
-/** 从center起沿螺旋找第一个放得下半径radius的空位。 */
-function freeSpot(center: { x: number; z: number }, radius: number, except = "") {
-  const taken = objectFootprints(except);
-  const step = Math.max(1.2, radius);
-  for (let index = 0; index < 60; index++) {
-    const angle = index * 2.39996, distance = index ? step * Math.sqrt(index) : 0;
-    const x = center.x + Math.cos(angle) * distance, z = center.z + Math.sin(angle) * distance;
-    if (taken.every(other => Math.hypot(other.x - x, other.z - z) > other.radius + radius + 0.3)) return { x, z };
-  }
-  return center;
-}
-function newAssetPosition(position?: Vector3Value) {
+type AddOptions = { position?: { x: number; y?: number; z: number }; rotation?: number; name?: string; avoid?: boolean };
+async function placeAsset(asset: SceneAsset, options: AddOptions) {
+  const view = viewport;
+  if (!view || disposed) throw new Error("请先打开场景编辑器");
+  const { position, rotation = 0, name } = options;
   const point = visibleCenter();
-  const surface = position ?? (point ? viewport?.groundPoint(point.x, point.y) : undefined) ?? { x: 0, y: 0, z: 0 };
-  if (position) return { ...surface, y: surface.y + 0.5 };
-  // ACT: 点一下素材就放在画面里看得见的中央；那里已经有东西时沿螺旋找最近的空位，连点几个不会叠在一起。
-  const spot = freeSpot(surface, 0.8);
-  return { x: spot.x, y: (viewport?.getGroundHeight(spot.x, spot.z) ?? surface.y) + 0.5, z: spot.z };
+  const surface = position ?? (point && view.groundPoint(point.x, point.y)) ?? { x: 0, z: 0 };
+  let { x, z } = surface;
+  if (!position || options.avoid) {
+    const bounds = await view.measureForPlacement(asset, rotation);
+    if (disposed || view !== viewport) throw new Error("场景已切换，添加已取消");
+    ({ x, z } = findAssetPosition(bounds, surface, view.getPlacementBoxes(), worldSize.value / 2));
+  }
+  const y = (position?.y ?? view.getGroundHeight(x, z)) + .5;
+  const object = createSceneObject(asset, { x, y, z });
+  object.rotation.y = rotation;
+  if (name) object.name = name;
+  const scene = latestScene();
+  commit({ ...scene, objects: [...scene.objects, object] });
+  revealPlacedObject();
+  return object.id;
 }
-/** 新模型载入后按真实大小再检查一次：压到别的物体就挪到最近的空位（并入添加这一步，不另记撤销）。 */
-async function settleNewObject(id: string) {
-  await viewport?.whenReady();
-  const object = props.modelValue.objects.find(item => item.id === id);
-  const bounds = viewport?.getBounds(id);
-  if (!object || !bounds || disposed) return;
-  const radius = Math.max(0.4, Math.max(bounds.size.x, bounds.size.z) / 2);
-  const spot = freeSpot({ x: bounds.center.x, z: bounds.center.z }, radius, id);
-  const dx = spot.x - bounds.center.x, dz = spot.z - bounds.center.z;
-  if (Math.hypot(dx, dz) < 0.05) return;
-  const x = object.position.x + dx, z = object.position.z + dz;
-  commit({ ...props.modelValue, objects: props.modelValue.objects.map(item => item.id === id ? { ...item, position: { ...item.position, x, z } } : item) }, false);
-}
-async function addAsset(asset: SceneAsset, position?: Vector3Value) {
+async function addAsset(asset: SceneAsset, options: AddOptions = {}) {
   if (locked.value) return;
-  busy.value = `载入${asset.name}`;
+  busy.value = "载入" + asset.name;
   let added = "";
   try {
     const prepared = await props.prepareAsset(asset, operationController.signal);
     if (disposed) return;
-    const object = createSceneObject(prepared, newAssetPosition(position));
-    commit({ ...props.modelValue, objects: [...props.modelValue.objects, object] });
-    added = object.id;
-  } catch (error) { fail(error); }
+    added = await placeAsset(prepared, options);
+  } catch (error) { viewport?.discardStagedAsset(); fail(error); }
   finally { if (!disposed) busy.value = ""; }
-  // 新放的模型直接选中（等载入锁解除后），马上可以搬动、转向、调高度。
-  if (added && !disposed) { await nextTick(); selectObject(added); if (!position) await settleNewObject(added); }
+  if (added && !disposed) { await nextTick(); selectObject(added); }
+  return added;
 }
 function cancelAssetDragFrame() {
   if (assetDragFrame !== undefined) assetDragWindow?.cancelAnimationFrame(assetDragFrame);
@@ -3829,15 +3883,17 @@ async function dropAsset(x: number, y: number) {
   finally { if (!disposed && version === assetDropVersion) busy.value = ""; }
   if (dropped && !disposed && version === assetDropVersion) { await nextTick(); selectObject(dropped); }
 }
-async function importFile(file: File) {
+async function importFile(file: File, options: AddOptions = {}) {
   if (locked.value) return;
   busy.value = "导入模型";
+  let added = "";
   try {
     const asset = await props.importModel(file, operationController.signal);
-    if (disposed) return;
-    commit({ ...props.modelValue, objects: [...props.modelValue.objects, createSceneObject(asset, newAssetPosition())] });
-  } catch (error) { fail(error); }
+    if (!disposed) added = await placeAsset(asset, options);
+  } catch (error) { viewport?.discardStagedAsset(); fail(error); }
   finally { if (!disposed) busy.value = ""; }
+  if (added && !disposed) { await nextTick(); selectObject(added); }
+  return added;
 }
 
 const sessionBusy = computed(() => !!aiController.value || compacting.value);
@@ -4985,24 +5041,35 @@ function cancelObjectNameEdit() {
 // ACT: 替换素材（白模迭代最常见的操作）：所选物体换成另一件素材，保留ID、位置、缩放、动线和集合关系；
 // 朝向按两件素材各自识别的正面校正，换完仍朝同一方向（椅子还是对着桌子、铺子还是朝街）。名字里带旧素材名的换成新素材名（“大堂条凳”→“大堂餐椅”）。
 const replaceTargets = ref<string[]>([]);
+watch([assetsOpen, selectedObjectIds, () => props.modelValue.objects], ([open, selected, objects]) => {
+  const ids = replaceTargets.value;
+  if (ids.length && (!open || ids.length !== selected.length ||
+    ids.some(id => !selected.includes(id) || !objects.some(item => item.id === id)))) replaceTargets.value = [];
+});
 function beginReplace(ids: string[]) {
   if (locked.value) return;
   const targets = ids.filter(id => props.modelValue.objects.some(object => object.id === id));
   if (!targets.length) return;
+  if (editorPanel.value) closeInspector();
   replaceTargets.value = targets;
   assetsOpen.value = true;
 }
-async function replaceWithAsset(asset: SceneAsset) {
-  const targets = new Set(replaceTargets.value);
+async function replaceWithAsset(asset: SceneAsset, agentIds?: string[]) {
+  const selection = replaceTargets.value;
+  const targets = new Set(agentIds ?? selection);
   if (locked.value || !targets.size) return;
   busy.value = `替换为${asset.name}`;
   try {
     const prepared = await props.prepareAsset(asset, operationController.signal);
     if (disposed) return;
-    const objects = replaceObjectsAsset(props.modelValue.objects, targets, prepared);
-    commit({ ...props.modelValue, objects });
+    if (!agentIds && (!assetsOpen.value || replaceTargets.value !== selection)) return;
+    const scene = latestScene();
+    if (scene.objects.filter(object => targets.has(object.id)).length !== targets.size) throw new Error("替换目标已变化，请重新选择");
+    const objects = replaceObjectsAsset(scene.objects, targets, prepared);
+    commit({ ...scene, objects });
     notice.value = `已把 ${targets.size} 件换成${asset.name}`;
     replaceTargets.value = [];
+    revealPlacedObject();
   } catch (error) { fail(error); }
   finally { if (!disposed) busy.value = ""; }
 }
@@ -5024,30 +5091,26 @@ function separateCopiedActors(copies: SceneObject[], scene: SceneDocument) {
     used.push(copy);
   }
 }
-function duplicateObject() {
-  if (locked.value || !selectedObject.value) return;
-  const source = clone(props.modelValue).objects.find(object => object.id === subjectId.value)!;
-  const placement = viewport?.getObjectPlacements().find(placement => placement.id === source.id);
-  const object = { ...source, ...placement };
-  const copy = { ...object, id: crypto.randomUUID(), name: `${object.name.slice(0, 156)} 副本`, position: { ...object.position, x: object.position.x + (object.position.x < 9999 ? 1 : -1) } };
-  separateCopiedActors([copy], props.modelValue);
-  commit({ ...props.modelValue, objects: [...props.modelValue.objects, copy] });
-  selectObject(copy.id);
+async function duplicateSelection(sources: SceneObject[]) {
+  const view = viewport;
+  if (locked.value || !view || !sources.length) return [];
+  const scene = latestScene();
+  const ids = new Set(sources.map(object => object.id));
+  const placements = new Map(view.getObjectPlacements().map(item => [item.id, item]));
+  const originals = sources.map(source => ({ ...source, ...placements.get(source.id) }));
+  const copies = copyAssetGroup(originals, view.getPlacementBoxes(ids), worldSize.value / 2);
+  separateCopiedActors(copies, scene);
+  commit({ ...scene, objects: [...scene.objects, ...copies] });
+  await nextTick();
+  if (!disposed) selectObjects(copies.map(copy => copy.id));
+  return copies;
 }
-/** 多选整批复制：每件往旁边错开 1 米，复制完选中新的一批，接着就能一起拖走。 */
+function duplicateObject() {
+  if (selectedObject.value) void duplicateSelection([selectedObject.value]).catch(fail);
+}
 function duplicateObjects() {
   const ids = new Set(selectedObjectIds.value);
-  if (locked.value || ids.size < 2) return;
-  const placements = new Map((viewport?.getObjectPlacements() ?? []).map(placement => [placement.id, placement]));
-  const copies = clone(props.modelValue).objects.filter(object => ids.has(object.id)).map(source => {
-    const object = { ...source, ...placements.get(source.id) };
-    return { ...object, id: crypto.randomUUID(), name: `${object.name.slice(0, 156)} 副本`, position: { ...object.position, x: object.position.x + (object.position.x < 9999 ? 1 : -1) } };
-  });
-  separateCopiedActors(copies, props.modelValue);
-  try { commit({ ...props.modelValue, objects: [...props.modelValue.objects, ...copies] }); }
-  catch (error) { fail(error); return; }
-  // 新物体要等宿主把文档传回来才选得中。
-  void nextTick(() => { if (!disposed) selectObjects(copies.map(copy => copy.id)); });
+  if (ids.size >= 2) void duplicateSelection(latestScene().objects.filter(object => ids.has(object.id))).catch(fail);
 }
 /** 多选一起拖完：整批位置一次提交，撤销一步回到拖之前。 */
 function updateObjects(items: { id: string; values: ObjectTransform }[]) {
@@ -5127,6 +5190,12 @@ async function requestSave() {
   flushView(); await nextTick(); emit("save");
 }
 function requestClose() {
+  if (backgroundTask.value) {
+    if (!props.canBackground) { notice.value = closeLabel.value; return; }
+    finishVoiceInput();
+    emit("minimize");
+    return;
+  }
   if (shoot.active) { exitShooting(); if (shoot.active) return; }
   cancelCameraGesture();
   cancelTerrainColor();
@@ -5214,9 +5283,9 @@ const shoot = useShootingSession({
   viewport: () => viewport, scene: latestScene, publish: commit, filmTime: currentFilmTime,
   notice: message => { notice.value = message; }, saved: () => { if (!disposed) emit("save"); },
 });
-watch([shootAgentOpen, shootOverlay], ([agent, overlay]) => {
-  viewport?.setShootingInputEnabled(!agent && !overlay);
-  if (shoot.active && !agent && !overlay) void nextTick(() => canvas.value?.focus({ preventScroll: true }));
+watch([shootAgentOpen, shootOverlay, () => props.background], ([agent, overlay, hidden]) => {
+  viewport?.setShootingInputEnabled(!agent && !overlay && !hidden);
+  if (shoot.active && !agent && !overlay && !hidden) void nextTick(() => canvas.value?.focus({ preventScroll: true }));
 });
 function startShooting() {
   if (locked.value || performanceDraft.value || aiController.value || !viewport) return;
@@ -5464,8 +5533,12 @@ watch(showObjectHandles, shown => { if (!shown) abortObjectHandleDrag(); });
 watch(locked, disabled => { if (disabled) finishVoiceInput(); });
 onMounted(() => { void loadSessions(); mountViewport(); if (bottomDock.value) {
     const element = bottomDock.value;
-    dockObserver = new ResizeObserver(() => { dockHeight.value = element.offsetHeight; });
+    dockObserver = new ResizeObserver(() => { dockHeight.value = element.offsetHeight; measureStageArea(); });
     dockObserver.observe(element);
+    if (studioRoot.value) dockObserver.observe(studioRoot.value);
+    const panel = studioRoot.value?.querySelector(".assetPanel");
+    if (panel) dockObserver.observe(panel);
+    measureStageArea();
   }
   assetDragWindow = canvas.value?.ownerDocument.defaultView ?? null; window.document.addEventListener("visibilitychange", handleVoiceVisibility); emit("loadModels"); });
 onBeforeUnmount(() => { if (shoot.active) { try { shoot.dispose(); } catch (err) { fail(err); } } if (aiController.value) saveSessions(); compactionController.value?.abort(); toolbarObserver?.disconnect(); dockObserver?.disconnect(); finishVoiceInput(); clearAiTimers(); pendingAiProgress.clear(); window.document.removeEventListener("visibilitychange", handleVoiceVisibility); disposed = true; assetDropVersion++; sceneBrushVersion++; cancelAssetPlacement(); operationController.abort(); aiController.value?.abort(); viewport?.dispose(); });
@@ -5730,16 +5803,8 @@ async function hostObjects(args: StudioEventInput<"editorObjects">): Promise<Hos
     }
     case "duplicate": {
       const objects = hostFindObjects(need(args.targets, "duplicate要给targets"));
-      const scene = latestScene();
-      const placements = new Map(view.getObjectPlacements().map(placement => [placement.id, placement]));
-      const copies = objects.map(source => {
-        const object: SceneObject = JSON.parse(JSON.stringify({ ...source, ...placements.get(source.id) }));
-        return { ...object, id: crypto.randomUUID(), name: `${object.name.slice(0, 156)} 副本`, position: { ...object.position, x: object.position.x + (object.position.x < 9999 ? 1 : -1) } };
-      });
-      separateCopiedActors(copies, scene);
-      commit({ ...scene, objects: [...scene.objects, ...copies] });
-      await nextTick();
-      selectObjects(copies.map(copy => copy.id));
+      const copies = await duplicateSelection(objects);
+      if (!copies.length) throw new Error("当前无法复制，请等待场景就绪");
       return { created: brief(copies) };
     }
     case "group": {
@@ -5767,9 +5832,7 @@ async function hostObjects(args: StudioEventInput<"editorObjects">): Promise<Hos
     case "replace": {
       const objects = hostFindObjects(need(args.targets, "replace要给targets"));
       const asset = hostFindAsset(need(args.asset, "replace要给asset（素材名或id）"));
-      replaceTargets.value = objects.map(object => object.id);
-      try { await replaceWithAsset(asset); }
-      finally { replaceTargets.value = []; }
+      await replaceWithAsset(asset, objects.map(object => object.id));
       return { replaced: brief(objects), asset: { id: asset.id, name: asset.name } };
     }
   }
@@ -5789,19 +5852,10 @@ async function hostAddAssets(items: StudioEventInput<"editorAddAssets">["items"]
   for (const item of items) {
     const asset = hostFindAsset(item.asset);
     for (let index = 0; index < (item.count ?? 1); index++) {
-      const before = new Set(latestScene().objects.map(object => object.id));
-      const spot = item.position;
-      const x = spot ? spot.x + (index % 4) * 1.5 : 0, z = spot ? spot.z + Math.floor(index / 4) * 1.5 : 0;
-      await addAsset(asset, spot ? { x, y: spot.y ?? viewport!.getGroundHeight(x, z), z } : undefined);
+      const id = await addAsset(asset, { position: item.position, rotation: item.rotation, name: item.name, avoid: index > 0 });
       if (failed()) return { added };
-      await nextTick();
-      const object = latestScene().objects.find(item => !before.has(item.id));
-      if (!object) throw new Error(`没能放下“${asset.name}”${notice.value ? "：" + notice.value : ""}`);
-      if (item.name || item.rotation !== undefined) {
-        const scene = latestScene();
-        commit({ ...scene, objects: scene.objects.map(entry => entry.id === object.id ? { ...entry, ...(item.name ? { name: item.name } : {}), ...(item.rotation !== undefined ? { rotation: { ...entry.rotation, y: item.rotation } } : {}) } : entry) }, false);
-        await nextTick();
-      }
+      const object = latestScene().objects.find(entry => entry.id === id);
+      if (!object) throw new Error("没能放下“" + asset.name + "”" + (notice.value ? "，" + notice.value : ""));
       added.push({ id: object.id, name: item.name ?? object.name });
     }
   }
@@ -5816,17 +5870,9 @@ async function hostSetTemplate({ template }: StudioEventInput<"editorSetTemplate
 }
 async function hostImportModel({ file, name, position }: StudioEventInput<"editorImportModel">): Promise<HostResult | void> {
   if (!file) throw new Error("没有读到模型文件");
-  const before = new Set(latestScene().objects.map(object => object.id));
-  await importFile(file);
-  await nextTick();
-  const object = latestScene().objects.find(item => !before.has(item.id));
+  const id = await importFile(file, { name, position });
+  const object = latestScene().objects.find(entry => entry.id === id);
   if (!object) return;
-  if (name || position) {
-    const scene = latestScene();
-    const at = position && { x: position.x, y: (position.y ?? viewport!.getGroundHeight(position.x, position.z)) + 0.5, z: position.z };
-    commit({ ...scene, objects: scene.objects.map(entry => entry.id === object.id ? { ...entry, ...(name ? { name } : {}), ...(at ? { position: at, height: at.y } : {}) } : entry) }, false);
-    await nextTick();
-  }
   return { added: { id: object.id, name: name ?? object.name } };
 }
 function hostWorld(args: StudioEventInput<"editorWorld">) {
@@ -6175,7 +6221,7 @@ function hostStatus() {
 }
 
 // 导演工具（Agent stageAct/stageShots）用视口里已载入的真实模型（含导入的GLB）量占地、找座面、查视线。
-defineExpose({ flushView, stageProbe: () => viewport?.createStageProbe(), hostReady, hostStatus, runHostEvent, hostClose: requestClose });
+defineExpose({ flushView, backgroundTask, notice, stageProbe: () => viewport?.createStageProbe(), hostReady, hostStatus, runHostEvent, hostClose: requestClose });
 </script>
 
 <style scoped lang="scss">
@@ -6250,6 +6296,7 @@ defineExpose({ flushView, stageProbe: () => viewport?.createStageProbe(), hostRe
   // 导出进度卡：盖住整个编辑器（导出期间本来就锁着），中间一张卡：正在导出的画面、百分比、这一步、剩余时间、进度条、停止。
   .exportProgress { position: absolute; z-index: 30; inset: 0; display: grid; place-items: center; background: color-mix(in srgb, #000 40%, transparent); backdrop-filter: blur(6px);
     .exportProgressCard { display: flex; flex-direction: column; gap: 10px; width: min(320px, calc(100% - 32px)); padding: 16px; }
+    .exportControls { display: flex; justify-content: center; }
     .exportPreview { align-self: center; max-width: 100%; border-radius: 10px; background: #000; }
     .exportProgressInfo { display: flex; align-items: baseline; gap: 8px; min-width: 0;
       strong { font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
@@ -6261,7 +6308,7 @@ defineExpose({ flushView, stageProbe: () => viewport?.createStageProbe(), hostRe
   .worldDock { position: absolute; z-index: 5; top: 50%; left: 16px; transform: translateY(-50%); display: flex; flex-direction: column; align-items: center; gap: 3px; width: 60px; max-height: calc(100% - 152px); overflow: auto; padding: 6px; border-radius: 16px; background: var(--studioGlassBackground); box-shadow: var(--studioShadow);
     > button { flex-shrink: 0; flex-direction: column; width: 48px; min-height: 51px; padding: 7px 4px; gap: 3px; border-radius: 11px; color: var(--el-text-color-regular); > span { font-size: 10px; line-height: 1.2; } &.active { color: var(--el-bg-color); background: var(--studioActionBackground); } }
   }
-  .selectionToolbar { position: absolute; z-index: 5; transform: translate(-50%, -100%); transform-origin: center bottom; display: flex; align-items: center; gap: 3px; width: max-content; max-width: calc(100% - 24px); padding: 5px 7px; white-space: nowrap;
+  .selectionToolbar { position: absolute; z-index: 5; transform: translate(-50%, -100%); transform-origin: center bottom; display: flex; align-items: center; gap: 3px; width: max-content; max-width: calc(100% - 24px); padding: 5px 7px; white-space: nowrap; overflow-x: auto; overscroll-behavior-x: contain;
     &.panelEnterActive { transition-duration: 160ms; }
     &.panelLeaveActive { transition-duration: 110ms; }
     > strong { overflow: hidden; text-overflow: ellipsis; max-width: 160px; padding: 0 7px; font-size: 12px; font-weight: 600; }
@@ -6383,7 +6430,7 @@ defineExpose({ flushView, stageProbe: () => viewport?.createStageProbe(), hostRe
     .wideAction { width: 100%; margin-top: 10px; justify-content: flex-start; }
     .sceneObjects { display: flex; flex-direction: column; gap: 3px; .sceneObjectRow { display: flex; align-items: center; gap: 4px; border-radius: var(--ui-radius-small, 4px); &.selected { background: var(--studioActiveBackground); } > button:first-child { flex: 1; min-width: 0; justify-content: flex-start; > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; text-align: left; } > svg { flex-shrink: 0; } } } }
   }
-  .assetPanel { position: absolute; z-index: 6; left: 88px; top: 72px; bottom: max(16px, calc(10px + var(--performanceBottom))); width: min(520px, calc(100% - 112px)); max-height: 760px; overflow: hidden; padding-top: 2px; .closeAssets { position: absolute; z-index: 1; top: 13px; right: 10px; padding: 3px; } > :deep(.assetShelf) { height: 100%; .shelfHeader { padding-right: 39px; } } }
+  .assetPanel { position: absolute; container: assetPanel / size; z-index: 6; left: 88px; top: 72px; bottom: max(16px, calc(10px + var(--performanceBottom))); width: min(520px, calc(100% - 112px)); max-height: 760px; overflow: hidden; padding-top: 2px; .closeAssets { position: absolute; z-index: 1; top: 13px; right: 10px; padding: 3px; } > :deep(.assetShelf) { height: 100%; .shelfHeader { padding-right: 39px; } } }
 
   .bottomDock {
     position: absolute;
@@ -6414,7 +6461,7 @@ defineExpose({ flushView, stageProbe: () => viewport?.createStageProbe(), hostRe
   .carryHint { display: flex; align-items: center; gap: 4px; color: var(--el-text-color-primary) !important; pointer-events: none; kbd { padding: 0 5px; border-radius: 4px; background: var(--studioControlBackground, rgb(0 0 0 / 6%)); font: inherit; font-size: 11px; } }
   .trackPickHint { display: flex; align-items: center; gap: 6px; color: var(--el-text-color-primary) !important; outline-color: var(--el-color-primary) !important; }
   .drawRouteHint { position: absolute; z-index: 11; top: 16px; left: 50%; transform: translateX(-50%); padding: 7px 12px; border-radius: 10px; color: var(--el-text-color-regular); font-size: 11px; white-space: nowrap; pointer-events: none; }
-  .replaceBanner { display: flex; align-items: center; gap: 6px; margin: 0 0 8px; padding: 6px 8px; border-radius: 8px; background: color-mix(in srgb, var(--el-color-primary) 12%, transparent); color: var(--el-color-primary); font-size: 12px; > span { flex: 1; } > button { display: grid; place-items: center; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 4px; background: none; color: inherit; cursor: pointer; } }
+
   // 全屏预演竖屏时同样画出平台安全区（上约9%、下约22%、左右约6%）。
   .filmSafeFrame { position: absolute; inset: 0; z-index: 8; display: grid; place-items: center; pointer-events: none;
     > i { position: relative; height: 100%; max-width: 100%; aspect-ratio: 9 / 16;
@@ -6500,13 +6547,14 @@ defineExpose({ flushView, stageProbe: () => viewport?.createStageProbe(), hostRe
   .sceneStudio .worldDock { top: min(50%, calc((100% - var(--performanceBottom) + 52px) / 2)); max-height: max(38px, calc(100% - var(--performanceBottom) - 68px)); }
 }
 @container (max-height: 520px) {
+  .sceneStudio.hasSidePanel .quickCreation { max-height: 38cqh; overflow-y: auto; }
   .sceneStudio .bottomDock { bottom: 8px; gap: 6px; }
   .sceneStudio .timelinePanel { max-height: 29cqh; }
   .sceneStudio .quickCreation { gap: 3px; padding-block: 4px; }
 }
 @keyframes worldContentEnter { from { opacity: 0; translate: 0 4px; } to { opacity: 1; translate: 0 0; } }
-@media (max-width: 1100px) { .sceneStudio .worldHeader .worldActions .saveStatus { display: none; } }
-@media (max-width: 700px) { .sceneStudio {
+@container (max-width: 1100px) { .sceneStudio .worldHeader .worldActions .saveStatus { display: none; } }
+@container (max-width: 700px) { .sceneStudio {
   .worldHeader { inset: 12px 10px auto; gap: 8px; .worldInfo { font-size: 12px; } .worldActions { gap: 0; padding-inline: 4px; > button { width: 29px; padding: 5px; }   } }
 
   .worldDock { left: 8px; width: 48px; padding-inline: 3px; > button { width: 42px; min-height: 46px; padding-block: 6px; } }
@@ -6516,7 +6564,13 @@ defineExpose({ flushView, stageProbe: () => viewport?.createStageProbe(), hostRe
 
   .worldHeader .restorePanel span { display: none; }
 } }
-@media (max-width: 390px) { .sceneStudio .worldHeader .worldActions .redoAction { display: none; } }
+@container (max-width: 520px) {
+  .sceneStudio .worldHeader {
+    justify-content: flex-end;
+    .worldInfo { display: none; }
+    .worldActions { max-width: 100%; overflow-x: auto; > button { flex-shrink: 0; } }
+  }
+}
 @media (hover: hover) and (pointer: fine) { .sceneStudio {
   .selectionToolbar > button, .editPanel .editTools > button, .editPanel .objectDragModes > button {
     &:hover:not(:disabled):not(:active) { translate: 0 -1px; }

@@ -29,12 +29,14 @@ export type MediaGenerationCheckpoint = {
   files?: (GeneratedMedia & { index: number; hash: string })[];
 };
 
+export type CodexImageStage = "preparing" | "connecting" | "waiting" | "generating" | "saving";
 export type MediaGenerationTask = {
   taskId: string;
   resume: boolean;
   checkpoint: MediaGenerationCheckpoint;
   save: (patch: Partial<MediaGenerationCheckpoint>) => Promise<void>;
   reportProgress?: ProviderContext["reportProgress"];
+  reportCodexStage?: (stage: CodexImageStage) => void;
 };
 const mediaExtensions: Record<string, string> = {
   "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif",
@@ -351,6 +353,7 @@ export async function generateMedia(
   const codexImage = request.providerId === codexImageModel.providerId;
   if (codexImage && !task?.resume && !allowCodexImage) invalid("请在本机 Lum 中使用 Codex 生图");
   if (!request.prompt.trim()) invalid("请输入生成提示词");
+  if (codexImage && !task?.resume) task?.reportCodexStage?.("preparing");
   const directory = await realpath(cwd);
   const outputDirectory = request.outputDirectory ?? "assets/generated";
   await resolveWorkspacePath(directory, outputDirectory, true);
@@ -406,7 +409,11 @@ export async function generateMedia(
       signal?.throwIfAborted();
       await task?.reportProgress?.({ stage: "submitting" });
       // Codex 同步返回图片，没有可轮询的任务 ID。失败时释放节点，允许手动重试。
-      const image = await runCodexImage({ prompt: request.prompt, images, ratio: request.ratio, size: request.size, signal: signal ?? new AbortController().signal });
+      task?.reportCodexStage?.("connecting");
+      const image = await runCodexImage({
+        prompt: request.prompt, images, ratio: request.ratio, size: request.size,
+        signal: signal ?? new AbortController().signal, onProgress: task?.reportCodexStage,
+      });
       providerInvoked = true;
       const data = await resizeCodexImage(image, request.size, request.ratio, signal);
       assets = [{ type: "binary", mediaType: "image", data, mimeType: detectMimeType(data, "") }];

@@ -4,11 +4,12 @@ import { addGroupedNodes, useNodeCaller } from "@lum/node-shared/canvasBatch";
 import { useNodePersistence } from "@lum/nodes-scaffold/nodeDocument";
 import { draftBlocking, resolveTracks } from "./shotBlocking";
 import { mentionedAssets, plainDescription, type ShotDocument } from "./shotData";
+import type { SceneLink } from "./sceneLink";
 
 export type PrevisShot = { shotId: string; camera: string; shotSize: string; lens: string; blocking: string };
 const nodeType = "remote-trumanMap";
 
-function makePlan(doc: ShotDocument, ids?: string[]) {
+function makePlan(doc: ShotDocument, plate: SceneLink["plate"], ids?: string[]) {
   const selection = ids && new Set(ids);
   const shots = doc.shots.filter(shot => !selection || selection.has(shot.id));
   if (!shots.length || selection && selection.size !== shots.length) throw new Error("请先选择脚本中有效的镜头");
@@ -41,11 +42,14 @@ function makePlan(doc: ShotDocument, ids?: string[]) {
       }
       const direction = shot.direction;
       const description = plainDescription(shot.description);
+      const selected = plate(shot), view = selected?.view;
+      const focal = view?.capture?.lens;
+      // 鸟瞰图坐标属于图片空间。三维坐标沿用走位表，只带入已确认机位的焦距和可读场景描述。
       return {
-        shotId: shot.id, duration: shot.duration, size: shot.shotSize, lens: direction?.lens || shot.lens || "",
-        camera: [direction?.movement, shot.camera].filter(Boolean).join(" "), side: stage.camera, focus: stage.focus,
-        sceneId: scene.id === "mainStage" && shot.originalScene ? shot.originalScene.trim().slice(0, 160) || scene.id : scene.id,
-        scene: shot.originalScene || scene.name, environment: direction?.environment || shot.lighting,
+        shotId: shot.id, duration: shot.duration, size: shot.shotSize, lens: focal ? focal + "mm" : direction?.lens || shot.lens || "",
+        camera: [view?.name, direction?.movement, shot.camera].filter(Boolean).join(" "), side: stage.camera, focus: stage.focus,
+        sceneId: selected?.group.id.slice(0, 160) || (scene.id === "mainStage" && shot.originalScene ? shot.originalScene.trim().slice(0, 160) || scene.id : scene.id),
+        scene: selected?.group.name || shot.originalScene || scene.name, environment: [direction?.environment || shot.lighting, view?.instruction].filter(Boolean).join(" "),
         description, action: [direction?.action, direction?.performance, stage.note, description].filter(Boolean).join(" ").slice(0, 8000),
         beats: (direction?.beats ?? []).map(({ from, to, acting, camera }) => ({ from, to, acting, camera })),
         note: shot.dialogues.map(line => [line.speaker, line.text].filter(Boolean).join("：")).join(" ").slice(0, 500),
@@ -55,7 +59,7 @@ function makePlan(doc: ShotDocument, ids?: string[]) {
   };
 }
 
-export function usePrevisLink(id: string, shots: Readonly<Ref<ShotDocument>>, saveScript: () => Promise<unknown>) {
+export function usePrevisLink(id: string, shots: Readonly<Ref<ShotDocument>>, saveScript: () => Promise<unknown>, plate: SceneLink["plate"]) {
   const flow = useVueFlow(), persistence = useNodePersistence(), callNode = useNodeCaller();
   const linked = computed(() => {
     const target = shots.value.previsNodeId && flow.findNode(shots.value.previsNodeId);
@@ -82,7 +86,7 @@ export function usePrevisLink(id: string, shots: Readonly<Ref<ShotDocument>>, sa
   }
   function create(ids?: string[]) {
     return run(async (doc, guard, canvasPath) => {
-      const plan = makePlan(doc, ids), nodeId = crypto.randomUUID();
+      const plan = makePlan(doc, plate, ids), nodeId = crypto.randomUUID();
       const scriptSource = { id, nodeId, canvasPath, shotIds: plan.shots.map(item => item.shotId) };
       const label = "白模预演 · " + (doc.episodeTitle || plan.shots.length + " 镜");
       const { groupId } = addGroupedNodes(flow, flow.findNode(id)!, label, [{ id: nodeId, type: nodeType, label, data: { scriptSource } }]);

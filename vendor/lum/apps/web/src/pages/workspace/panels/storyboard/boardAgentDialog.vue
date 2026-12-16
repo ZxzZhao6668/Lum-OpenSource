@@ -165,7 +165,7 @@ const props = defineProps<{project:BoardProject;directory:string;persist:()=>Pro
 const emit = defineEmits<{ selectShot: [episodeId: string, shotId: string] }>();
 const { visible, scope, host, trigger } = useBoardAgent();
 const batch = useAssetBatch();
-const nodeAi = useNodeAi(), media = useMediaModels();
+const nodeAi = useNodeAi("故事板助手"), media = useMediaModels();
 function agentStyle(work: BoardProject, target?: string) {
   const art = boardArt(work, film.art(target));
   return art.prompt || art.name || "";
@@ -1166,7 +1166,7 @@ function messageOf(cause:unknown) { return cause instanceof Error ? cause.messag
     background:color-mix(in srgb,var(--agentAccent) 5%,var(--lum-glass-input));
   }
   .agentActions {display:flex;gap:5px;align-items:center;flex-wrap:wrap;}
-  .agentComposer {padding:9px 12px 12px;border-top:1px solid var(--lum-glass-line);}
+  .agentComposer {grid-template-columns:minmax(0,1fr);padding:9px 12px 12px;border-top:1px solid var(--lum-glass-line);}
   .referenceArea {display:grid;gap:4px;font-size:11px;color:var(--lum-muted);}
   .referenceList {display:flex;gap:6px;align-items:center;}
   .referenceItem,.addReference {width:44px;height:42px;border-radius:7px;}
@@ -1180,6 +1180,7 @@ function messageOf(cause:unknown) { return cause instanceof Error ? cause.messag
   .composerBox {
     --composerEdge:color-mix(in srgb,var(--lum-line) 70%,var(--lum-muted));
     display:grid;
+    grid-template-columns:minmax(0,1fr);
     border:1px solid var(--lum-line);
     border-radius:12px;
     background:color-mix(in srgb,var(--lum-canvas) 82%,var(--lum-input));
@@ -1248,6 +1249,9 @@ function messageOf(cause:unknown) { return cause instanceof Error ? cause.messag
   .agentError,.agentConflict p {max-height:72px;overflow:auto;overflow-wrap:anywhere;}
   @media(max-width:740px) {right:12px;&.assetAgent {right:12px;}}
   @media(max-height:610px) {
+    overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;
+    .agentHistory {min-height:min(108px,24dvh);}
+    .agentHeader,.agentComposer {flex-shrink:0;}
     &.assetAgent {top:48px;height:calc(100% - 56px);}
     .agentScope {margin-top:5px;}
     .agentComposer {padding-top:6px;gap:5px;}

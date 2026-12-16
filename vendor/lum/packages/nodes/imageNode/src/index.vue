@@ -14,7 +14,7 @@
     <template v-if="editor?.mode" #top><div ref="paintToolbar" /></template>
     <template #topActions>
       <mediaUpgrade kind="图片" :disabled="!!replacementBusy" />
-      <el-button text title="图像工具" aria-label="图像工具" :disabled="workbenchUnavailable" @click.stop="openWorkbench">图像工具</el-button>
+      <el-button text title="图像工具" aria-label="图像工具" :disabled="workbenchUnavailable" @click.stop="openWorkbench">{{ workbenchPanel?.busy ? '图像工具 · 处理中' : '图像工具' }}</el-button>
       <el-button class="panoramaButton" :icon="IconPanoramaHorizontal" :disabled="uploading || editor?.busy || lighting?.generating || multiAngle?.generating || gridSplit?.splitting || inpaintPrompt?.creating || panorama?.busy || !previewUrl" text title="全景图" aria-label="全景图" @click.stop="panorama?.open($event)">全景图<icon-chevron-down class="menuChevron" :size="14" /></el-button>
       <el-button :icon="IconBrush" :disabled="uploading || lighting?.generating || multiAngle?.generating || panorama?.busy || !previewUrl || gridSplit?.splitting" text title="局部重绘" aria-label="局部重绘" @click.stop="startEditor('inpaint')">局部重绘</el-button>
       <el-button :icon="IconSun" :disabled="uploading || lighting?.generating || multiAngle?.generating || panorama?.busy || !previewUrl || gridSplit?.splitting" text title="打光" aria-label="打光" @click.stop="openLighting">打光</el-button>
@@ -56,7 +56,7 @@
   <imageMultiAngle v-if="multiAngleVisible" ref="multiAngle" :src="imagePreviewUrl" :source="outputFile" :target="multiAngleTarget" :disabled="uploading || gridSplit?.splitting" @close="multiAngleVisible = false" />
   <imagePanorama ref="panorama" :src="imagePreviewUrl" :source="outputFile" :disabled="workbenchVisible || uploading || editor?.busy || lighting?.generating || multiAngle?.generating || gridSplit?.splitting || inpaintPrompt?.creating" @open="openPanorama" />
   <imageGridSplit ref="gridSplit" :src="imagePreviewUrl" :disabled="workbenchVisible || uploading || lighting?.generating || multiAngle?.generating || panorama?.busy" :active="node.selected" />
-  <imageWorkbench v-if="workbenchVisible" ref="workbenchPanel" :source="workbenchSource" @close="workbenchVisible = false" />
+  <imageWorkbench v-if="workbenchVisible || workbenchPanel?.busy" ref="workbenchPanel" :visible="workbenchVisible" :source="workbenchSource" @close="workbenchVisible = false" />
   <el-image-viewer
     v-if="previewVisible && previewUrl"
     :urlList="[imagePreviewUrl]"
@@ -127,8 +127,11 @@ const previewUrl = files.useFileUrl(
 const imagePreviewUrl = computed(() => editor.value?.previewSrc || previewUrl.value);
 
 nodeEvent.on("save", (reason) => {
-  if (reason === "reload" && workbenchPanel.value?.busy) throw new Error("图像工作台处理中，请稍后刷新节点");
-  if (uploading.value || editor.value?.busy || inpaintPrompt.value?.creating || lighting.value?.generating || multiAngle.value?.generating || panorama.value?.busy) throw new Error("图片处理中，请完成后再切换或刷新节点");
+  if (!reason) return;
+  if (workbenchPanel.value?.busy) throw new Error(reason === "leave" ? "图像工作台处理中，请完成或停止后再离开项目" : "图像工作台处理中，请稍后刷新节点");
+  if (uploading.value || editor.value?.busy || inpaintPrompt.value?.creating || lighting.value?.generating || multiAngle.value?.generating || panorama.value?.busy) {
+    throw new Error(reason === "leave" ? "图片处理中，请完成后再离开项目" : "图片处理中，请完成后再刷新节点");
+  }
 });
 nodeEvent.on("delete", () => {
   if (workbenchPanel.value?.busy) throw new Error("图像工作台处理中，请稍后删除节点");

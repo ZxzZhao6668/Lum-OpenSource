@@ -29,6 +29,10 @@ export function useShootingSession(options: {
 }) {
   const active = ref(false), recording = ref(false), paused = ref(false);
   const selected = ref(""), playing = shallowRef<ShootingTake>(), elapsed = ref(0);
+  const playbackPath = computed(() => {
+    const take = playing.value;
+    return take && { frame: take.samples[0]!.frame, samples: take.samples };
+  });
   const locked = ref(false), distance = ref(3.2), following = ref(false);
   const method = ref<Method>("云台"), ratio = ref<Ratio>("16:9"), focal = ref(16);
   const presets = reactive(shootingMethods.map((name, i) => ({
@@ -89,7 +93,7 @@ export function useShootingSession(options: {
       if (clip) {
         driveScene(clip.worldStart ?? worldStart, at);
         const frame = sampleShootingTake(clip, at);
-        v.setShootingPlayback(frame);
+        v.setShootingPlayback(v.bindDetailTake(frame, playbackPath.value));
         if (now - lastUpdate > 90) {
           playbackFrame.value = frame;
           playbackCue.value = sampleShootingCue(clip, at);

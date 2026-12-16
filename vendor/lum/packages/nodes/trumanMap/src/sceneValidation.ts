@@ -1,5 +1,5 @@
 import { z } from "@lum/nodes-scaffold/runtime";
-import { assetThemes, assetStates, assetItemTypes, assetBlueprintPacks, isPerson, primitiveShapes, type SceneDocument } from "./sceneDocument";
+import { modelDetails, assetThemes, assetStates, assetItemTypes, assetBlueprintPacks, isPerson, primitiveShapes, type SceneDocument } from "./sceneDocument";
 import { modelSchema } from "./modelGeometry";
 import { sceneShootingSchema } from "./shootingTakes";
 import { cameraTrackSchema, filmFormatKeys } from "./cameraDocument";
@@ -177,7 +177,7 @@ const documentSchema = z.strictObject({
   view: sceneViewSchema,
   gridVisible: z.boolean(),
   display: z.strictObject({ axesVisible: z.boolean().optional(), shadowsEnabled: z.boolean().optional() }).optional(),
-  film: z.strictObject({ format: z.enum(filmFormatKeys).optional() }).optional(),
+  film: z.strictObject({ format: z.enum(filmFormatKeys).optional(), detail: z.enum(modelDetails).optional() }).optional(),
   atmosphere: sceneAtmosphereSchema.optional(),
   life: sceneLifeSchema.optional(),
   terrain: reuseValidated(z.strictObject({

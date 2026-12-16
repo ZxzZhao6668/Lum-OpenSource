@@ -1,5 +1,7 @@
-import { headingText, sectionHeader } from "./importOriginalScript";
+import { headingText, sectionHeader } from "./originalLayout";
 import { mixedAudio, originalDialogue, originalField } from "./originalField";
+import { originalCutLines } from "./originalCuts";
+import { normalizeDirection } from "./shotDirection";
 import { parseJsonReply, type Shot, type ShotAsset, type ShotDialogue } from "./shotData";
 
 const fields = ["shotSize", "lens", "lighting", "camera", "sound"] as const;
@@ -36,11 +38,15 @@ export function originalSections(body: string, wholeShot?: { header: string; dur
   const sections: OriginalSection[] = [];
   let section: OriginalSection | undefined;
   let label = "";
-  const lines = body.split("\n");
+  let lines = body.split("\n");
   if (wholeShot && !lines.some(line => sectionHeader.test(headingText(line)))) {
-    section = { time: `0s - ${wholeShot.duration}s`, from: 0, to: wholeShot.duration,
-      visuals: [], dialogues: [], lines: [wholeShot.header], details: { shotSize: [], lens: [], lighting: [], camera: [], sound: [] } };
-    sections.push(section);
+    const cuts = originalCutLines(lines, wholeShot.header, wholeShot.duration);
+    if (cuts) lines = cuts;
+    else {
+      section = { time: `0s - ${wholeShot.duration}s`, from: 0, to: wholeShot.duration,
+        visuals: [], dialogues: [], lines: [wholeShot.header], details: { shotSize: [], lens: [], lighting: [], camera: [], sound: [] } };
+      sections.push(section);
+    }
   }
   for (const line of lines) {
     const heading = headingText(line);
@@ -89,12 +95,49 @@ export function originalSections(body: string, wholeShot?: { header: string; dur
   return sections;
 }
 
+/** 拍摄稿已经写明的导演设计。镜内时段与故事板、逐镜导演共用同一组起止点。 */
+export function originalDirection(clip: OriginalClip) {
+  const purpose = new Set<string>(), performance = new Set<string>(), action = new Set<string>(), environment = new Set<string>();
+  const beats = clip.sections.map(section => {
+    const acting: string[] = [];
+    for (const line of section.lines.slice(1)) {
+      const field = originalField(line);
+      if (!field?.content) continue;
+      const { name, label, content } = field;
+      if (label === "混合音轨") {
+        for (const note of mixedAudio(content).performance) { performance.add(note); acting.push(note); }
+      } else if (label === "画面") {
+        if (/构图|COMPOSITION_DETAIL/i.test(name)) environment.add(content);
+        else if (/微表情|MICRO_EXPRESSION/i.test(name)) performance.add(content);
+        else if (/动作|ACTION_PHYSICS/i.test(name)) action.add(content);
+        else purpose.add(content);
+        addQuote(acting, content);
+      }
+    }
+    const transition = sectionHeader.exec(headingText(section.lines[0]!))?.[5];
+    const cut = transition && /^(?:硬切|回切|切|叠化)/.test(transition) ? transition : "";
+    const camera = [cut, ...section.details.camera].filter(Boolean).join("；");
+    return { from: section.from, to: section.to, acting: acting.join("\n"), camera, sound: section.details.sound.join("；") };
+  });
+  const join = (lines: Set<string>) => [...lines].join("\n");
+  const column = (key: Field) => join(new Set(clip.sections.flatMap(section => section.details[key])));
+  return normalizeDirection({
+    purpose: join(purpose), performance: join(performance), action: join(action), beats,
+    lens: column("lens") || column("shotSize"), movement: column("camera"), sound: column("sound"),
+    environment: [column("lighting"), join(environment)].filter(Boolean).join("\n"),
+  });
+}
+
 export function technicalColumns(clip: OriginalClip) {
   const columns = { shotSize: "", lens: "", lighting: "", camera: "", sound: "" };
   for (const field of fields) {
     columns[field] = clip.sections.filter(s => s.details[field].length)
       .map(s => s.time + " · " + s.details[field].join("；")).join("\n");
-    if (columns[field].length > (field === "shotSize" ? 2000 : 8000)) throw Error("第 " + clip.number + " 镜的参数超过镜头表容量。");
+    const limit = field === "shotSize" ? 2000 : 8000;
+    if (columns[field].length > limit && clip.sections.every(section => section.details[field].join("；") === clip.sections[0]!.details[field].join("；"))) {
+      columns[field] = clip.sections[0]!.details[field].join("；");
+    }
+    if (columns[field].length > limit) throw Error("第 " + clip.number + " 镜的参数超过镜头表容量。");
   }
   columns.shotSize ||= "原稿未注明";
   return columns;

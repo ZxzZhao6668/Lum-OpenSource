@@ -47,6 +47,8 @@ const directory = workspace.project?.directory;
 const editorApi = shallowRef<DockviewApi>();
 const activeSelection = shallowRef<TreeSelection>();
 const sessions = new Map<string, DocumentSession>();
+// 多个空白稿件的 expectedText 可能完全相同。写入必须落在上一次完整读取的文件及输出上。
+let lastRead: { session: DocumentSession; handleId: string; text: string } | undefined;
 const views = new Map<string, EditorView>();
 const sessionWatchers = new Map<DocumentSession, () => void>();
 const uniqueSessions = () => [...new Set(sessions.values())];
@@ -202,7 +204,7 @@ function onLayoutReady({ api }: DockviewReadyEvent) {
       }
       api.layout(width, height);
       tree.group.api.setSize(stacked
-        ? { height: Math.min(248, Math.max(208, Math.round(height * 0.35))) }
+        ? { height: Math.min(Math.floor(height * 0.48), Math.min(248, Math.max(208, Math.round(height * 0.35)))) }
         : { width: Math.min(treeWidth, Math.max(180, Math.round(width * 0.55))) });
     } finally { resizing = false; }
   });
@@ -224,6 +226,7 @@ async function onEditorReady({ api }: DockviewReadyEvent) {
     views.delete(panel.id);
     extensionVersions.delete(panel.id);
     if (session && !uniqueSessions().includes(session)) {
+      if (lastRead?.session === session) lastRead = undefined;
       session.cancelSave();
       sessionWatchers.get(session)?.();
       sessionWatchers.delete(session);
@@ -438,6 +441,7 @@ function getDocument(includeText = true) {
   if (!includeText || !session) return snapshot(session, includeText);
   return readSession(session).then(() => {
     if (currentSession() !== session) throw new Error("文档已切换，请重新读取");
+    lastRead = { session, handleId: session.handleId, text: session.context.text };
     return snapshot(session, true);
   });
 }
@@ -452,6 +456,8 @@ async function openDocument(args: Record<string, unknown>, signal: AbortSignal) 
   if (typeof args.handleId === "string" && session.context.resource.kind === "canvasNode") {
     const resource = session.context.resource;
     const node = await props.readNode(resource.directory, resource.path, resource.nodeId);
+    signal.throwIfAborted();
+    if (currentSession() !== session) throw new Error("文档已切换，请重新读取");
     if (!node.outputs.some(output => output.id === args.handleId)) throw new Error("文本输出不存在");
     session.handleId = args.handleId;
   }
@@ -464,9 +470,13 @@ async function writeDocument(args: Record<string, unknown>, signal: AbortSignal)
   const session = currentSession();
   if (!session || session.closing || session.context.loading) throw new Error("请先打开需要编辑的文档");
   if (typeof args.text !== "string" || typeof args.expectedText !== "string") throw new Error("需要 text 和读取时的 expectedText");
+  const read = lastRead;
+  if (read?.session !== session || read.handleId !== session.handleId || read.text !== args.expectedText) {
+    throw new Error("文档、输出或原文与上次读取不一致，请重新读取后编辑");
+  }
   await readSession(session);
   signal.throwIfAborted();
-  if (currentSession() !== session) throw new Error("文档已切换，请重新读取");
+  if (currentSession() !== session || read.handleId !== session.handleId) throw new Error("文档或输出已切换，请重新读取");
   if (session.closing || session.context.loading) throw new Error("文档正在关闭或加载，请稍后再试");
   if (session.context.text !== args.expectedText) throw new Error("文档内容已变化，请重新读取后编辑");
   const resource = session.context.resource;
@@ -502,8 +512,10 @@ async function replaceSearchFile(path: string, expectedText: string, nextText: s
     const node = await props.resolveNodeFile(directory, path);
     if (node) {
       const document = await props.readNode(directory, node.canvasPath, node.nodeId);
-      const output = document.outputs.find(output => output.text === expectedText);
+      const matches = document.outputs.filter(output => output.text === expectedText);
+      const output = matches[0];
       if (!output) throw new Error("节点内容已变化，请重新搜索");
+      if (matches.length > 1) throw new Error("节点有多个内容相同的输出，请在画布中指定要修改的输出");
       await props.saveNode(directory, node.canvasPath, node.nodeId, output.id, nextText, expectedText);
       await props.flushNodes();
       return;
@@ -511,7 +523,7 @@ async function replaceSearchFile(path: string, expectedText: string, nextText: s
     const session = uniqueSessions().find(session => session.context.resource.kind === "file" && pathIdentity(session.context.resource.path) === pathIdentity(path));
     if (session) {
       await session.ready;
-      if (!session.extension.text || session.context.loading || session.context.text !== expectedText) throw new Error("打开的文档内容已变化或不可编辑，请重新搜索");
+      if (!uniqueSessions().includes(session) || session.closing || !session.extension.text || session.context.loading || session.context.text !== expectedText) throw new Error("打开的文档内容已变化或不可编辑，请重新搜索");
       session.context.updateText(nextText);
       const release = session.lock();
       try { await session.context.flushSave(); } finally { release(); }
@@ -770,6 +782,10 @@ html[data-lum-theme] .documentDialog.el-dialog {
   border: 1px solid var(--studio-edge);
   border-radius: 16px;
   box-shadow: var(--studio-shadow);
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100dvh - 28px);
+  .el-dialog__body { min-height: 0; overflow: auto; overscroll-behavior: contain; }
   .el-dialog__title { font-size: 17px; font-weight: 600; }
   .el-input__wrapper {
     background: var(--studio-soft);

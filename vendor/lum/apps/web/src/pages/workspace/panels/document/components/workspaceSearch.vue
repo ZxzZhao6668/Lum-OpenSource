@@ -12,7 +12,7 @@
         <el-input v-model="replacement" placeholder="替换为（留空表示删除）" aria-label="替换文本" :disabled="replacing" />
         <el-button :disabled="searching || replacing || !selectedFiles.length || !active" @click="previewing = true">预览替换</el-button>
       </div>
-      <p class="searchScope">搜索磁盘内容；跳过回收目录、二进制和画布 JSON。单文件最多 2 MiB，本次最多检查 1000 个文件、1000 个目录、20 MiB 文本，展示 500 处匹配。</p>
+      <p class="searchScope">搜索磁盘内容，跳过回收目录、二进制、画布和写作内部文件。单文件最多 2 MiB，本次最多检查 1000 个文件、1000 个目录、20 MiB 文本，展示 500 处匹配。</p>
       <p class="searchStatus" role="status" aria-live="polite">{{ status ? translate(status) : '输入文本后搜索当前工作区及其子目录。' }}</p>
       <p v-if="searched" class="searchCounts">
         已读取 {{ scanned }} 个文本文件，{{ results.length }} 个文件命中 {{ matchCount }} 处。
@@ -193,6 +193,8 @@ async function search() {
       controller.signal.throwIfAborted();
       for (const entry of entries.sort((left, right) => left.path.localeCompare(right.path))) {
         if (isStoryboardStoragePath(entry.path, directory)) continue;
+        // 根目录的项目存档含设定、版本与中断草稿，不能随普通文稿一起勾选替换。
+        if (entry.type !== "directory" && /^(?:writingDrafts|writingStudio(?:Local|[a-f0-9]{64}))\.json$/i.test(entry.path)) continue;
         if (entry.type === "directory") { directories.push(entry.path); continue; }
         if (++inspected > 1000) { limited = msg`已达到 1000 个文件的检查上限，已停止。以下为部分结果，可缩小查找文本后重试。`; break; }
         if (/\.(?:png|jpe?g|webp|gif|bmp|avif|ico|tiff?|pdf|mp[34]|wav|flac|ogg|m4[av]|webm|mov|avi|mkv|zip|rar|7z|gz|tar|exe|dll|bin|wasm|woff2?|ttf|otf|sqlite|db|docx?|xlsx?|pptx?|psd)$/i.test(entry.path)) { skippedBinary.value++; continue; }

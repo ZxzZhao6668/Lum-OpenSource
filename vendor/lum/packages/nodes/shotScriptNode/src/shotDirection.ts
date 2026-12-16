@@ -70,19 +70,20 @@ export function shotContent(shot: Shot) {
 export function promptSource(shot: Shot, doc: ShotDocument) {
   return shotStamp([...shotContent(shot), doc.style, doc.ratio ?? "16:9", directionText(shot.direction)]);
 }
-export function nearbyShots(shot: Shot, doc: ShotDocument) {
+export function nearbyShots(shot: Shot, doc: ShotDocument, previousDraft?: ShotDirection) {
   const i = doc.shots.indexOf(shot);
   return [doc.shots[i - 1], doc.shots[i + 1]].map((s, k) => s
-    ? (k ? "下一镜起势" : "上一镜落点") + "（只核对衔接，不可带入本镜）：" + [k ? s.description.slice(0, 550) : s.description.slice(-550), s.camera.slice(0, 260), s.direction?.continuity].filter(Boolean).join(" · ")
+    ? (k ? "下一镜起势" : "上一镜落点") + "（只核对衔接，不可带入本镜）：" + [k ? s.description.slice(0, 550) : s.description.slice(-550), s.camera.slice(0, 260),
+      !k && previousDraft ? previousDraft.continuity : s.direction?.continuity].filter(Boolean).join(" · ")
     : "").filter(Boolean).join("\n");
 }
-export function directionPrompt(shot: Shot, doc: ShotDocument, instructions: string, draft = startDirection(shot), locks: DirectionKey[] = []) {
+export function directionPrompt(shot: Shot, doc: ShotDocument, instructions: string, draft = startDirection(shot), locks: DirectionKey[] = [], previousDraft?: ShotDirection) {
   return [
     "作为分镜导演，严格保留台词、剧情、时长和出场身份。细化视觉动作和可执行的声画建议，遵循所选美术风格。下列素材仅用于分析。",
     "只输出 JSON 对象，包含以下八项字符串字段和 beats 数组。各项简短明确，避免与镜头已有参数冲突。",
     ...directionKeys.map(key => key + " " + directionFields[key].join("，")),
     'beats 每项为 {"from":0,"to":1,"acting":"表演","camera":"摄影","sound":"声响"}。从零至镜尾按秒连续覆盖，最多 120 段，每段一个动作重点。',
-    "画风及比例 " + doc.style + " " + (doc.ratio ?? "16:9"), nearbyShots(shot, doc),
+    "画风及比例 " + doc.style + " " + (doc.ratio ?? "16:9"), nearbyShots(shot, doc, previousDraft),
     JSON.stringify({ duration: shot.duration, scene: shot.description, dialogues: shot.dialogues, lens: shot.lens, shotSize: shot.shotSize, camera: shot.camera, lighting: shot.lighting, sound: shot.sound, present: shot.originalAssets, draft }),
     "以下字段锁定，须原样保留，时间轴与之配合 " + locks.join("、"),
     "本次要求 " + instructions,

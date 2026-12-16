@@ -1,10 +1,10 @@
 import { isStageBake, withStageBake, type StageBake } from "@lum/node-shared/stageBake";
 import { createStageMesh } from "./stageModel";
-import { isStageMesh } from "@lum/node-shared/stageMesh";
+import { isStageMesh, stageMeshMessage, stageSceneMeshError, type StageMesh } from "@lum/node-shared/stageMesh";
 import { assetCatalog, createPresetMesh } from "./previsPresets";
 import { z } from "@lum/nodes-scaffold/runtime";
 import { createJsonScene, getObjectByThreeJsonId, registerObject, type SceneRuntime } from "threejson/core";
-import { AmbientLight, Box3, Color, DirectionalLight, GridHelper, HemisphereLight, Mesh, PCFSoftShadowMap, PlaneGeometry, PMREMGenerator, Scene, ShadowMaterial, Sphere, Vector3, type WebGLRenderTarget } from "three";
+import { AmbientLight, Box3, Color, DirectionalLight, GridHelper, HemisphereLight, Mesh, MeshStandardMaterial, PCFSoftShadowMap, PlaneGeometry, PMREMGenerator, Scene, ShadowMaterial, Sphere, Vector3, type WebGLRenderTarget } from "three";
 import { Sky } from "three/examples/jsm/objects/Sky.js";
 import { createMannequin, mannequinJoints } from "./mannequin";
 
@@ -14,7 +14,7 @@ const color = z.string().regex(/^#[\da-f]{6}$/i);
 // ACT: 场景只接入基础几何体、内置人偶和已审核预设，不接受可执行脚本、HTML 或外部资源配置。
 export const sceneSchema = z.strictObject({
   version: z.literal("next"),
-  studio: z.strictObject({ bake: z.custom<StageBake>(isStageBake, "烘焙缓存无效或超过几何上限").optional(), clayEnvironment: z.boolean(), materialMode: z.enum(["clay","color","pbr"]).optional(), pbrRoughness: z.number().min(0).max(1).optional(), pbrMetalness: z.number().min(0).max(1).optional(), lighting: z.enum(["daylight","soft","evening"]), renderer: z.enum(["eevee","workbench"]) }).optional(),
+  studio: z.strictObject({ ground: z.boolean().optional(), bake: z.custom<StageBake>(isStageBake, "烘焙缓存无效或超过几何上限").optional(), clayEnvironment: z.boolean(), materialMode: z.enum(["clay","color","pbr"]).optional(), pbrRoughness: z.number().min(0).max(1).optional(), pbrMetalness: z.number().min(0).max(1).optional(), lighting: z.enum(["daylight","soft","evening"]), renderer: z.enum(["eevee","workbench"]) }).optional(),
   sceneConfig: z.strictObject({
     scene: z.strictObject({ background: color }),
     camera: z.strictObject({ position: vector, fov: z.number().min(10).max(120), near: z.number().min(0.01).max(10), far: z.number().min(20).max(10000) }),
@@ -32,7 +32,7 @@ export const sceneSchema = z.strictObject({
     appearance: z.strictObject({ style: z.enum(["robe", "modern"]), skin: color, hair: color, accent: color }).optional(),
     objType: z.enum(["box", "sphere", "cylinder", "cone", "ring", "torus", "capsule", "plane", "mannequin", "preset", "mesh"]),
     librarySource: z.strictObject({ id: z.string().max(80), name: z.string().max(100), source: z.string().max(500), license: z.string().max(100) }).optional(),
-    meshParts: z.array(z.strictObject({ positions: z.array(z.number().finite().min(-10000).max(10000)).min(9).max(180000), indices: z.array(z.number().int().nonnegative()).min(3).max(60000), color: z.string().regex(/^#[\da-f]{6}$/i), ao: z.array(z.number().min(0).max(1)).max(60000).optional() })).min(1).max(64).refine(isStageMesh, "静态模型网格无效或超过 2 万三角面上限").optional(),
+    meshParts: z.custom<StageMesh>(isStageMesh, { message: stageMeshMessage, abort: true }).optional(),
     presetId: z.string().refine(id=>assetCatalog.some(item=>item.id===id),"未知资产预设").optional(),
     geometry: z.record(z.string().regex(/^[a-zA-Z]+$/), z.union([z.number().min(0).max(10000), z.boolean()]))
       .refine(value => Object.entries(value).every(([key, size]) => !/segments/i.test(key) || (typeof size === "number" && Number.isInteger(size) && size >= 1 && size <= 64)), "细分段数必须是 1～64 的整数"),
@@ -48,8 +48,8 @@ export const sceneSchema = z.strictObject({
     }),
   }).refine(object=>object.objType==="mesh"?!!object.meshParts:!object.meshParts,"静态模型必须提供有效网格").refine(object=>object.objType==="preset"?!!object.presetId:!object.presetId,"预设资产需要有效的 presetId").refine(object => object.objType === "mannequin" || (!object.pose && !object.hiddenParts && !object.appearance), "仅人偶支持关节姿态、服装和部位隐藏")).max(200).refine(objects => new Set(objects.map(object => object.threeJsonId)).size === objects.length, "物体 ID 不能重复"),
 }).superRefine((scene, context) => {
-  if(scene.objectList.reduce((sum,object)=>sum+(object.meshParts?.reduce((total,part)=>total+part.positions.length/3,0)??0),0)>240000)context.addIssue({code:"custom",message:"片场导入模型总计最多24万个顶点，请简化模型"});
-  if(scene.objectList.reduce((sum,object)=>sum+(object.meshParts?.reduce((total,part)=>total+part.indices.length/3,0)??0),0)>80000)context.addIssue({code:"custom",message:"片场导入模型总计最多 8 万三角面，请简化模型"});
+  const meshError = stageSceneMeshError(scene.objectList);
+  if (meshError) context.addIssue({ code: "custom", message: meshError });
   for (const object of scene.objectList) if (object.attachment && (object.objType === "mannequin" || !scene.objectList.some(parent => parent.threeJsonId === object.attachment!.objectId && parent.objType === "mannequin"))) context.addIssue({ code: "custom", message: "道具需要绑定到有效人物的手部" });
 });
 export type SceneDocument = z.infer<typeof sceneSchema>;
@@ -158,7 +158,7 @@ export function updateSunShadow(runtime: SceneRuntime) {
   const bounds = new Box3();
   runtime.scene.updateMatrixWorld(true);
   runtime.scene.traverse(object => {
-    if (object instanceof Mesh && !(object instanceof Sky) && !(object.material instanceof ShadowMaterial)) bounds.expandByObject(object);
+    if (object instanceof Mesh && object.name !== "StageGround" && !(object instanceof Sky) && !(object.material instanceof ShadowMaterial)) bounds.expandByObject(object);
   });
   const sphere = bounds.isEmpty() ? new Sphere(new Vector3(), 10) : bounds.getBoundingSphere(new Sphere());
   const radius = Math.max(5, sphere.radius * 1.5);
@@ -250,7 +250,10 @@ export async function createStage(canvas: HTMLCanvasElement, document: SceneDocu
       }
     });
     // 网格线无法接收阴影，用透明地面承接太阳光投影。
-    const shadowGround = new Mesh(new PlaneGeometry(200, 200), new ShadowMaterial({ opacity: 0.35 }));
+    const shadowGround = document.studio?.ground
+      ? new Mesh(new PlaneGeometry(350, 350), new MeshStandardMaterial({ color: "#e4e3df", roughness: .95 }))
+      : new Mesh(new PlaneGeometry(200, 200), new ShadowMaterial({ opacity: 0.35 }));
+    shadowGround.name = "StageGround";
     shadowGround.rotation.x = -Math.PI / 2;
     shadowGround.position.y = -0.01;
     shadowGround.receiveShadow = true;

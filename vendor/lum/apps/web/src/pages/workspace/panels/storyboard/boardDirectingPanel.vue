@@ -1,6 +1,6 @@
 <template>
   <el-dialog :modelValue="true" title="AI 导演设计" width="min(1120px, 96vw)" top="4vh" appendToBody
-    :closeOnClickModal="false" :closeOnPressEscape="!busy" :showClose="!busy" @close="close">
+    :closeOnClickModal="false" :closeOnPressEscape="!saving" :showClose="!saving" @close="close">
     <section class="directingPanel" aria-label="逐格导演设计">
       <div class="heading">
         <strong :title="shot.name">{{ shot.name }}</strong>
@@ -96,6 +96,7 @@
           <p v-if="error" role="alert" class="notice">{{ error }}</p>
           <p v-else role="status">{{ message || '草稿随故事板保存。采用后只影响后续生成，已有图片和视频保留。' }}</p>
           <div class="actions">
+            <button v-if="running" @click="close">收起到后台</button>
             <button :disabled="busy || !designed.length" @click="download">导出本版提示词</button>
             <button v-if="current.directing" :disabled="busy" @click="withdraw">本格恢复原稿</button>
             <button v-if="shot.segments.length > 1" :disabled="busy || !timingValid || designed.length !== shot.segments.length" @click="apply(shot.segments)">采用整镜</button>
@@ -117,7 +118,10 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onScopeDispose, ref, shallowRef } from "vue";
+import { computed, onScopeDispose, ref } from "vue";
+import { useFilmMemory } from "@lum/node-shared/useFilmMemory";
+import type { BoardShotJobs } from "./boardFrameJobs";
+import { availableAssets } from "./boardAssetCatalog";
 import { ElDialog, ElMessageBox } from "element-plus";
 import { modelKey } from "@lum/node-shared/useMediaModels";
 import type { useTextModel } from "@lum/node-shared/useTextModel";
@@ -125,7 +129,7 @@ import codexThinking from "@lum/node-shared/codexThinking";
 import { getMediaMimeType } from "@lum/node-shared/mediaTypes";
 import saveFile from "@/lib/saveFile";
 import mentionThumbnail from "@/components/agent/mentionThumbnail.vue";
-import type { BoardArt, BoardAsset, BoardShot } from "./boardProject";
+import { boardArt, type BoardArt, type BoardAsset, type BoardShot } from "./boardProject";
 import { directedFrameText, suspendDirecting, type BoardFrame } from "./boardTimelineModel";
 import { boardCardNumber } from "./boardCard";
 import { buildDirectingRequest, readDirectingReply, directingLabels, storyLabels, validateSound,
@@ -134,7 +138,7 @@ import { buildDirectingRequest, readDirectingReply, directingLabels, storyLabels
 type TextModel = ReturnType<typeof useTextModel>;
 const props = defineProps<{
   shot: BoardShot; directory: string; initialFrame?: string; art: BoardArt; ratio: string; dramaticContext: string;
-  byFrame: Map<string, BoardAsset[]>; persist: () => Promise<void>; textModel: TextModel; generate: TextModel["generate"];
+  byFrame: Map<string, BoardAsset[]>; persist: () => Promise<void>; textModel: TextModel; jobs: BoardShotJobs;
 }>();
 const emit = defineEmits<{close: []; select: [id: string]; split: []}>();
 const codexLevel = defineModel<string>("codexLevel");
@@ -157,14 +161,15 @@ const modelKeyOfSelection = computed(() => props.textModel.selected.value ? mode
 const selected = ref(props.initialFrame);
 const index = computed(() => Math.max(0, props.shot.segments.findIndex(row => row.id === selected.value)));
 const current = computed(() => props.shot.segments[index.value]);
-const mode = ref<DirectingMode>(current.value?.directingMode ?? (current.value?.directingDrafts?.creative && !current.value.directingDrafts.locked ? "creative" : "locked"));
+const jobs = props.jobs;
+const film = useFilmMemory();
+const mode = ref<DirectingMode>(jobs.director.mode.value ?? current.value?.directingMode ?? (current.value?.directingDrafts?.creative && !current.value.directingDrafts.locked ? "creative" : "locked"));
 const tab = ref<keyof typeof tabs>("design");
-const scope = ref<"all" | "one" | "missing">(props.shot.segments.some(row => version(row)) ? "one" : "all");
-const instructions = ref("");
-const running = shallowRef<AbortController>();
-const saving = ref(false), completed = ref(0), total = ref(0);
+const scope = ref<"all" | "one" | "missing">(jobs.director.scope.value ?? (props.shot.segments.some(row => version(row)) ? "one" : "all"));
+const { instructions, completed, total, progress, message, error } = jobs.director;
+const running = computed(() => jobs.active.get("director"));
+const saving = ref(false);
 const busy = computed(() => !!running.value || saving.value);
-const progress = ref(""), message = ref(""), error = ref("");
 const batchSize = 3;
 const source = computed(() => [...new Set([props.shot.prompt.trim(), props.shot.imagePrompt?.trim()])].filter(Boolean).join("\n"));
 const story = computed(() => props.shot.directorStories?.[mode.value]);
@@ -219,8 +224,8 @@ function editField(key: keyof FrameDirecting, value: string) {
 }
 function cancel() { running.value?.abort(); }
 let disposed = false;
-onScopeDispose(() => { disposed = true; cancel(); });
-function close() { if (!busy.value) emit("close"); }
+onScopeDispose(() => { disposed = true; });
+function close() { if (!saving.value) emit("close"); }
 function fail(reason: unknown) { error.value = reason instanceof Error ? reason.message : String(reason); }
 async function save(done: string) {
   saving.value = true;
@@ -235,12 +240,15 @@ async function single() {
 }
 function baseline() {
   const shot = props.shot;
-  return JSON.stringify([props.directory, shot.id, shot.name, shot.duration, source.value, props.dramaticContext, props.art, props.ratio, story.value,
+  const used = new Set([...props.byFrame.values()].flat().map(asset => asset.id));
+  const assets = availableAssets(jobs.work, shot).filter(asset => used.has(asset.id)).map(asset => [asset.id, asset.name, asset.path]);
+  return JSON.stringify([props.directory, shot.id, shot.name, shot.duration, source.value, props.dramaticContext,
+    boardArt(jobs.work, film.art("shot:" + shot.id)), jobs.work.ratio, shot.refs, assets, story.value,
     shot.segments.map(row => [row.id, row.from, row.to, row.scene, row.camera, row.shotSize, row.note, row.dialogue, row.cut, row.direction, row.directing, version(row), assetNames(row)])]);
 }
 async function generateDraft() {
   if (busy.value || !target.value.length || !timingValid.value) return;
-  const shot = props.shot, todo = [...target.value], controller = new AbortController(), signal = controller.signal;
+  const shot = props.shot, todo = [...target.value];
   const replaceStory = scope.value === "all" || !story.value || Object.values(story.value).some(text => !text.trim());
   let originalState = baseline();
   resetMessage();
@@ -250,43 +258,54 @@ async function generateDraft() {
     } catch { return; }
     if (disposed || shot !== props.shot || originalState !== baseline()) { error.value = "分镜已变更，请重新确认。"; return; }
   }
-  running.value = controller;
-  completed.value = 0;
-  total.value = todo.length;
-  let plan = story.value;
-  try {
-    while (completed.value < todo.length) {
-      signal.throwIfAborted();
-      const start = completed.value;
-      const batch = todo.slice(start, start + batchSize);
-      const verify = () => {
+  const model = props.textModel.selected.value;
+  if (!model || disposed || busy.value) return;
+  const thinkingLevel = props.textModel.thinkingLevel.value || undefined;
+  jobs.director.mode.value = mode.value;
+  jobs.director.scope.value = scope.value;
+  await jobs.run("director", async signal => {
+    completed.value = 0;
+    total.value = todo.length;
+    let plan = story.value;
+    try {
+      while (completed.value < todo.length) {
         signal.throwIfAborted();
-        if (shot !== props.shot || originalState !== baseline() || batch.some(f => !shot.segments.includes(f))) throw new Error("分镜已变更，未采用过期的回复。");
-      };
-      verify();
-      progress.value = "正在设计第 " + (start + 1) + "–" + (start + batch.length) + " / " + todo.length + " 格";
-      const input = buildDirectingRequest({
-        mode: mode.value, story: plan, source: source.value, instructions: instructions.value.trim(),
-        context: [props.dramaticContext, shot.name, props.ratio, props.art.name, props.art.prompt].filter(Boolean).join("\n"),
-        frames: shot.segments.map(row => ({ ...row, directing: version(row) })),
-        selected: batch, assets: Object.fromEntries(batch.map(row => [row.id, assetNames(row)])),
-      });
-      const reply = await props.generate(input.prompt, input.system, undefined, signal);
-      verify();
-      const result = readDirectingReply(reply, batch);
-      if (!start && replaceStory) shot.directorStories = { ...shot.directorStories, [mode.value]: result.story };
-      plan = story.value;
-      for (const frame of batch) frame.directingDrafts = { ...frame.directingDrafts, [mode.value]: result.frames[frame.id]! };
-      completed.value += batch.length;
-      originalState = baseline();
-      await props.persist();
+        const start = completed.value;
+        const batch = todo.slice(start, start + batchSize);
+        const verify = () => {
+          signal.throwIfAborted();
+          jobs.verify();
+          if (shot !== props.shot || originalState !== baseline() || batch.some(f => !shot.segments.includes(f))) throw new Error("分镜已变更，未采用过期的回复。");
+        };
+        verify();
+        progress.value = "正在设计第 " + (start + 1) + "–" + (start + batch.length) + " / " + todo.length + " 格";
+        const input = buildDirectingRequest({
+          mode: mode.value, story: plan, source: source.value, instructions: instructions.value.trim(),
+          context: [props.dramaticContext, shot.name, props.ratio, props.art.name, props.art.prompt].filter(Boolean).join("\n"),
+          frames: shot.segments.map(row => ({ ...row, directing: version(row) })),
+          selected: batch, assets: Object.fromEntries(batch.map(row => [row.id, assetNames(row)])),
+        });
+        const { text: reply } = await jobs.ai.generate({
+          activityTitle: "逐格导演 · " + progress.value,
+          providerId: model.providerId, modelId: model.modelId, thinkingLevel, signal,
+          prompt: film.append(input.prompt, "script", undefined, undefined, "shot:" + shot.id), systemPrompt: input.system,
+        });
+        verify();
+        const result = readDirectingReply(reply, batch);
+        if (!start && replaceStory) shot.directorStories = { ...shot.directorStories, [mode.value]: result.story };
+        plan = story.value;
+        for (const frame of batch) frame.directingDrafts = { ...frame.directingDrafts, [mode.value]: result.frames[frame.id]! };
+        completed.value += batch.length;
+        originalState = baseline();
+        await props.persist();
+      }
+      tab.value = scope.value === "one" ? "design" : "story";
+      message.value = "已生成 " + todo.length + " 格草稿，请核对后采用。";
+    } catch (reason) {
+      if (signal.aborted) message.value = "已停止，完成 " + completed.value + " 格。";
+      else fail(reason);
     }
-    tab.value = scope.value === "one" ? "design" : "story";
-    message.value = "已生成 " + todo.length + " 格草稿，请核对后采用。";
-  } catch (reason) {
-    if (signal.aborted) message.value = "已停止，完成 " + completed.value + " 格。";
-    else fail(reason);
-  } finally { running.value = undefined; }
+  });
 }
 async function apply(rows: BoardFrame[]) {
   if (busy.value || !timingValid.value) return;

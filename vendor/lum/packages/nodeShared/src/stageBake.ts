@@ -1,4 +1,4 @@
-import { isStageMesh, type StageMesh } from "./stageMesh";
+import { isStageMesh, stageMeshLimits, type StageMesh } from "./stageMesh";
 
 export interface StageBakeOptions { samples: 16 | 32 | 64; distance: number }
 export interface StageBake extends StageBakeOptions {
@@ -34,10 +34,10 @@ export function isStageBake(value: unknown): value is StageBake {
   if (!Array.isArray(data.objects) || !data.objects.length || data.objects.length > 200 || new Set(data.objects.map(entry => entry?.objectId)).size !== data.objects.length) return false;
   let vertices = 0, triangles = 0;
   for (const entry of data.objects) {
-    if (!entry || Object.keys(entry).some(key => !["objectId", "parts"].includes(key)) || typeof entry.objectId !== "string" || !entry.objectId.length || entry.objectId.length > 100 || !isStageMesh(entry.parts) || entry.parts.some(part => !part.ao)) return false;
+    if (!entry || Object.keys(entry).some(key => !["objectId", "parts"].includes(key)) || typeof entry.objectId !== "string" || !entry.objectId.length || entry.objectId.length > 100 || !isStageMesh(entry.parts) || entry.parts.some(part => !part.ao || !!part.instances)) return false;
     for (const part of entry.parts) { vertices += part.positions.length / 3; triangles += part.indices.length / 3; }
   }
-  return vertices <= 480000 && triangles <= 160000;
+  return vertices <= stageMeshLimits.bakeTriangles * 3 && triangles <= stageMeshLimits.bakeTriangles;
 }
 
 // Apply a cached mesh only to eligible objects. The original document remains editable.

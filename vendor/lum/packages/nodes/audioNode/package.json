@@ -1,6 +1,6 @@
 {
   "name": "@lum/node-audio",
-  "version": "2.1.2",
+  "version": "2.1.4",
   "private": true,
   "type": "module",
   "exports": {

@@ -36,7 +36,7 @@ function roofRise(w: number, d: number, input: RoofSpec, x: number, z: number) {
 
 type ShopConfig = { W: number; D: number; bays: number; upperW: number; upperD: number; upperStyle: RoofStyle; spire?: boolean };
 
-function shopHouse(cfg: ShopConfig): ModelPart[] {
+export function shopHouse(cfg: ShopConfig): ModelPart[] {
   const b = standardGroups(new Builder());
   const { W, D, bays } = cfg, y0 = .3, y1 = y0 + 3.5, bayW = W / bays, doorW = Math.min(2.2, bayW - .9);
   b.box("stone", 0, .15, 0, W + .9, .3, D + .9);

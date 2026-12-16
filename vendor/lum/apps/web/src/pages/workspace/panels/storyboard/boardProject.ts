@@ -84,6 +84,8 @@ export interface BoardShot {
 export interface BoardScene { id: string; name: string; shots: BoardShot[]; transition?: string; openingBlocking?: string }
 export interface BoardEpisode { id: string; name: string; scenes: BoardScene[] }
 export interface BoardProject extends BoardSetupInput {
+  /** 画布片场只存入节点，不写入故事板作品。 */
+  canvasStage?: { mode: "normal" | "precise"; guides: Record<string, { path:string; mimeType:string; label:string }> };
   lumStoryboard: true;
   version: 1;
   id: string;

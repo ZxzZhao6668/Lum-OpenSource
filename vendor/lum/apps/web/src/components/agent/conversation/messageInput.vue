@@ -12,11 +12,11 @@
         @clear="quickTask = undefined" />
       <slot name="scope" />
     </div>
-    <div class="messageInput" :class="{ draggingAttachments, voiceActive }" @dragenter.capture="dragEnterAttachments" @dragover.capture="dragOverAttachments" @dragleave.capture="dragLeaveAttachments" @drop.capture="dropAttachments">
+    <div class="messageInput" :class="{ draggingAttachments, voiceActive }">
       <div v-if="draggingAttachments" class="attachmentDropHint" role="status">
         <icon-paperclip :size="20" aria-hidden="true" />
-        <span>松开添加附件</span>
-        <small>图片、视频、文档或代码文件</small>
+        <span>{{ codexChat ? "松开添加图片或视频" : "松开添加附件" }}</span>
+        <small>{{ codexChat ? "图片和视频合计最多 10 个，每个最多 100 MB" : "图片、视频、文档或代码文件" }}</small>
       </div>
       <div v-if="editingId" class="editingBanner"><span>编辑消息</span><el-button text size="small" :disabled="running || submitting || voiceActive" @click="cancelEdit">取消</el-button></div>
       <div
@@ -38,7 +38,15 @@
         @keydown.up.prevent="setSenderHeight((sender?.chatElement.rollBox.clientHeight ?? 44) + 16)"
         @keydown.down.prevent="setSenderHeight((sender?.chatElement.rollBox.clientHeight ?? 44) - 16)" />
       <promptPackage v-if="packageText" v-model="packageText" :disabled="locked" :active="active" />
-      <attachmentList v-if="draftAttachments.length" class="draftAttachments" :attachments="draftAttachments" :directory="directory" removable restorable :disabled="locked" @remove="draftAttachments.splice($event, 1)" @restore="restoreTextAttachment" />
+      <attachmentList v-if="draftAttachments.length" class="draftAttachments" :attachments="draftAttachments" :directory="directory" :localPreviewOnly="codexChat" removable restorable :disabled="locked" @remove="draftAttachments.splice($event, 1)" @restore="restoreTextAttachment" />
+      <div v-if="attachmentStylePrompt" class="mediaActions">
+        <el-button size="small" plain :disabled="locked || running" title="将分析要求填入输入框，编辑后再发送" @click="appendStylePrompt">
+          <icon-movie v-if="hasVideoAttachment" :size="14" aria-hidden="true" />
+          <icon-photo v-else :size="14" aria-hidden="true" />分析制作风格
+        </el-button>
+        <span v-if="codexChat">可直接提问。仅发送本机处理后的画面，不含音频。本轮只分析，不修改画布。</span>
+        <span v-else>需模型支持视频。发送时可能向供应商提交含声音的原片，过大请先截短。</span>
+      </div>
       <directorPicker
         v-if="createCanvasContext"
         ref="directorPickerRef"
@@ -79,9 +87,9 @@
       <teleport v-for="target in draftMentionTargets" :key="target.key" :to="target.element"><mentionThumbnail v-bind="mentionThumbnailProps(target.mention)" :directory="directory"><icon-photo :size="14" /></mentionThumbnail></teleport>
       <mentionContent ref="draftMentionPreview" :mentions="draftMentions" :directory="directory" removable @remove="removeDraftMention" />
       <div class="senderActions" :class="{ canvasChat: !!createCanvasContext }">
-        <input ref="attachmentInput" type="file" :accept="attachmentAccept" multiple hidden :disabled="locked || running" @change="selectAttachments" />
+        <input ref="attachmentInput" type="file" :accept="codexChat ? codexAttachmentAccept : attachmentAccept" multiple hidden :disabled="locked || running" @change="selectAttachments" />
         <input ref="storyInput" type="file" :accept="readableFileAccept" hidden :disabled="shortcutDisabled" @change="selectStory" />
-        <el-button v-if="!codexChat" class="addAttachmentButton" text circle :disabled="locked || running" aria-label="添加附件" :title="running ? '生成期间仅支持发送文字' : '添加附件'" @click="attachmentInput?.click()"><icon-plus :size="17" /></el-button>
+        <el-button class="addAttachmentButton" text circle :disabled="locked || running" :aria-label="codexChat ? '添加图片或视频' : '添加附件'" :title="running ? '请在本轮完成后添加附件' : codexChat ? '选择或拖入图片、视频，也可粘贴图片（最多 10 个，每个最多 100 MB）' : '添加附件'" @click="attachmentInput?.click()"><icon-plus :size="17" /></el-button>
         <modelPopover v-model="selectedModel" :canvasCodex="canvasCodex" v-model:reasoningEffort="reasoningEffort" :active="active" :disabled="(disabled && !allowModelChange) || running || submitting || voiceActive" />
         <mentionMenu ref="mentionMenuRef" :currentNodesOnly="codexChat" :directory="directory" :active="active" :disabled="locked || running || !directory" :query="mentionQuery" :editor="senderElement" :currentCanvasId="createCanvasContext?.()?.id" @open="captureMentionPosition" @select="insertMentions" @dismiss="mentionQuery = undefined" />
         <skillMenu ref="skillMenuRef" :hideTrigger="!!createCanvasContext" :directory="directory" :active="active" :disabled="locked || running || !directory" :query="skillQuery" :editor="senderElement" @select="selectSkill" @dismiss="skillQuery = undefined" />
@@ -97,7 +105,8 @@
 <script setup lang="ts">
 import { locale, t, translate } from "@lum/i18n/vue";
 import { computed, inject, nextTick, ref, shallowRef, watch } from "vue";
-import { IconArrowUp, IconAt, IconMicrophone, IconPaperclip, IconPhoto, IconPlayerStopFilled, IconPlus, IconX } from "@tabler/icons-vue";
+import { IconArrowUp, IconAt, IconMicrophone, IconMovie, IconPaperclip, IconPhoto, IconPlayerStopFilled, IconPlus, IconX } from "@tabler/icons-vue";
+import { getMediaMimeType, mediaMimeTypes } from "@lum/node-shared/mediaTypes";
 import { ElMessage } from "element-plus";
 import { getReadableFileMimeType, readableFileAccept } from "@lum/server/documentFormats";
 import type { AgentContext, AgentMention, AgentStats } from "@lum/server/agent/types";
@@ -111,6 +120,8 @@ import mentionContent from "../mentionContent.vue";
 import mentionThumbnail from "../mentionThumbnail.vue";
 import { mentionName, mentionParts, mentionThumbnailProps } from "../mentionText";
 import attachmentList from "../attachmentList.vue";
+import { imageStylePrompt, mixedStylePrompt, videoStylePrompt } from "../videoStyle";
+import { isCodexAttachmentType } from "../codexVision";
 import { createPastedTextFile, readTextAttachment } from "../textAttachments";
 import type { AgentAttachment, AgentMessage } from "../types";
 import contextUsagePopover from "./contextUsage.vue";
@@ -123,6 +134,7 @@ import "x-sender/lib/XSender.css";
 
 type ComposerDraft = {
   content: string;
+  attachments: AgentAttachment[];
   mentions: AgentMention[];
   nodes: AgentMention[];
   packageText: string;
@@ -139,12 +151,19 @@ const restoringAttachment = defineModel<boolean>("restoringAttachment", { defaul
 const selectedDirector = defineModel<string>("director");
 const createCanvasContext = inject<(() => CanvasContext | undefined) | undefined>("canvas", undefined);
 const openScriptSetup = inject<() => void>("openAgentScriptSetup");
-const draftAttachments = ref<AgentAttachment[]>([]);
+const draftAttachments = ref<AgentAttachment[]>(props.initialDraft?.attachments ?? []);
+const hasVideoAttachment = computed(() => draftAttachments.value.some(item => item.mimeType.startsWith("video/")));
+const attachmentStylePrompt = computed(() => {
+  const hasImage = draftAttachments.value.some(item => item.mimeType.startsWith("image/"));
+  if (hasVideoAttachment.value) return hasImage ? mixedStylePrompt : videoStylePrompt;
+  return props.codexChat && hasImage ? imageStylePrompt : "";
+});
 const attachmentInput = ref<HTMLInputElement>();
 const storyInput = ref<HTMLInputElement>();
 const draggingAttachments = ref(false);
 let attachmentDragDepth = 0;
 const attachmentAccept = `image/*,video/*,${readableFileAccept}`;
+const codexAttachmentAccept = Object.entries(mediaMimeTypes).filter(([, mime]) => isCodexAttachmentType(mime)).map(([ext]) => "." + ext).join(",");
 const draftMentions = ref<AgentMention[]>(props.initialDraft?.mentions ?? []);
 const attachedNodes = ref<AgentMention[]>(props.initialDraft?.nodes ?? []);
 const directorPickerRef = ref<InstanceType<typeof directorPicker>>();
@@ -253,6 +272,7 @@ function captureDraft(): ComposerDraft {
   const content = getDraftContent();
   return {
     content, packageText: packageText.value, quickTask: quickTask.value, crew: [...crewMembers.value],
+    attachments: [...draftAttachments.value],
     mentions: draftMentions.value.filter(item => content.includes(`{{mention:${item.id}}}`)).map(item => ({ ...item })),
     nodes: attachedNodes.value.map(item => ({ ...item })),
   };
@@ -559,6 +579,12 @@ async function restoreTextAttachment(index: number) {
 
 function pasteAttachments(event: ClipboardEvent) {
   const files = Array.from(event.clipboardData?.files ?? []);
+  if (props.codexChat && !files.length) {
+    for (const item of Array.from(event.clipboardData?.items ?? [])) {
+      const file = item.kind === "file" && item.getAsFile();
+      if (file) files.push(file);
+    }
+  }
   if (!props.codexChat && !files.length && !running.value) {
     try {
       const file = createPastedTextFile(event.clipboardData?.getData("text/plain") ?? "");
@@ -582,6 +608,25 @@ function selectAttachments(event: Event) {
   input.value = "";
 }
 
+async function appendStylePrompt() {
+  const instance = sender;
+  const prompt = attachmentStylePrompt.value;
+  if (!instance || !props.active || locked.value || running.value || !prompt) return;
+  const content = getDraftContent();
+  const previous = [imageStylePrompt, mixedStylePrompt, videoStylePrompt].find(text => content.endsWith(text));
+  if (previous && previous !== prompt) {
+    // 用户调整附件组合后，只替换末尾未编辑过的快捷提示，保留前文和节点引用。
+    const next = content.slice(0, -previous.length) + prompt;
+    await instance.reset({ clearHistory: false, chatNode: messageNodes(next, draftMentions.value) });
+    if (sender === instance) instance.focus("last");
+    return;
+  }
+  instance.focus("last");
+  if (!content.includes(prompt)) {
+    await instance.setText((instance.isEmpty(false) ? "" : "\n") + prompt);
+  }
+}
+
 function resetAttachmentDrag() {
   attachmentDragDepth = 0;
   draggingAttachments.value = false;
@@ -597,7 +642,7 @@ function dragOverAttachments(event: DragEvent) {
   if (!event.dataTransfer?.types.includes("Files")) return;
   event.preventDefault();
   event.stopPropagation();
-  draggingAttachments.value = !props.codexChat && !locked.value && !running.value && props.active;
+  draggingAttachments.value = !locked.value && !running.value && props.active;
   if (draggingAttachments.value) attachmentDragDepth = Math.max(1, attachmentDragDepth);
   event.dataTransfer.dropEffect = draggingAttachments.value ? "copy" : "none";
 }
@@ -611,19 +656,24 @@ function dragLeaveAttachments(event: DragEvent) {
 function dropAttachments(event: DragEvent) {
   resetAttachmentDrag();
   const files = Array.from(event.dataTransfer?.files ?? []);
-  if (!files.length) return;
+  if (!files.length && !event.dataTransfer?.types.includes("Files")) return;
   event.preventDefault();
   event.stopPropagation();
   addAttachments(files);
 }
 
 function addAttachments(files: File[]) {
-  if (props.codexChat) return ElMessage.warning("Codex 支持文字和当前画布的节点引用");
-  if (locked.value) return;
+  if (locked.value || !props.active) return;
   if (running.value) return ElMessage.warning("生成期间仅支持发送文字，请在本轮完成后添加附件");
+  const initialCount = draftAttachments.value.length;
+  const limit = props.codexChat ? 10 : 20;
   for (const file of files) {
-    const readableMimeType = getReadableFileMimeType(file.name, file.type);
-    const mimeType = readableMimeType ?? file.type.split(";")[0]!.trim().toLowerCase();
+    const readableMimeType = props.codexChat ? undefined : getReadableFileMimeType(file.name, file.type);
+    const mimeType = readableMimeType ?? getMediaMimeType(file);
+    if (props.codexChat && !isCodexAttachmentType(mimeType)) {
+      ElMessage.warning("请选择 PNG、JPEG、WebP、GIF、BMP 图片或可播放的视频。视频建议使用 MP4 或 WebM。");
+      continue;
+    }
     if (!readableMimeType && !/^(image|video)\//.test(mimeType)) {
       ElMessage.warning("只支持图片、视频和受支持的文本或文档文件");
       continue;
@@ -636,12 +686,13 @@ function addAttachments(files: File[]) {
       ElMessage.warning("文本附件不能超过 400 KB（400000 字节），请缩减内容后重试。");
       continue;
     }
-    if (draftAttachments.value.length >= 20) {
-      ElMessage.warning("每条消息最多添加 20 个附件");
+    if (draftAttachments.value.length >= limit) {
+      ElMessage.warning(t`每条消息最多添加 ${limit} 个附件`);
       break;
     }
     draftAttachments.value.push({ name: file.name, path: "", mimeType, file });
   }
+  if (draftAttachments.value.length > initialCount) sender?.focus("last");
 }
 
 watch(senderElement, (element, _previous, onCleanup) => {
@@ -751,6 +802,7 @@ async function clearDraft() {
 }
 
 defineExpose({ getDraft, captureDraft, clearDraft, fillPromptPackage, fillPrompt, fillQueuedMessage, editMessage, cancelEdit, restoreEditingDraft, addNodeMention, openDirector, getDirectorBrief, directorProfiles, chooseTask,
+  dragEnterAttachments, dragOverAttachments, dragLeaveAttachments, dropAttachments,
   importStory: () => { if (!shortcutDisabled.value) storyInput.value?.click(); },
 });
 </script>
@@ -925,6 +977,18 @@ defineExpose({ getDraft, captureDraft, clearDraft, fillPromptPackage, fillPrompt
 
     .draftAttachments {
       padding: 12px 12px 0;
+    }
+
+    .mediaActions {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 4px 8px;
+      padding: 7px 12px 0;
+      color: var(--el-text-color-secondary);
+      font-size: 12px;
+
+      svg { margin-right: 4px; }
     }
 
     .nodeMentionChips {

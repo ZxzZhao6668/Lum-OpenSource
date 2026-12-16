@@ -26,12 +26,12 @@
     </template>
     <div class="scriptCard" :class="{ empty: isEmpty }">
       <el-alert v-if="file.state.error" :title="file.state.error" type="error" :closable="false" showIcon>
-        <el-button text size="small" @click="file.reload()">重新读取</el-button>
+        <el-button text size="small" :disabled="busy" @click="file.reload()">重新读取</el-button>
       </el-alert>
       <header class="cardHeader">
         <div class="cardTitle">
           <strong>{{ script.title || "未命名剧本" }}</strong>
-          <small>{{ formattedDate }}</small>
+          <small>{{ taskSummary || formattedDate }}</small>
         </div>
         <el-button class="editButton nodrag nopan" size="small" :icon="IconEdit" :disabled="!file.ready.value" @dblclick.stop @click.stop="editing = true">编辑</el-button>
       </header>
@@ -43,7 +43,7 @@
           <template v-if="cardPart === 'episodes'">
             <p v-if="!script.episodes.length" class="placeholder">暂无分集剧本</p>
             <ol v-else class="episodeList">
-              <li v-for="episode in script.episodes" :key="episode.id" @pointerdown.stop @click.stop="openEpisode(episode.id)">{{ episode.title }}<small>{{ episodeSeconds(script, episode) }} 秒 · {{ episode.content.length }} 字</small></li>
+              <li v-for="episode in script.episodes" :key="episode.id" @pointerdown.stop @click.stop="openEpisode(episode.id)">{{ episode.title }}<small>{{ studioTasks.has(episode.id) ? "生成中 · " : episode.draft ? "候选稿 · " : "" }}{{ episodeSeconds(script, episode) }} 秒 · {{ episode.content.length }} 字</small></li>
             </ol>
           </template>
           <template v-else>
@@ -63,7 +63,7 @@
     </template>
   </nodeSkeleton>
 
-  <el-dialog v-model="editing" :title="`剧本 - ${script.title || '未命名剧本'}`" fullscreen appendToBody class="scriptEditorDialog" @closed="file.touch(true).catch(() => {})">
+  <el-dialog v-model="editing" :title="`剧本 - ${script.title || '未命名剧本'}`" fullscreen appendToBody class="scriptEditorDialog" @closed="file.flush().catch(() => {})">
     <template #header>
       <div class="dialogHeader">
         <span>剧本 - {{ script.title || "未命名剧本" }}</span>
@@ -85,7 +85,7 @@
         <span class="saveState">{{ file.state.error ? "保存失败" : file.state.dirty ? "保存中…" : "已保存" }}</span>
       </div>
     </template>
-    <scriptEditor v-if="editing && file.ready.value" ref="editorRef" v-model:part="editorPart" :document="script" :active="editing" :rewrite="rewriteSelection" :generate="generateStudio" :addToChat="addSelectionToChat" @change="changed" />
+    <scriptEditor v-if="editing && file.ready.value" ref="editorRef" v-model:part="editorPart" :document="script" :active="editing" :rewrite="rewriteSelection" :rewrites="rewrites" @endRewrite="endRewrite" :generate="generateStudio" :tasks="studioTasks" :addToChat="addSelectionToChat" @change="changed" />
   </el-dialog>
 
   <el-dialog v-model="entityDialog.visible" :title="`生成${entityKindLabel}`" width="min(560px, calc(100vw - 32px))" appendToBody alignCenter>
@@ -112,7 +112,8 @@
 <script setup lang="ts">
 import { useFilmMemory } from "@lum/node-shared/useFilmMemory";
 const film = useFilmMemory();
-import { computed, inject, reactive, ref, watch } from "vue";
+import { computed, inject, onScopeDispose, reactive, ref, watch } from "vue";
+import { useNodePersistence } from "@lum/nodes-scaffold/nodeDocument";
 import type { NodeAiRequest } from "@lum/nodes-scaffold/nodeAi";
 import { stageCharactersKey } from "@lum/node-shared/stageCharacters";
 import { useVueFlow } from "@vue-flow/core";
@@ -128,9 +129,9 @@ import {
   composeScriptMarkdown, createScriptDocument, entityBrief, episodeDesignPrompt, episodeSeconds, normalizeScriptDocument, parseEntities, scriptSections, setupSummary,
   type ScriptDocument, type ScriptEntity, type ScriptSectionKey, type ScriptSetup,
 } from "@lum/node-shared/scriptDocument";
-import scriptEditor, { type ScriptPart } from "./scriptEditor.vue";
+import scriptEditor, { type ScriptPart, type RewriteInput, type RewriteTask } from "./scriptEditor.vue";
 import { registerStudioTools } from "./studioTools";
-import { snapshotEpisode, type StudioGenerate } from "./studio";
+import { parseStudioResponse, saveDraft, snapshotEpisode, studioRequest, studioSource, type StudioGenerate, type StudioTask } from "./studio";
 
 defineOptions({
   inheritAttrs: false,
@@ -142,7 +143,7 @@ defineOptions({
 });
 
 const inputs = useNodeInputs();
-const { id, node, nodeProps, outputs, previewReady, files } = useNode({
+const { id, node, nodeProps, outputs, previewReady, files, nodeEvent } = useNode({
   label: "剧本",
   outputs: { text: { dataType: "STRING", value: "" } },
 });
@@ -156,8 +157,36 @@ const file = useNodeJsonFile<ScriptDocument>("script.json", {
   normalize: normalizeScriptDocument,
 });
 const script = computed(() => file.value.value);
-const busy = ref(false);
-const textModel = useTextModel(data, busy);
+const persistence = useNodePersistence();
+const studioTasks = reactive(new Map<string, StudioTask>());
+const rewrites = reactive(new Map<string, RewriteTask>());
+const rewriting = computed(() => [...rewrites.values()].filter(task => task.controller).length);
+const taskSummary = computed(() => [
+  studioTasks.size ? studioTasks.size + " 集候选稿生成中" : "",
+  rewriting.value ? rewriting.value + " 处改写中" : "",
+  rewrites.size > rewriting.value ? (rewrites.size - rewriting.value) + " 处待核对" : "",
+].filter(Boolean).join(" · "));
+const busy = computed(() => rewriting.value > 0 || studioTasks.size > 0);
+function guardStudio() {
+  if (entityDialog.busy) throw Object.assign(Error("正在创建并启动设定图节点，请等待派发完成。"), { name: "WorkspaceTaskRunning" });
+  if (rewriting.value) throw Object.assign(Error("选段正在改写，请等待完成或返回对应分区停止。"), { name: "WorkspaceTaskRunning" });
+  if (studioTasks.size) throw Object.assign(Error("候选稿正在生成，请等待完成或在对应分集的编剧工作室停止。"), { name: "WorkspaceTaskRunning" });
+}
+nodeEvent.on("save", reason => { if (reason === "reload" || reason === "leave") guardStudio(); });
+nodeEvent.on("delete", guardStudio);
+function endRewrite(key: string) {
+  rewrites.get(key)?.controller?.abort();
+  rewrites.delete(key);
+}
+watch(() => script.value.episodes.map(item => item.id), ids => {
+  for (const key of rewrites.keys()) if (key.startsWith("episode:") && !ids.includes(key.slice(8))) endRewrite(key);
+});
+watch(script, () => { for (const key of rewrites.keys()) endRewrite(key); });
+onScopeDispose(() => {
+  for (const task of studioTasks.values()) task.controller.abort();
+  for (const key of rewrites.keys()) endRewrite(key);
+});
+const textModel = useTextModel(data, busy, "剧本创作");
 const readCharacters = inject(stageCharactersKey, undefined);
 const callNode = useNodeCaller();
 const flow = useVueFlow();
@@ -214,18 +243,63 @@ function sendRequest() {
 function addSelectionToChat({ selected, partTitle }: { selected: string; partTitle: string }) {
   sendToAgent(`针对${nodeReference()}的「${partTitle}」中这段文字：\n> ${selected.replace(/\n/g, "\n> ")}\n\n修改要求：`, false);
 }
-async function rewriteSelection({ selected, instruction, context, partTitle }: { selected: string; instruction: string; context: string; partTitle: string }) {
+async function rewriteSelection(input: RewriteInput) {
+  const { key, selected, instruction, context, partTitle } = input;
+  const doc = script.value, origin = persistence?.();
+  if (!file.ready.value || rewrites.has(key) || (key.startsWith("episode:") && studioTasks.has(key.slice(8)))) return;
   const system = "你是剧本编辑。只改写用户选中的那段文字，保持原有格式、人物和设定一致。只输出改写后的文字本身，不要解释，不要加引号或代码块。";
   const prompt = `剧本《${script.value.title}》·${partTitle}\n\n【上下文（只读，供参考）】\n${context}\n\n【选中的文字】\n${selected}\n\n【修改要求】\n${instruction}`;
-  if (busy.value) throw new Error("请等待当前编剧任务完成。");
-  busy.value = true;
-  try { return (await textModel.generate(film.append(prompt, "script"), system)).trim(); }
-  finally { busy.value = false; }
-}
-const generateStudio: StudioGenerate = async (prompt, system, signal, actorIds) => {
-  if (busy.value) throw new Error("请等待当前编剧任务完成。");
-  busy.value = true;
+  const controller = new AbortController();
+  const task = reactive<RewriteTask>({ key, source: input.source, structure: input.structure, from: input.from, to: input.to,
+    before: selected, after: "", controller });
+  rewrites.set(key, task);
+  function verify() {
+    controller.signal.throwIfAborted();
+    const current = persistence?.();
+    if (rewrites.get(key) !== task || !file.ready.value || script.value !== doc || flow.findNode(id) !== node ||
+      current?.directory !== origin?.directory || current?.canvasPath !== origin?.canvasPath) throw Error("原剧本或画布已切换。");
+  }
   try {
+    await studioWrite(() => { verify(); return file.verifyRevision(); });
+    verify();
+    const source = key.startsWith("episode:") ? doc.episodes.find(row => row.id === key.slice(8))?.content : doc.sections[key as ScriptSectionKey];
+    if (source !== input.source) throw Error("原文已变化，请重新选择需要改写的文字。");
+    const result = (await textModel.generate(film.append(prompt, "script"), system, undefined, controller.signal)).trim();
+    verify();
+    if (!result) throw Error("模型没有返回修改内容");
+    task.after = (selected.match(/^[ \t　]+/)?.[0] ?? "") + result + (selected.match(/[ \t　]+$/)?.[0] ?? "");
+    task.controller = undefined;
+    if (!editing.value) ElMessage.success(`「${partTitle}」选段改写已完成，请打开剧本核对。`);
+  } catch (error) {
+    if (rewrites.get(key) === task) rewrites.delete(key);
+    if (!controller.signal.aborted) ElMessage.error(error instanceof Error ? error.message : "改写失败");
+  }
+}
+// 各集可同时请求模型，仅把文件核对、候选稿落盘与失败恢复排成一列。
+let studioWrites = Promise.resolve();
+function studioWrite(write: () => Promise<void>) {
+  const next = studioWrites.then(write);
+  studioWrites = next.catch(() => {});
+  return next;
+}
+const generateStudio: StudioGenerate = async (episode, mode, instruction, actorIds) => {
+  const doc = script.value, context = persistence?.();
+  if (!file.ready.value || studioTasks.has(episode.id) || rewrites.has("episode:" + episode.id) || !doc.episodes.includes(episode)) return;
+  const original = studioSource(doc, episode), previousId = episode.draft?.id;
+  const task = reactive<StudioTask>({ controller: new AbortController(), mode, instruction, actorIds, saving: false });
+  const { signal } = task.controller;
+  studioTasks.set(episode.id, task);
+  function verifyTarget() {
+    signal.throwIfAborted();
+    const current = persistence?.();
+    if (!file.ready.value || script.value !== doc || flow.findNode(id) !== node || !doc.episodes.includes(episode) ||
+        context?.directory !== current?.directory || context?.canvasPath !== current?.canvasPath) throw Error("原集或画布已切换，未写入候选稿。");
+    if (original !== studioSource(doc, episode) || episode.draft?.id !== previousId) throw Error("本集内容或候选稿已变化，请核对后再生成。");
+  }
+  try {
+    const { prompt, system } = studioRequest(doc, episode, mode, instruction);
+    await studioWrite(() => { verifyTarget(); return file.verifyRevision(); });
+    verifyTarget();
     const references: NonNullable<NodeAiRequest["references"]> = [];
     const catalog = actorIds.length && readCharacters ? await readCharacters() : [];
     const actors = actorIds.map(actorId => {
@@ -240,10 +314,29 @@ const generateStudio: StudioGenerate = async (prompt, system, signal, actorIds) 
       if (input.dataType === "IMAGE" || input.dataType === "FILE") references.push({ dataType: input.dataType, value: input.value });
     }
     const directory = references.some(item => item.dataType !== "STRING") ? (await files.getWorkspaceFiles().list()).directory : undefined;
-    signal.throwIfAborted();
+    verifyTarget();
     const message = actors.length ? JSON.stringify({ ...JSON.parse(prompt), referenceActorsInOrder: actors }) : prompt;
-    return await textModel.generate(film.append(message, "script"), system, undefined, signal, { references, directory });
-  } finally { busy.value = false; }
+    const result = await textModel.generate(film.append(message, "script"), system, undefined, signal, { references, directory });
+    await studioWrite(async () => {
+      verifyTarget();
+      const previous = episode.draft, updated = doc.updatedAt;
+      const draftId = saveDraft(doc, episode, original, previousId, parseStudioResponse(result, mode));
+      task.saving = true;
+      const savedAt = doc.updatedAt = new Date().toISOString();
+      try { await file.touch(true); }
+      catch (error) {
+        if (episode.draft?.id === draftId) episode.draft = previous;
+        if (doc.updatedAt === savedAt) doc.updatedAt = updated;
+        throw error;
+      }
+    });
+    if (!signal.aborted) {
+      const changed = studioRequest(doc, episode, mode, instruction).prompt !== prompt;
+      ElMessage.success(`「${episode.title}」候选稿已保存，${changed ? "创作资料有更新，请核对上下文后采用。" : "请核对后采用。"}`);
+    }
+  } catch (error) {
+    if (!signal.aborted) ElMessage.error(`「${episode.title}」${error instanceof Error ? error.message : "编剧操作失败。"}`);
+  } finally { studioTasks.delete(episode.id); }
 };
 function exportScript(type: "md" | "doc") {
   const markdown = composeScriptMarkdown(script.value);
@@ -324,7 +417,15 @@ async function createEntityImages() {
     entityDialog.visible = false;
     if (entityDialog.generate) {
       let failed = 0;
-      for (const nodeId of ids) await callNode(nodeId, "node:generateImage").catch(() => { failed++; });
+      for (const nodeId of ids) {
+        if (flow.findNode(id) !== self) throw Error("剧本节点或画布已变化，已停止启动剩余设定图。");
+        const child = flow.findNode(nodeId);
+        if (!child || child.data.scriptSource?.nodeId !== id || child.data.mediaTask || child.data.outputs?.image?.value?.url) {
+          failed++;
+          continue;
+        }
+        await callNode(nodeId, "node:generateImage").catch(() => { failed++; });
+      }
       if (failed) ElMessage.warning(`${failed} 个节点未能开始生成，请检查图片模型设置后在节点上重试`);
       else ElMessage.success(`已开始生成 ${ids.length} 张${entityKindLabel.value}`);
     } else ElMessage.success(`已创建 ${ids.length} 个图片生成节点`);

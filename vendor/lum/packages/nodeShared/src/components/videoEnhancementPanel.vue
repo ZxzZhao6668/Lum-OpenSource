@@ -1,5 +1,5 @@
 <template>
-  <component :is="inline ? 'div' : ElDialog" v-bind="inline ? {} : { modelValue: true, title: '视频超分', width: 'min(980px, calc(100vw - 24px))', top: 'min(5vh, 40px)', appendToBody: true, closeOnClickModal: false, beforeClose: close }">
+  <component :is="inline ? 'div' : ElDialog" v-bind="inline ? {} : { modelValue: visible, title: '视频超分', width: 'min(980px, calc(100vw - 24px))', top: 'min(5vh, 40px)', appendToBody: true, closeOnClickModal: false, beforeClose: close }">
     <div class="enhancementPanel nodrag nopan nowheel" :class="{ inlineSetup: inline }" @pointerdown.stop @keydown.stop>
       <header v-if="inline && !batchId" class="hdHeader">
         <strong>视频高清</strong>
@@ -151,7 +151,7 @@
 
       <section v-else-if="!directBatch" aria-label="已保存的超分报价">
         <p class="quiet">
-          仅确认后才提交所选完整视频，可能消耗供应商额度。关闭面板或停止派发会暂停待处理项，已提交任务仍在子节点继续。
+          仅确认后才提交所选完整视频，可能消耗供应商额度。收起面板后继续派发，停止派发只暂停后续提交。
         </p>
         <p v-if="!jobRows.length" class="quiet" role="status">这组报价节点已不在当前画布，请返回并重新选择。</p>
         <div class="rowList" :aria-busy="preparing">
@@ -186,7 +186,7 @@
         </div>
         <p v-if="!plan" class="error" role="status">此批次的计划与确认记录已缺失，无法提交。请撤销移除计划节点的操作以恢复；无法恢复时，请明确放弃剩余待处理任务后新建报价。已有任务仍可查询或恢复。</p>
         <div class="buttonRow">
-          <el-button v-if="runningQueue" @click="stopDispatch">停止派发</el-button>
+          <el-button v-if="dispatching" @click="stopDispatch">停止派发</el-button>
           <el-button v-else-if="plan?.selected" type="primary" :disabled="preparing || !confirmable.length" @click="confirmQueue">继续待处理</el-button>
           <el-button v-else type="primary" :disabled="preparing || !confirmable.length" @click="confirmQueue">
             {{ confirmable.length > 1 ? `确认提交所选 ${confirmable.length} 条` : '确认提交所选视频' }}
@@ -196,6 +196,10 @@
         </div>
       </section>
 
+      <div v-else-if="preparing" class="buttonRow">
+        <span role="status">正在派发超分任务，切换画布后继续。</span>
+        <el-button size="small" @click="stopDispatch">停止派发</el-button>
+      </div>
       <section v-if="previewFile" class="previewPane" aria-label="所选视频预览">
         <div class="rowHeading">
           <strong>{{ previewLabel }}{{ previewSize ? ` · ${fileSize(previewSize)}` : '' }}</strong>
@@ -226,8 +230,8 @@ import { enhancementBounds, enhancementError, enhancementOccupiesSlot, enhanceme
 import { useVideoEnhancement } from "../useVideoEnhancement";
 import { useEnhancementPreview, type EnhancementPreviewFile } from "../useEnhancementPreview";
 
-const props = defineProps<{ node: GraphNode; file?: NodeMediaValue; target: GraphNode; inline?: boolean }>();
-const emit = defineEmits<{ close: [] }>();
+const props = defineProps<{ node: GraphNode; file?: NodeMediaValue; target: GraphNode; inline?: boolean; visible: boolean }>();
+const emit = defineEmits<{ close: []; dispatching: [active: boolean] }>();
 const tasks = useVideoEnhancement();
 const { ai, flow, getPersistence } = tasks;
 const getCanvasActive = inject("nodeCanvasActive", () => true);
@@ -247,6 +251,7 @@ let dispatchController: AbortController | undefined;
 let confirmEpoch = 0;
 let confirmationOpen = false;
 const sourceFile = props.file;
+const sourceNode = props.node, targetNode = props.target;
 const mode = ref<"single" | "batch">("single"), batchId = ref("");
 const error = ref(""), notice = ref("");
 const initialSettings = (props.target.data as VideoEnhancementData).videoEnhancementSettings;
@@ -256,6 +261,8 @@ const selectedPreset = ref(initialSettings?.preset ?? ""), bitRate = ref<number 
 const audio = ref<VideoEnhancementOptions["audio"]>(initialSettings?.audio ?? "preserve"), interpolation = ref<VideoEnhancementOptions["interpolation"]>(initialSettings?.interpolation ?? "none");
 const fps = ref<number | undefined>(initialSettings?.fps), slowMotion = ref(initialSettings?.slowMotion ?? 1), concurrency = ref(4);
 const preparing = ref(false), runningQueue = ref(false), probing = ref(false), confirming = ref(false);
+const dispatching = computed(() => preparing.value || runningQueue.value);
+watch(dispatching, active => emit("dispatching", active), { flush: "sync" });
 const selectedQuotes = ref<string[]>([]), now = ref(Date.now());
 const clock = setInterval(() => { now.value = Date.now(); }, 1000);
 const editingLocked = computed(() => preparing.value || runningQueue.value || confirming.value);
@@ -280,11 +287,12 @@ const { url: previewUrl, error: previewError, size: previewSize, loading: loadin
   return fixedFiles;
 });
 
-function checkPanel() {
+function checkPanel(background = false) {
   local.signal.throwIfAborted();
   const current = getPersistence?.();
   if (!opened || current?.directory !== opened.directory || current.canvasPath !== opened.canvasPath
-    || !getCanvasActive() || flow.findNode(props.node.id) !== props.node || flow.findNode(props.target.id) !== props.target || props.file !== sourceFile) throw Error("原片、画布或工作区已切换");
+    || (!background && !getCanvasActive()) || props.node !== sourceNode || flow.findNode(sourceNode.id) !== sourceNode ||
+    props.target !== targetNode || flow.findNode(targetNode.id) !== targetNode || props.file !== sourceFile) throw Error("原片、画布或工作区已切换");
   return current;
 }
 
@@ -296,16 +304,18 @@ function stopDispatch() {
 
 function cleanup() {
   local.abort(); probeController?.abort(); dispatchController?.abort(); clearInterval(clock); clearPreview();
+  if (dispatching.value) emit("dispatching", false);
   if (confirmationOpen) ElMessageBox.close();
 }
-function close() { cleanup(); emit("close"); }
+function close() { clearPreview(); emit("close"); }
 onScopeDispose(cleanup);
 watch(getCanvasActive, active => {
-  if (!props.inline || batchId.value || editingLocked.value) {
-    if (!active) close();
+  if (!active) {
+    probeController?.abort();
+    close();
     return;
   }
-  if (!active) { probeController?.abort(); clearPreview(); return; }
+  if (!props.inline || batchId.value || editingLocked.value) return;
   if (!models.value.length) void loadModels();
   if (!sourceRows.value.length) void loadSources();
   else if (sourceRows.value.some(row => row.selected && !row.metadata)) void loadSources(false);
@@ -559,6 +569,8 @@ function changeMode(value: typeof mode.value) { error.value = notice.value = "";
 
 async function prepare() {
   if (!canPrepare.value || !model.value) return;
+  const controller = dispatchController = new AbortController();
+  const signal = controller.signal;
   preparing.value = true;
   error.value = notice.value = "";
   try {
@@ -577,7 +589,8 @@ async function prepare() {
     });
     const batchPlan = { taskIds: frozen.map(item => item.attempt.owner.taskId), concurrency: mode.value === "single" ? 1 : concurrency.value };
     await batchHistory(async () => {
-      checkPanel();
+      signal.throwIfAborted();
+      checkPanel(true);
       const positions = flow.getNodes.value.map(enhancementBounds);
       for (const { row, order, nodeId, attempt } of frozen) {
         const data = { label: `${row.label} · 视频超分`, videoEnhancementAttempt: attempt,
@@ -594,28 +607,35 @@ async function prepare() {
         flow.addEdges({ id: crypto.randomUUID(), source: row.node.id, sourceHandle: "video", target: nodeId, targetHandle: "derivedFrom" });
       }
     });
-    checkPanel();
+    checkPanel(true);
     batchId.value = id;
     selectedQuotes.value = [];
     await context.save(local.signal);
-    checkPanel();
+    checkPanel(true);
     const queue = [...frozen];
     const prepareNext = async () => {
-      while (!local.signal.aborted && queue.length) {
+      while (!signal.aborted && queue.length) {
         const { row, nodeId, attempt } = queue.shift()!;
         const node = flow.findNode(nodeId);
         if (!node) continue;
         try {
-          while (!local.signal.aborted && (enhancementView(node).busy || attempt.direct && frozen.length > 1 && usedSlots.value >= batchPlan.concurrency)) {
+          while (!signal.aborted && (enhancementView(node).busy || attempt.direct && frozen.length > 1 && usedSlots.value >= batchPlan.concurrency)) {
+            checkPanel(true);
+            if (flow.findNode(nodeId) !== node) break;
             await new Promise<void>(resolve => setTimeout(resolve, 250));
           }
-          await tasks.act(node, attempt.direct ? "start" : "prepare", local.signal, () => { checkPanel(); assertSource(attempt, row.node); });
+          if (signal.aborted) return;
+          await tasks.act(node, attempt.direct ? "start" : "prepare", signal, () => {
+            checkPanel(true);
+            if (node.data.videoEnhancementAttempt?.owner.taskId !== attempt.owner.taskId || node.data.videoEnhancementBatch?.id !== id) throw Error("超分任务已被替换");
+            assertSource(attempt, row.node);
+          });
         }
-        catch (cause) { if (!local.signal.aborted) error.value = enhancementError(cause); }
+        catch (cause) { if (!signal.aborted) error.value = enhancementError(cause); }
       }
     };
     await Promise.all(Array.from({ length: Math.min(batchPlan.concurrency, queue.length) }, prepareNext));
-  } catch (cause) { if (!local.signal.aborted) error.value = enhancementError(cause); }
+  } catch (cause) { if (!signal.aborted && !local.signal.aborted) error.value = enhancementError(cause); }
   finally { preparing.value = false; }
 }
 
@@ -686,7 +706,7 @@ async function confirmQueue() {
   try {
     await confirm(message, title, "确认提交");
     function checkBatch() {
-      checkPanel();
+      checkPanel(runningQueue.value);
       if (epoch !== confirmEpoch || id !== batchId.value || parent !== anchor.value) throw Error("已确认批次发生变化");
     }
     function currentJob({ job: original }: typeof chosen[number]) {
@@ -697,6 +717,10 @@ async function confirmQueue() {
     }
     checkBatch();
     if (frozen !== plan.value) throw Error("所选批次已变化，请重新确认");
+    controller = dispatchController = new AbortController();
+    const signal = controller.signal;
+    runningQueue.value = true;
+    confirming.value = false;
     let confirmedPlan = frozen;
     if (!existing) {
       const data: VideoEnhancementData = parent.data;
@@ -713,10 +737,6 @@ async function confirmQueue() {
       }
     }
     checkBatch();
-    controller = dispatchController = new AbortController();
-    const signal = controller.signal;
-    runningQueue.value = true;
-    confirming.value = false;
     const queue = [...chosen];
     const skipped: string[] = [];
     while (queue.length) {

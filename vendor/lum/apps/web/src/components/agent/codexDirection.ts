@@ -2,6 +2,7 @@ import { ref, watch } from "vue";
 import { castForPrompt, filmMemoryMaxBytes, filmMemoryPath, parseFilmMemory } from "@lum/node-shared/filmMemory";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 import type { RevisionCanvas, RevisionRow } from "./canvasRevision";
+import type { AgentAttachment } from "./types";
 import { collectCodexShots } from "./codexShotContext";
 import { isVisionPath, prepareCodexVision, type VisionSource } from "./codexVision";
 
@@ -57,9 +58,11 @@ async function castImages(directory: string, prompt: string, sources: VisionSour
 
 export async function prepareDirection(input: {
   directory: string; canvas: RevisionCanvas; ids: string[]; prompt: string; review: boolean; includeImages: boolean;
+  attachments?: AgentAttachment[];
   signal: AbortSignal; progress: (text: string) => void; current: () => boolean; tasks: string; decisions: string;
 }) {
-  const { directory, canvas, ids, prompt, review, includeImages, signal, progress, current, decisions } = input;
+  const { directory, canvas, ids, prompt, review, includeImages, attachments = [], signal, progress, current, decisions } = input;
+  if (attachments.length && !includeImages) throw new Error("请开启「附带相关画面」后再分析图片或视频，或移除附件。");
   const tasks = clean(input.tasks).slice(0, 4000);
   const shots = ids.length ? await collectCodexShots(canvas, ids, prompt, signal) : undefined;
   const verify = () => {
@@ -71,8 +74,8 @@ export async function prepareDirection(input: {
   const sources = shots?.sources ?? [];
   if (includeImages && sources.length) await castImages(directory, prompt + "\n" + text, sources, signal);
   verify();
-  const { images, notes } = includeImages && sources.length
-    ? await prepareCodexVision(directory, sources, signal, progress, review) : { images: [], notes: [] as string[] };
+  const { images, notes } = includeImages && (sources.length || attachments.length)
+    ? await prepareCodexVision(directory, sources, signal, progress, review, attachments) : { images: [], notes: [] as string[] };
   verify();
   if (!includeImages && sources.length) notes.push("本轮已关闭画面输入，仅参考文字。");
   if (review) {

@@ -63,6 +63,7 @@ export function applyShotReply(document: ShotDocument, reply: string, fallbackAs
     if (shot.description.includes(`@${known.name}`) && !assets.some(item => item.name === known.name)) assets.push({ ...known });
   }
   mergeAssets(document, assets);
+  delete document.directionBatch;
   document.shots = shots;
   if (typeof value.style === "string" && value.style.trim() && !document.style) document.style = value.style.trim().slice(0, 600);
 }

@@ -18,7 +18,7 @@
             </div>
             <span role="status" class="saveStatus">
               <icon-check v-if="!saving && !pending && !error" :size="14" aria-hidden="true" />
-              {{ saving || pending ? "保存中…" : error ? "保存异常" : "已保存" }}
+              {{ saving ? "保存中…" : error ? "保存异常" : pending ? "待保存" : "已保存" }}
             </span>
           </div>
           <div class="headerButtons">
@@ -73,15 +73,15 @@
                   <button type="button" @click="originalOpen = true">查看原稿</button>
                   <button type="button" @click="openScriptImport(shot.scriptSource)">检查脚本更新</button>
                 </template>
-                <button v-if="scene && scene.shots.length >= 2" :disabled="workControlsDisabled" @click="mergeOpen=true">合并分镜</button>
-                <button v-if="shot.mergedFrom" :disabled="workControlsDisabled || hasPendingShotMedia(shot)"
-                  :title="hasPendingShotMedia(shot) ? '请等生成任务结束再拆回' : workActionWait" @click="restoreMergedShot">拆回原镜头</button>
-                <button type="button" class="removeShot" :disabled="hasPendingShotMedia(shot)"
-                  :title="hasPendingShotMedia(shot) ? '请等生成任务结束再删除' : undefined" @click="removeShot">删除分镜</button>
+                <button v-if="scene && scene.shots.length >= 2" :disabled="mergeDisabled || shotBusy(shot)" @click="mergeOpen=true">合并分镜</button>
+                <button v-if="shot.mergedFrom" :disabled="mergeDisabled || shotBusy(shot)"
+                  :title="shotBusy(shot) ? '请等生成任务结束再拆回' : undefined" @click="restoreMergedShot">拆回原镜头</button>
+                <button type="button" class="removeShot" :disabled="shotBusy(shot)"
+                  :title="shotBusy(shot) ? '请等生成任务结束再删除' : undefined" @click="removeShot">删除分镜</button>
                 <label>分镜时长 <input type="number" min="0.1" max="120" step="0.1" :value="shot.duration" @change="setDuration" aria-label="分镜时长" /> 秒</label></div>
               </header>
               <nav ref="modeTarget" class="modeTarget" aria-label="生成方式"></nav>
-              <boardTimeline v-if="videoReferences" :key="shot.id" ref="timeline" :dramaticContext="dramaticContext" :frameJobs="frameJobs" :shot="shot" :videoReferences="videoReferences" :directory="directory" :ratio="project.ratio" :art="art" :assets="selectableMedia" :assetCatalog="project.assetCatalog" :mentionAssets="importMedia" :bindAssets="ids=>bindShotAssets(project!,shot!,ids)" :persist="persistCurrentWork">
+              <boardTimeline v-if="videoReferences" :key="project.id + '/' + shot.id" ref="timeline" :dramaticContext="dramaticContext" :frameJobs="frameJobs.forShot(shot)" :shot="shot" :videoReferences="videoReferences" :directory="directory" :ratio="project.ratio" :art="art" :assets="selectableMedia" :assetCatalog="project.assetCatalog" :mentionAssets="importMedia" :bindAssets="ids=>bindShotAssets(project!,shot!,ids)" :persist="persistCurrentWork">
                 <template #animatic="{ stop }">
                   <boardAnimatic :shot="shot" :sceneShots="scene?.shots" :directory="directory" :ratio="project.ratio" @open="stop" />
                 </template>
@@ -90,13 +90,14 @@
                   <button type="button" :disabled="!!referenceRequest || workBusy" :aria-busy="!!referenceRequest" @click="autoReferenceAssets">
                     {{ referenceRequest ? '正在分析素材…' : 'AI 自动引用素材' }}
                   </button>
-                  <span v-if="referenceNotice" role="status">{{ referenceNotice }}</span>
+                  <button v-if="referenceRequest" type="button" @click="referenceRequest.abort()">停止分析</button>
+                  <span v-if="referenceStatus" role="status">{{ referenceStatus }}</span>
                   <span v-if="videoReferences.byFrame.size">整条视频引用</span>
                   <span v-for="asset in selectedAssets" :key="asset.id" class="assetChip"><span :title="asset.name">@{{ asset.name }}</span> <button type="button" :aria-label="'移除引用 '+asset.name" @click="unreference(asset)">×</button></span>
                   <previousShotPanel v-if="previousShot" ref="previousShotControl" :previousShot="previousShot" :shot="shot" :referenceIds="videoReferences.refs" :assets="referenceMedia" :addAsset="addAsset" :directory="directory" :persist="persistCurrentWork" />
                 </template>
                 <template #settings>
-                  <boardVideo v-if="historyTarget && modeTarget && submitTarget" ref="videoControls" :key="shot.id" :shot="shot" :referenceIds="videoReferences.refs" :promptOverride="videoReferences.override" :directory="directory" :ratio="project.ratio" :prompt="videoPrompt" :submitTarget="submitTarget"
+                  <boardVideo v-if="historyTarget && modeTarget && submitTarget" ref="videoControls" :key="project.id + '/' + shot.id" :jobs="frameJobs.forShot(shot)" :shot="shot" :referenceIds="videoReferences.refs" :promptOverride="videoReferences.override" :directory="directory" :ratio="project.ratio" :prompt="videoPrompt" :submitTarget="submitTarget"
                     :artId="art.id" :historyTarget="historyTarget" :modeTarget="modeTarget" :assets="referenceMedia" :addAsset="addAsset" :persist="persistCurrentWork" :adoptVersion="adoptWorkVersion" :previousShot="previousShot" :previousSceneShot="previousSceneShot" :usePreviousTail="usePreviousTail" />
                 </template>
               </boardTimeline>
@@ -113,7 +114,7 @@
           </div>
         </div>
         <div v-if="shot && !overview && !assetsOpen && !tasksOpen" class="boardEdge"><button @click="openAssets()">资产中心</button><button @click="tasksOpen=true">任务中心</button></div>
-        <boardTasks v-if="tasksOpen" v-model="tasksOpen" :project="project" @locate="locateTask" @asset="(id,recordId) => openAssets(false,id,recordId)" />
+        <boardTasks v-if="tasksOpen" v-model="tasksOpen" :project="project" :tracking="frameJobs.tracking" @locate="locateTask" @asset="(id,recordId) => openAssets(false,id,recordId)" />
         <boardShotMerge v-if="mergeOpen && scene && shot" :scene="scene" :shotId="shot.id" :directory="directory"
           :style="art.prompt || handbook.visual?.('shot:' + shot.id) || ''" :getTextModel="getAgentTextModel" @close="mergeOpen=false" @merge="applyShotMerge" />
         <boardScriptImport v-if="importOpen && episode" v-model="importOpen" :directory="directory" :readNodes="readNodes" :readNode="readNode" :flushNodes="flushNodes" :assets="importMedia" :project="project" :episode="episode" :initialSource="importSource" @apply="applyImport" />
@@ -122,7 +123,7 @@
           <pre v-else-if="originalText" class="originalClipText">{{ originalText }}</pre>
           <p v-else role="status">正在读取原稿…</p>
         </el-dialog>
-        <boardAssets v-if="shot && assetsOpen" :key="shot.id" v-model="assetsOpen" :directory="directory" :shot="shot" :referenceIds="videoReferences?.refs ?? shot.refs" :project="project" :persist="persistCurrentWork" :listCanvasImages="listCanvasImages" :startPicker="assetPicker" :initialId="assetTarget" :initialRecord="assetRecord" @tasks="assetsOpen=false;tasksOpen=true" />
+        <boardAssets v-if="shot && assetsOpen" :key="shot.id" v-model="assetsOpen" :directory="directory" :shot="shot" :jobs="frameJobs.forShot(shot)" :referenceIds="videoReferences?.refs ?? shot.refs" :project="project" :persist="persistCurrentWork" :listCanvasImages="listCanvasImages" :startPicker="assetPicker" :initialId="assetTarget" :initialRecord="assetRecord" @tasks="assetsOpen=false;tasksOpen=true" />
         <boardAgentDialog v-if="!workBusy" :key="project.id" :project="project" :directory="directory" :persist="persistCurrentWork" :getTextModel="getAgentTextModel" @selectShot="selectAgentShot" />
         <el-dialog v-if="openingBlockingScene" :modelValue="true" :title="openingBlockingScene.name + ' · 开场走位'"
           width="min(520px, 94vw)" alignCenter appendToBody :closeOnClickModal="false"
@@ -147,11 +148,10 @@
 import { computed, nextTick, provide, onMounted, onScopeDispose, ref, shallowRef, watch } from "vue";
 import { ElButton, ElDialog, ElInput, ElMessageBox, ElPopover } from "element-plus";
 import { IconAdjustments, IconBook2, IconCheck, IconLayoutGrid, IconLibrary, IconListCheck, IconMovie, IconPencil, IconPlus } from "@tabler/icons-vue";
-import { useNodeAi } from "@lum/nodes-scaffold/nodeAi";
 import { defaultTextModel } from "@lum/node-shared/groupNodeModels";
 import { dialogueText, normalizeShotDocument } from "@lum/node-shot-script/shotData";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
-import { originalClipIdentity, originalClipTexts } from "./boardOriginalFrames";
+import { originalClipIdentity, originalClipTexts, originalShotTemplates } from "./boardOriginalFrames";
 import { modelKey } from "@lum/node-shared/useMediaModels";
 import lumAppearance from "@/components/settings/panels/general/lumAppearance.vue";
 import boardSceneTree from "./boardSceneTree.vue";
@@ -166,18 +166,20 @@ import { useBoardFrameJobs } from "./boardFrameJobs";
 import { provideAssetJobs } from "./boardAssetJobs";
 import boardAgentDialog from "./boardAgentDialog.vue";
 import { provideBoardAgent } from "./boardAgentContext";
-import { availableAssets, shotAssetOptions, bindShotAssets, resolvedBoardAssetReferences } from "./boardAssetCatalog";
+import { availableAssets, shotAssetOptions, bindShotAssets, resolvedBoardAssetReferences, createAssetFamily } from "./boardAssetCatalog";
+import type { WritingScriptContext } from "@lum/node-shot-script/shotData";
+import type { WritingBoardOptions, WritingBoardTarget } from "../writing/writingProduction";
 import { agentShotBaseline } from "./boardAgentStoryboard";
 import { autoReferenceCandidates, autoReferenceInstruction, prepareAutoReferences, readAutoReferenceReply, referenceCandidateData, removeInlinePromptReference } from "./boardAutoReferences";
 import { cameraShotContext } from "./boardCameraAnalysis";
 import boardScriptImport from "./boardScriptImport.vue";
 import boardShotMerge from "./boardShotMerge.vue";
-import { isBoardAssetPath, boardArt, boardStyles, createBoardEpisode, createBoardScene, createBoardShot, useBoardProject, type BoardEpisode, type BoardScene, type BoardShot, type BoardAsset, type BoardSetupInput, type BoardProjectChange } from "./boardProject";
+import { BoardSaveOutcomeUnknown, isBoardAssetPath, boardArt, boardStyles, createBoardEpisode, createBoardScene, createBoardShot, useBoardProject, type BoardEpisode, type BoardScene, type BoardShot, type BoardAsset, type BoardSetupInput, type BoardProjectChange } from "./boardProject";
 import { boardMergeDuration, hasPendingShotMedia, planShotRestore } from "./boardShotMerge";
 import { composeBoardVideoPrompt } from "./boardTimelineModel";
 import { prepareShotVideoReferences } from "./boardFrameReferences";
-import type { BoardImport } from "./boardScriptSources";
-import { applyScriptScenes, type planScriptUpdate } from "./boardScriptSync";
+import { importShotDocument, type BoardImport } from "./boardScriptSources";
+import { applyScriptScenes, initialPlaceholder, linkedEpisode, planScriptUpdate } from "./boardScriptSync";
 import type { BoardVideoVersion } from "./boardVideoModel";
 import type { ListCanvasImages, DocumentNode, DocumentNodeOptions } from "../canvas/canvasFiles";
 
@@ -197,9 +199,7 @@ const props = defineProps<{
 provide("workspaceDirectory", () => props.directory);
 const { project, works, loading, saving, error, load, open, save, create, remove } = useBoardProject(props.directory);
 const boardAgent = provideBoardAgent();
-const referenceAi = useNodeAi();
-const referenceRequest = shallowRef<AbortController>();
-const referenceNotice = ref("");
+const frameJobs = useBoardFrameJobs(project);
 const notice = ref(""), overview = ref(false), assetsOpen = ref(false), importOpen = ref(false);
 const importSource = shallowRef<ScriptLocation>();
 const originalOpen = ref(false), originalText = ref(""), originalError = ref("");
@@ -258,11 +258,9 @@ const shot = computed(() => {
   const shots = scene.value?.shots ?? [];
   return shots.find(item => item.id === shotId.value) ?? shots.find(hasShotContent) ?? shots[0];
 });
-watch([project, shot, overview, workBusy], () => {
-  referenceRequest.value?.abort();
-  referenceRequest.value = undefined;
-  referenceNotice.value = "";
-}, { flush: "sync" });
+const currentJobs = computed(() => shot.value && frameJobs.forShot(shot.value));
+const referenceRequest = computed(() => currentJobs.value?.active.get("references"));
+const referenceStatus = computed(() => currentJobs.value?.errors.get("references") || currentJobs.value?.referenceNotice.value);
 const agentTarget = computed(() => {
   if (!episode.value) return;
   const current=overview.value ? undefined : shot.value;
@@ -318,14 +316,16 @@ const listCanvasImages: ListCanvasImages = async (signal, canvasPath) => {
       ? [{ canvasPath, nodeId, label, ...imageOutput }] : []);
 };
 const importMedia=computed(()=>project.value?shotAssetOptions(project.value):[]);
-const frameJobs = useBoardFrameJobs();
-watch(() => project.value?.id, () => frameJobs.errors.clear());
+function shotBusy(item: BoardShot) {
+  return hasPendingShotMedia(item) || frameJobs.forShot(item).active.size > 0;
+}
 const assetJobsRunning = provideAssetJobs(props.directory, project, persist);
 const workHasPendingMedia = computed(() => project.value?.assetCatalog?.some(entry => entry.records.some(record => record.state === "pending")) ||
   project.value?.episodes.some(item => item.scenes.some(group => group.shots.some(hasPendingShotMedia))));
 const workActionWait = computed(() => assetJobsRunning.value ? "请等资产生成结束再操作" :
-  frameJobs.running.size ? "请等分镜风格化结束再切换作品" :
+  frameJobs.running.size ? "请等当前作品的后台任务完成后再切换作品" :
   adoptingVersion.value ? "请等视频采用完成再操作" : undefined);
+const mergeDisabled = computed(() => workBusy.value || loading.value || adoptingVersion.value);
 const workControlsDisabled = computed(() => workBusy.value || loading.value || !!workActionWait.value);
 
 function openAssets(picker=false,id="",record="") {
@@ -362,6 +362,9 @@ async function adoptWorkVersion(shot: BoardShot, version: BoardVideoVersion) {
 async function autoReferenceAssets() {
   const work = project.value, current = shot.value;
   if (!work || !current || referenceRequest.value || workBusy.value) return;
+  const jobs = frameJobs.forShot(current);
+  const { referenceNotice, ai } = jobs;
+  jobs.errors.delete("references");
   const scope = videoReferences.value!;
   const source = { ...current, prompt: scope.prompt, imagePrompt: scope.imagePrompt };
   const context = cameraShotContext(source);
@@ -387,23 +390,24 @@ async function autoReferenceAssets() {
   const supplied = referenceCandidateData(candidates);
   const allowed = new Map(supplied.map(item => [item.id, JSON.stringify(item)]));
   const alreadyReferenced = selectedAssets.value.map(asset => asset.name);
-  const controller = new AbortController();
-  referenceRequest.value = controller;
   referenceNotice.value = "";
-  try {
+  await jobs.run("references", async signal => {
     const key = props.getAgentTextModel?.();
-    const models = await referenceAi.getModels();
-    controller.signal.throwIfAborted();
+    const models = await ai.getModels(signal);
+    signal.throwIfAborted();
+    jobs.verify();
     if (agentShotBaseline(current) !== baseline) throw new Error("分镜内容已变化，请重新分析素材。");
     const model = models.find(item => modelKey(item) === key) ?? defaultTextModel(models);
     if (!model) throw new Error("请先在设置中配置文本模型。");
-    const { text } = await referenceAi.generate({
+    const { text } = await ai.generate({
+      activityTitle: "故事板 · 自动引用素材",
       directory: props.directory, providerId: model.providerId, modelId: model.modelId,
-      signal: controller.signal, requireComplete: true, systemPrompt: autoReferenceInstruction,
+      signal, requireComplete: true, systemPrompt: autoReferenceInstruction,
       prompt: JSON.stringify({ 当前分镜: context, 已引用素材: alreadyReferenced, 可添加数量: remaining, 候选素材: supplied }),
     });
-    controller.signal.throwIfAborted();
-    if (project.value !== work || shot.value !== current || agentShotBaseline(current) !== baseline) {
+    signal.throwIfAborted();
+    jobs.verify();
+    if (agentShotBaseline(current) !== baseline) {
       throw new Error("分镜内容已变化，请重新分析素材。");
     }
     const live = autoReferenceCandidates(work, current);
@@ -417,12 +421,8 @@ async function autoReferenceAssets() {
     current.refs = result.refs;
     current[result.promptField] = result.prompt;
     await persist();
-    if (!controller.signal.aborted) referenceNotice.value = `本镜当前引用 ${selectedAssets.value.length} 个素材。`;
-  } catch (cause) {
-    if (!controller.signal.aborted) referenceNotice.value = cause instanceof Error ? cause.message : String(cause);
-  } finally {
-    if (referenceRequest.value === controller) referenceRequest.value = undefined;
-  }
+    referenceNotice.value = `本镜当前引用 ${result.refs.length} 个素材。`;
+  });
 }
 
 function unreference(asset: BoardAsset) {
@@ -478,8 +478,99 @@ const persistCurrentWork = computed(() => {
     if (work && project.value === work) await persist();
   };
 });
-async function flushSave() {
+function writingBoardOptions(origin: ScriptLocation): WritingBoardOptions {
+  if (loading.value || workBusy.value || !boardLoaded.value) throw Error("故事板正在加载，请稍后再试。");
+  if (error.value) throw Error(error.value);
+  const work = project.value;
+  return {
+    canvasPath: origin.canvasPath, workId: work?.id ?? "", title: work?.title ?? "", series: work?.kind === "series",
+    episodes: work?.episodes.map(ep => ({
+      id: ep.id, name: ep.name, linked: linkedEpisode(ep, origin), empty: !!initialPlaceholder(ep),
+    })) ?? [],
+  };
+}
+
+async function importWritingShots(target: WritingBoardTarget, nodeId: string, chapter: { id: string; title: string; text: string }, signal: AbortSignal) {
+  const work = project.value;
+  if (!work || target.workId !== work.id) throw Error("故事板作品已切换，请重新选择目标。");
+  const check = () => {
+    signal.throwIfAborted();
+    if (work !== project.value || loading.value || workBusy.value || importOpen.value || props.scriptRequest || adoptingVersion.value) {
+      throw Error("故事板已切换或正在导入，请先完成当前操作。");
+    }
+  };
+  check();
+  if (!/^writing-[\w-]+$/.test(nodeId)) throw Error("写作脚本节点标识无效。");
+  await flushSave();
+  check();
+  const snapshot = await useWorkspaceFiles(props.directory).readTextSnapshot("assets/" + nodeId + "/shots.json", { signal });
+  check();
+  const raw = JSON.parse(snapshot.text);
+  if (raw?.writingSync?.sourceId !== chapter.id || raw?.originalScript !== chapter.text.replace(/^\uFEFF/, "")) {
+    throw Error("脚本来源或拍摄稿已变化，请重新送入。");
+  }
+  const origin = { canvasPath: target.canvasPath, nodeId };
+  const next = !target.episodeId && work.kind === "series";
+  const ep = next ? createBoardEpisode(chapter.title.replace(/ · 拍摄剧本$/, "")) : work.episodes.find(item => item.id === target.episodeId);
+  if (!ep) throw Error("目标集已变更，请重新选择。");
+  const draft = importShotDocument(raw, work, chapter.title, origin);
+  const update = planScriptUpdate(ep, draft.scenes);
+  if (!next && (update.conflicts.length || !initialPlaceholder(ep) && !linkedEpisode(ep, origin))) {
+    openEpisode(ep);
+    openScriptImport(origin);
+    return update.conflicts.length ? `有 ${update.conflicts.length} 处差异，请核对后应用到本集。` : "此集已有其他内容，请核对分镜后应用。";
+  }
+  if (next) work.episodes.push(ep);
+  openEpisode(ep);
+  commitImport(draft, update);
+  await persist();
+  return "";
+}
+
+async function importWritingAssets(assets: WritingScriptContext["assets"]) {
+  const work = project.value;
+  if (!work) throw Error(error.value || "请先在故事板创建或打开一部作品。");
+  if (workBusy.value || loading.value) throw Error("故事板正在切换作品，请稍后再试。");
+  const key = (item: { kind?: string; name: string }) => item.kind + ":" + item.name.normalize("NFKC").trim().toLowerCase();
+  const known = new Set([...(work.assetCatalog ?? []), ...work.assets].map(key));
+  const newKeys = new Set<string>();
+  const entries = assets.flatMap(asset => {
+    if (known.has(key(asset)) || newKeys.has(key(asset))) return [];
+    newKeys.add(key(asset));
+    const family = createAssetFamily(asset.kind, asset.name);
+    family[0]!.prompt = asset.description;
+    return family;
+  });
+  const added = newKeys.size;
+  if (added) {
+    const ids = new Set(entries.map(entry => entry.id));
+    await persist(() => {
+      if (work !== project.value || [...(work.assetCatalog ?? []), ...work.assets].some(entry => newKeys.has(key(entry)))) {
+        throw Error("资产目录已变化，请重新同步。");
+      }
+      work.assetCatalog = [...(work.assetCatalog ?? []), ...entries];
+      return {
+        undo() { work.assetCatalog = work.assetCatalog?.filter(entry => !ids.has(entry.id)); },
+        confirms(items) {
+          const saved = items.find(item => item.id === work.id)?.assetCatalog;
+          return !!saved && entries.every(entry => saved.some(item => item.id === entry.id));
+        },
+      };
+    }).catch(cause => {
+      if (!(cause instanceof BoardSaveOutcomeUnknown)) throw cause;
+      error.value = "资产中心保存结果无法确认，请重新打开故事板后核对新增资产。";
+      throw Error(error.value);
+    });
+  }
+  return `「${work.title}」资产中心新增 ${added} 项` + (added < assets.length ? `，同名跳过 ${assets.length - added} 项` : "");
+}
+async function flushSave(reason?: "leave") {
   if (pending.value || saving.value) await persist();
+  if (reason === "leave" && workActionWait.value) {
+    const error = new Error("故事板仍有任务执行中，请先停止分析或等待完成，再离开项目。");
+    error.name = "WorkspaceTaskRunning";
+    throw error;
+  }
 }
 function fail(cause:unknown) { notice.value = cause instanceof Error ? cause.message : String(cause); }
 async function reload() {
@@ -561,9 +652,13 @@ watch([originalOpen, shot], async ([active, current], _previous, onCleanup) => {
     if (!nodeId || /[\\/:\u0000-\u001f]/.test(nodeId) || nodeId === "." || nodeId === "..") throw new Error("脚本节点标识无效。");
     const doc = normalizeShotDocument(await useWorkspaceFiles(props.directory).readJson("assets/" + nodeId + "/shots.json", signal));
     signal.throwIfAborted();
-    const clip = originalClipTexts(doc.originalScript ?? "").get(shotKey);
+    const link = doc.writingSync;
+    const stableId = link && (Object.entries(link.legacyKeys ?? {}).find(([, key]) => key === shotKey)?.[0] ?? shotKey);
+    const template = stableId && originalShotTemplates(doc).get(stableId);
+    const originalKey = link ? template && originalClipIdentity(template)?.key : shotKey;
+    const clip = originalKey && originalClipTexts(doc.originalScript ?? "").get(originalKey);
     if (clip) { originalText.value = clip; return; }
-    const item = doc.shots.find(source => source.id === shotKey || (doc.mode === "original" && originalClipIdentity(source)?.key === shotKey));
+    const item = doc.shots.find(source => source.id === (stableId || shotKey) || (!link && doc.mode === "original" && originalClipIdentity(source)?.key === shotKey));
     if (!item) throw new Error("当前脚本中找不到这条分镜的原稿。");
     originalText.value = [
       ["时长", item.duration + " 秒"], ["画面", item.description], ["景别", item.shotSize], ["摄影参数", item.lens],
@@ -637,7 +732,7 @@ async function addScene() {
 function removeSceneReason(group: BoardScene) {
   if (workBusy.value || loading.value) return "请等作品载入或切换完成";
   if (adoptingVersion.value) return "请等视频采用完成再删除";
-  if (group.shots.some(hasPendingShotMedia)) return "请等场景中的生成任务结束再删除";
+  if (group.shots.some(shotBusy)) return "请等场景中的生成任务结束再删除";
 }
 async function removeScene(group: BoardScene) {
   const currentEpisode = episode.value;
@@ -680,14 +775,14 @@ async function addShot(item:BoardScene, at:number) {
 async function removeShot() {
   const group = scene.value;
   const current = shot.value;
-  if (!group || !current || hasPendingShotMedia(current)) return;
+  if (!group || !current || shotBusy(current)) return;
 
   const confirmed = await ElMessageBox.confirm(
     `要删除「${current.name}」吗？该分镜及其生成记录将从作品中移除。`,
     "删除分镜",
     { type: "warning", confirmButtonText: "删除", cancelButtonText: "取消", closeOnClickModal: false },
   ).then(() => true, () => false);
-  if (!confirmed || scene.value !== group || shot.value !== current || hasPendingShotMedia(current)) return;
+  if (!confirmed || scene.value !== group || shot.value !== current || shotBusy(current)) return;
 
   const index = group.shots.indexOf(current);
   if (index < 0) return;
@@ -698,7 +793,7 @@ async function removeShot() {
 }
 async function restoreMergedShot() {
   const current = shot.value, group = scene.value;
-  if (!current || !group || workControlsDisabled.value) return;
+  if (!current || !group || mergeDisabled.value || shotBusy(current)) return;
   const plan = planShotRestore(current);
   if (!plan) return;
   const restored = [...plan.shots];
@@ -709,7 +804,7 @@ async function restoreMergedShot() {
       "拆回并保留合并镜", { confirmButtonText: "拆回并保留", cancelButtonText: "取消", closeOnClickModal: false },
     ).then(() => true, () => false);
     if (!confirmed || scene.value !== group || shot.value !== current) return;
-    if (workControlsDisabled.value || hasPendingShotMedia(current) || JSON.stringify(current) !== baseline) {
+    if (mergeDisabled.value || shotBusy(current) || JSON.stringify(current) !== baseline) {
       notice.value = "镜头或任务状态已变化，请重新确认拆回。";
       return;
     }
@@ -726,8 +821,8 @@ async function restoreMergedShot() {
 function applyShotMerge(id: string, sourceIds: string[], merged: BoardShot) {
   const group = scene.value;
   const index = group?.shots.findIndex(item => item.id === sourceIds[0]) ?? -1;
-  if (workControlsDisabled.value) {
-    notice.value = workActionWait.value || "请等作品切换完成再合并。";
+  if (mergeDisabled.value || group?.shots.some(item => sourceIds.includes(item.id) && shotBusy(item))) {
+    notice.value = "请等所选镜头的任务或作品切换完成再合并。";
     mergeOpen.value = false;
     return;
   }
@@ -747,7 +842,11 @@ function setDuration(event:Event) {
   if (!Number.isFinite(value) || value<=0 || value>120) { input.value=String(shot.value.duration); notice.value="时长应大于 0 秒且不超过 120 秒。"; return; }
   shot.value.duration=value;
 }
-function applyImport({ scenes, assets, assetCatalog, script }: BoardImport, update?: ReturnType<typeof planScriptUpdate>) {
+function applyImport(draft: BoardImport, update?: ReturnType<typeof planScriptUpdate>) {
+  commitImport(draft, update);
+  void persist().catch(fail);
+}
+function commitImport({ scenes, assets, assetCatalog, script }: BoardImport, update?: ReturnType<typeof planScriptUpdate>) {
   const work=project.value, ep=episode.value;
   if (!work || !ep || !scenes.length) return;
   work.assets.push(...assets);
@@ -760,7 +859,6 @@ function applyImport({ scenes, assets, assetCatalog, script }: BoardImport, upda
   importOpen.value = false;
   const count = scenes.reduce((sum, scene) => sum + scene.shots.length, 0);
   notice.value = update ? `已应用脚本：新增 ${update.added} 镜，更新 ${update.updated} 镜，资产中心新增 ${script?.addedAssets ?? 0} 项。` : `已导入 ${scenes.length} 场、${count} 条分镜。`;
-  void persist().catch(fail);
 }
 onMounted(async () => {
   try {
@@ -770,13 +868,13 @@ onMounted(async () => {
   finally { boardLoaded.value = true; }
 });
 function beforeUnload(event: BeforeUnloadEvent) {
-  if (!pending.value && !saving.value) return;
+  if (!pending.value && !saving.value && !workActionWait.value) return;
   event.preventDefault();
   event.returnValue = "";
 }
 onMounted(()=>window.addEventListener("beforeunload",beforeUnload));
-onScopeDispose(()=>{ referenceRequest.value?.abort(); clearTimeout(timer); window.removeEventListener("beforeunload",beforeUnload); });
-defineExpose({flushSave,selectableMedia,handbookWork:project,workTitle:computed(()=>project.value?.title),openAgent,closeAgent:()=>{boardAgent.visible.value=false;}});
+onScopeDispose(()=>{ clearTimeout(timer); window.removeEventListener("beforeunload",beforeUnload); });
+defineExpose({flushSave,boardLoaded,importWritingAssets,writingBoardOptions,importWritingShots,multipleWorks:computed(()=>works.value.length>1),selectableMedia,handbookWork:project,workTitle:computed(()=>project.value?.title),openAgent,closeAgent:()=>{boardAgent.visible.value=false;}});
 </script>
 <style scoped lang="scss">
 .originalClipText { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 65vh; overflow: auto; font: inherit; line-height: 1.65; }

@@ -10,7 +10,8 @@ export const modes = {
   adapt: { label: "创意改编", tip: "允许重排场次、改变冲突与转折。保留指定的故事核心，在概述中说明重大改动。" },
 };
 export type StudioMode = keyof typeof modes;
-export type StudioGenerate = (prompt: string, system: string, signal: AbortSignal, actorIds: string[]) => Promise<string>;
+export type StudioTask = { controller: AbortController; mode: StudioMode; instruction: string; actorIds: string[]; saving: boolean };
+export type StudioGenerate = (episode: ScriptEpisode, mode: StudioMode, instruction: string, actorIds: string[]) => Promise<void>;
 
 const name = z.string().trim().min(1).max(120);
 const note = z.string().trim().min(1).max(4000);

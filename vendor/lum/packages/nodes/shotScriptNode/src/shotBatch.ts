@@ -41,7 +41,7 @@ export function frameAssets(shot: Shot, assets: ShotAsset[], frame: GridFrame) {
 
 export function pictureLimit(model?: NodeMediaModel) {
   if (!model?.mode?.length) return 10;
-  return Math.min(10, maxImageReferences(model) || (model.mode.includes("singleImage") ? 1 : 0));
+  return Math.min(10, maxImageReferences(model));
 }
 
 export function batchSeconds(requested: number, model?: NodeMediaModel) {

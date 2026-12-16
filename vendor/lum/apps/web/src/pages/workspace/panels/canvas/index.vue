@@ -218,6 +218,8 @@ import workflowDialog from "./components/workflowDialog.vue";
 import nodeSearch from "./components/nodeSearch.vue";
 import { finishGroupDrag, fitGroupBounds, getSelectionTree } from "./selectionNodes";
 import type { NodeOutput } from "@lum/nodes-scaffold/values";
+import type { WritingScriptContext } from "@lum/node-shot-script/shotData";
+import type { WritingSyncHandler, WritingSyncSummary } from "@lum/node-shot-script/writingSync";
 import { validateConnection, type NodeConnectionFeedback, type NodeHandle } from "@lum/nodes-scaffold/connection";
 import { assertNodesRemovable, setNodeRemovalGuard, useNodeEvent } from "@lum/nodes-scaffold/nodeEvent";
 import { enhancementOccupiesSlot, enhancementPlanHasDependents } from "@lum/node-shared/videoEnhancement";
@@ -319,6 +321,11 @@ const reloadingCanvas = ref(false);
 const documentObservers = new Set<() => void>();
 onScopeDispose(() => { for (const release of documentObservers) release(); });
 provide("nodeDocument", nodeDocument);
+const writingSyncHandlers = new Map<string, WritingSyncHandler>();
+provide("registerWritingSync", (nodeId: string, sync: WritingSyncHandler) => {
+  writingSyncHandlers.set(nodeId, sync);
+  return () => { if (writingSyncHandlers.get(nodeId) === sync) writingSyncHandlers.delete(nodeId); };
+});
 let dragCopy: ReturnType<InstanceType<typeof selectionToolbar>["startDragCopy"]>;
 flow.onNodeDragStart(({ event, nodes }) => {
   dragCopy = undefined;
@@ -468,16 +475,22 @@ function getCanvasContext() {
 const canvasReady = computed(() => !!canvasId.value && !nodeListLoading.value && nodeLoads.size === 0);
 watch([() => props.active, () => props.settingsVisible, canvasId, () => project.value?.directory], () => { feedbackActive.value = false; }, { flush: "sync" });
 let importingMaterials = false;
-async function sendWritingChapter(chapter: { id: string; title: string; text: string }) {
+type ChapterSubmission = { id: string; title: string; text: string; context?: Omit<WritingScriptContext, "sourceId"> };
+function writingScriptId(chapterId: string) {
+  const key = `clip:manuscript:canvas:${chapterId}:script`;
+  return flow.getNodes.value.find(node => node.id.startsWith("writing-") && node.type === "remote-shotScriptNode" &&
+    node.data.writingSource?.key === key)?.id;
+}
+async function sendWritingChapter(chapter: ChapterSubmission) {
   if (!props.active || !project.value?.directory) throw new Error("请先打开目标工作流");
   if (!/^[\w-]{1,128}$/.test(chapter.id) || !chapter.title.trim() || !chapter.text.trim()) throw new Error("请先填写章节标题和正文");
   if (chapter.text.length > 100000) throw new Error("每次最多送入 10 万个字符，请分章后重试");
   if (!availableNodes.value.some(node => node.type === "remote-shotScriptNode")) throw new Error("请先启用「脚本」节点插件");
   // 与写作端整稿的分段键区分。整章只绑定当前画布内的一对节点，复制出的副本不参与同步。
   const sourceKey = `clip:manuscript:canvas:${chapter.id}`;
-  return importWritingMaterials([{ sourceKey, key: `${sourceKey}:text`, kind: "text", label: chapter.title, text: chapter.text }], undefined, false, undefined, true);
+  return importWritingMaterials([{ sourceKey, key: `${sourceKey}:text`, kind: "text", label: chapter.title, text: chapter.text }], undefined, false, undefined, chapter);
 }
-async function importWritingMaterials(value: unknown, productionValue?: unknown, imagesOnly = false, scene?: WritingScene, sendToScript = false) {
+async function importWritingMaterials(value: unknown, productionValue?: unknown, imagesOnly = false, scene?: WritingScene, sendToScript?: ChapterSubmission) {
   if (importingMaterials || !canvasReady.value || savePaused) throw new Error("画布正在加载或保存，请稍后送入");
   const items = parseWritingMaterials(value);
   if (imagesOnly && items.some(item => item.kind !== "image")) throw new Error("剧情素材只能导入图片节点");
@@ -531,7 +544,8 @@ async function importWritingMaterials(value: unknown, productionValue?: unknown,
   for (const item of items) if (!availableNodes.value.some(node => node.type === `remote-${item.kind}Node`)) throw new Error("请先启用 Lum 基础文本与图片节点");
   const directory = project.value?.directory, target = canvasId.value, signal = canvasController.signal;
   const check = () => { signal.throwIfAborted(); if (!directory || project.value?.directory !== directory || target !== canvasId.value) throw new Error("画布已切换，请在目标画布重新送入"); };
-  const report = { created: 0, updated: 0, unchanged: 0, conflicts: [] as string[], warnings: [] as string[], canvasId: target };
+  const report = { created: 0, updated: 0, unchanged: 0, conflicts: [] as string[], warnings: [] as string[], canvasId: target,
+    script: undefined as { nodeId: string; summary: WritingSyncSummary } | undefined };
   let chapterPair: { textId: string; scriptId: string } | undefined;
   const arrangeNewProduction = !!production && !production.batchId && flow.getNodes.value.length === 0;
   importingMaterials = true;
@@ -623,10 +637,11 @@ async function importWritingMaterials(value: unknown, productionValue?: unknown,
         }
         const script = findNode(scriptId);
         if (script && script.type !== "remote-shotScriptNode") throw new Error("章节脚本标识冲突，请核对画布");
+        const writingContext = sendToScript.context ? { ...sendToScript.context, sourceId: textId } : undefined;
         if (!script) {
           addNodes({ id: scriptId, type: "remote-shotScriptNode",
             position: { x: startX + (report.created ? 500 : 0), y: startY },
-            data: { label: `${item.label} · 脚本`, writingSource: { sourceKey: item.sourceKey, key: scriptKey } },
+            data: { label: `${item.label} · 脚本`, writingSource: { sourceKey: item.sourceKey, key: scriptKey }, writingContext },
           });
           report.created++;
           await nextTick();
@@ -635,9 +650,6 @@ async function importWritingMaterials(value: unknown, productionValue?: unknown,
             return !node || nodeDocument.states.get(scriptId)?.error || (canvasReady.value && node.data.filePath && node.dimensions.width) ? true : undefined;
           }, AbortSignal.any([signal, AbortSignal.timeout(60000)]));
           check();
-        } else {
-          report.unchanged++;
-          if (report.updated && script.data.outputs?.text?.value) report.warnings.push("已保留原有分镜，请在脚本节点核对更新后的章节。");
         }
         const connection = { source: textId, sourceHandle: "text", target: scriptId, targetHandle: "in" };
         const edges = flow.getEdges.value;
@@ -647,6 +659,13 @@ async function importWritingMaterials(value: unknown, productionValue?: unknown,
             throw new Error("文本与脚本暂时无法连线，请等节点加载完成后重新送入");
           }
           addEdges({ id: crypto.randomUUID(), ...connection });
+        }
+        if (script) {
+          if (JSON.stringify(script.data.writingContext) !== JSON.stringify(writingContext)) {
+            script.data.writingContext = writingContext;
+            report.updated++;
+          } else report.unchanged++;
+          if (!sendToScript.id.startsWith("shooting-") && report.updated && script.data.outputs?.text?.value) report.warnings.push("已保留原有分镜，请在脚本节点核对更新后的章节和设定。");
         }
         return;
       }
@@ -823,6 +842,25 @@ async function importWritingMaterials(value: unknown, productionValue?: unknown,
     });
     await flushCanvasSave(); check();
     if (chapterPair) {
+      if (sendToScript?.id.startsWith("shooting-") && !report.conflicts.length) {
+        const { textId, scriptId } = chapterPair;
+        await nextTick();
+        check();
+        const sync = writingSyncHandlers.get(scriptId);
+        if (!sync || !findNode(scriptId)?.data.filePath || nodeDocument.states.get(scriptId)?.error) {
+          throw Error("脚本节点尚未就绪，请检查插件版本和加载状态后重新送入。");
+        }
+        if (writingScriptId(sendToScript.id) !== scriptId || !props.active) throw Error("目标脚本或画布已切换，请重新送入。");
+        const { summary } = await sync({
+          sourceId: sendToScript.id, textNodeId: textId, title: sendToScript.title,
+          text: sendToScript.text.replace(/^\uFEFF/, ""), assets: sendToScript.context?.assets,
+        }, signal);
+        check();
+        await flushCanvasSave();
+        check();
+        if (writingSyncHandlers.get(scriptId) !== sync) throw Error("脚本节点已切换，请核对最新内容。");
+        report.script = { nodeId: scriptId, summary };
+      }
       if (props.active) {
         const { textId, scriptId } = chapterPair;
         const focus = findNode(report.conflicts.length ? textId : scriptId);
@@ -1107,7 +1145,7 @@ async function verifySceneImage(request: {groupId: string; nodeId: string}, read
 }
 
 defineExpose({ adoptBoardVideo, captureGallery, openScriptSetup, adoptionContext, verifyAdoption, verifySceneImage, canvasId, canvasReady, getCanvasContext, importWritingMaterials, importStorySources, closePrevisEditors, addStageOutput, addMediaOutput, addNodeAtPointer, readDocumentNode, saveDocumentNode, mountDocumentNode, observeDocumentNode, prepareCanvasDelete, flushSave: flushCanvasSave, cancelSave: cancelCanvasSave,
-  addLibtvImport, sendWritingChapter,
+  addLibtvImport, sendWritingChapter, writingScriptId,
   openNodeSearch: () => nodeSearchRef.value?.open(),
   focusRelations,
   feedbackActive, toggleFeedback,
@@ -1450,7 +1488,7 @@ function setSaveSnapshot({ revision, encoding }: Pick<TextSnapshot, "revision" |
 
 function saveErrorMessage(error: unknown) {
   return axios.isAxiosError<{ message?: string }>(error)
-    ? error.response?.data.message || error.message : error instanceof Error ? error.message : "画布保存失败";
+    ? error.response?.data?.message || error.message : error instanceof Error ? error.message : "画布保存失败";
 }
 
 const saveCanvas = debounce((directory: string, fileName: string) => {
@@ -1474,7 +1512,7 @@ const saveCanvas = debounce((directory: string, fileName: string) => {
       canvasSaveError.value = "";
       if (revision === saveRevision) canvasDirty.value = false;
     } catch (error) {
-      const code = axios.isAxiosError<{ data?: { code?: string } }>(error) ? error.response?.data.data?.code : undefined;
+      const code = axios.isAxiosError<{ data?: { code?: string } }>(error) ? error.response?.data?.data?.code : undefined;
       snapshot.conflict = code === "ESTALE" || code === "ENOENT";
       if (snapshot !== saveSnapshot) return;
       saveConflict.value = snapshot.conflict;
@@ -1657,20 +1695,20 @@ watch(() => props.active, (active) => {
   resetCanvasKeys();
 }, { flush: "sync" });
 
-function flushCanvasSave(action?: () => Promise<void>): Promise<void> {
+function flushCanvasSave(action?: () => Promise<void>, reason?: "leave"): Promise<void> {
   // ACT: 完整保存及其文件操作串行执行，重命名暂停期间的显式保存也必须等待。
-  const next = flushing.then(() => saveCanvasState(action)).then(() => { canvasSaveError.value = ""; }, error => {
-    canvasSaveError.value = axios.isAxiosError<{ message?: string }>(error) ? error.response?.data.message || error.message : error instanceof Error ? error.message : "画布保存失败";
+  const next = flushing.then(() => saveCanvasState(action, reason)).then(() => { canvasSaveError.value = ""; }, error => {
+    canvasSaveError.value = saveErrorMessage(error);
     throw error;
   });
   flushing = next.catch(() => {});
   return next;
 }
 
-async function saveCanvasState(action?: () => Promise<void>) {
+async function saveCanvasState(action?: () => Promise<void>, reason?: "leave") {
   if (saveCancelled) throw new Error("画布保存已取消");
   if (saveConflict.value) throw saveError;
-  await Promise.all(flow.getNodes.value.map((node) => useNodeEvent(node.id, flow).emit("save")));
+  await Promise.all(flow.getNodes.value.map((node) => useNodeEvent(node.id, flow).emit("save", reason)));
   await nextTick();
   if (saveCancelled) throw new Error("画布保存已取消");
   if (saveError && project.value?.directory && canvasId.value) saveCanvas(project.value.directory, canvasId.value);
@@ -1688,7 +1726,7 @@ async function saveCanvasState(action?: () => Promise<void>) {
       await saving;
       if (saveError) throw saveError;
       // 画布写入期间节点可能完成生成，等新增落盘后重新保存变化。
-      await Promise.all(flow.getNodes.value.map((node) => useNodeEvent(node.id, flow).emit("save")));
+      await Promise.all(flow.getNodes.value.map((node) => useNodeEvent(node.id, flow).emit("save", reason)));
       await nextTick();
     } while (revision !== saveRevision);
     if (saveCancelled) throw new Error("画布保存已取消");
@@ -1707,6 +1745,10 @@ function cancelCanvasSave() {
   savePaused = true;
   changedWhilePaused = false;
   saveCanvas.cancel();
+}
+function canPasteOnCanvas() {
+  return props.active && !props.settingsVisible && !!project.value?.directory && canvasReady.value
+    && !savePaused && !saveCancelled && !saveConflict.value && !reloadingCanvas.value;
 }
 function canUseCanvasClipboard(event: Event) {
   const target = event.target;
@@ -1779,7 +1821,7 @@ async function copySelectedNodes() {
 }
 
 async function pasteNode(event: ClipboardEvent) {
-  if (!canUseCanvasClipboard(event)) return;
+  if (!canUseCanvasClipboard(event) || !canPasteOnCanvas()) return;
   const text = event.clipboardData?.getData("text/plain") ?? "";
   if (nodeClipboardCommand.test(text)) {
     event.preventDefault();
@@ -1791,7 +1833,7 @@ async function pasteNode(event: ClipboardEvent) {
   if (files.length || text.trim()) event.preventDefault();
   // ACT: 部分 WebView 不向 paste 事件暴露剪贴板文件，桌面端回退到原生剪贴板读取。
   if (!files.length && actualPlatform.isDesktop) files = await readClipboardFiles().catch(() => []);
-  if (canvasSignal.aborted) return;
+  if (canvasSignal.aborted || !canPasteOnCanvas()) return;
   if (!files.length && text.trim()) files = [new File([text], "粘贴文本.txt", { type: "text/plain" })];
   if (!files.length) return;
   event.preventDefault();
@@ -1827,13 +1869,13 @@ async function importCanvasContent(files: File[], position: { x: number; y: numb
 }
 
 async function pasteClipboardNode(position: { x: number; y: number }, command?: string) {
-  if (!props.active || !canvasId.value || !project.value?.directory) return false;
+  if (!canPasteOnCanvas() || !project.value?.directory) return false;
   const canvasSignal = canvasController.signal;
   try {
     const directory = project.value.directory;
     const text = command ?? (await readClipboardText());
     const snapshot = await readClipboardNodes(text, directory);
-    if (canvasSignal.aborted) return false;
+    if (canvasSignal.aborted || !canPasteOnCanvas()) return false;
     if (snapshot) {
       if (snapshot.nodes.some(node => node.type !== "canvasGroup" && !availableNodes.value.some(item => item.type === node.type))) {
         throw new Error("请先安装并启用对应的节点插件");
@@ -1852,7 +1894,7 @@ async function pasteClipboardNode(position: { x: number; y: number }, command?: 
       if (text.trim()) return [];
       throw error;
     });
-    if (canvasSignal.aborted) return false;
+    if (canvasSignal.aborted || !canPasteOnCanvas()) return false;
     if (!files.length && text.trim()) files.push(new File([text], "粘贴文本.txt", { type: "text/plain" }));
     if (!files.length) throw new Error("剪贴板中没有可粘贴的节点、文本、图片、视频或音频");
     return await importCanvasContent(files, position);
@@ -2004,7 +2046,7 @@ function refreshInstalled(event: WindowEventMap["lum:plugin-installed"]) {
 const refreshNodeConfig = () => { void loadRemoteNodes(); };
 
 function warnUnsavedCanvas(event: BeforeUnloadEvent) {
-  if (!canvasDirty.value || saveCancelled) return;
+  if (saveCancelled || (!canvasDirty.value && !Array.from(nodeDocument.states.values()).some(state => state.dirty))) return;
   event.preventDefault();
   event.returnValue = "";
 }

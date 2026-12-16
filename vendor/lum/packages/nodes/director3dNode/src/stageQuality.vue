@@ -45,7 +45,7 @@ const profiles = [
 ] as const;
 const description = computed(() => ({
   basic: "沿用场景原有简模，快速确认走位和运镜。",
-  detail: "突出体态、服装和动作轮廓。已绑定的角色模型以白模显示。",
+  detail: "布景与角色以白模显示，柔光和环境遮蔽突出层次。可选薄雾区分远近。",
   cinema: "保留衣装配色和角色材质。选中人物可绑定资产图与骨骼 GLB。",
 })[settings.value.profile]);
 const limit = computed(() => settings.value.profile === "basic" ? 1920 : 3840);

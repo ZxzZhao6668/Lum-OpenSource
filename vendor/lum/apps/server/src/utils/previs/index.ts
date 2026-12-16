@@ -1,4 +1,5 @@
 import { isStageBake, stageBakeSignature, stageBakeMotionSignature, withStageBake, canBakeObject, type StageBake } from "@lum/node-shared/stageBake";
+import { stageMeshCost, stageMeshLimits } from "@lum/node-shared/stageMesh";
 import { mkdir, readFile, readdir, stat, writeAtomic } from "@lum/file";
 import { readStageRig } from "@lum/node-shared/stageRig";
 import { createHash } from "node:crypto";
@@ -93,6 +94,16 @@ export async function saveSettings(blenderPath: string) {
   conf.set("settings", { ...conf.get("settings", {}), previs: { blenderPath } });
   return settings();
 }
+async function readRenderJson(directory: string, nodeId: string, jobId: string, file: "snapshot.json" | "bake.json") {
+  const { path } = await resolveWorkspacePath(directory, `${relativeFolder(nodeId,jobId)}/${file}`);
+  const maxBytes = (file === "bake.json" ? 48 : 100) * 1024 * 1024;
+  const info = await stat(path);
+  if (!info.isFile() || info.size > maxBytes) throw new Error("预演数据文件超限或不是普通文件");
+  const bytes = await readFile(path);
+  if (bytes.byteLength > maxBytes) throw new Error("预演数据文件超过读取上限");
+  return JSON.parse(bytes.toString("utf8"));
+}
+
 async function run(active: Active) {
   const { job, folder, controller } = active;
   try {
@@ -108,8 +119,8 @@ async function run(active: Active) {
     });
     controller.signal.throwIfAborted(); job.progress = .92; await save(active);
     if (job.kind === "bake") {
-      const input = JSON.parse(await readFile(join(folder,"snapshot.json"),"utf8"));
-      const objects = JSON.parse(await readFile(join(folder,"bake.json"),"utf8"));
+      const input = await readRenderJson(active.directory, active.nodeId, job.jobId, "snapshot.json");
+      const objects = await readRenderJson(active.directory, active.nodeId, job.jobId, "bake.json");
       const result: StageBake = { ...input.bake, enabled: true, strength: .65, signature: stageBakeSignature(input.scene), motionSignature: stageBakeMotionSignature(input.scene,input.plan.tracks), objects };
       if (!isStageBake(result) || result.objects.some(entry => !input.scene.objectList.some((object: any) => object.threeJsonId === entry.objectId && canBakeObject(object)))) throw new Error("烘焙结果无效，原模型保持不变");
       await writeAtomic(join(folder,"bake.json"),JSON.stringify(result));
@@ -138,6 +149,8 @@ export async function submit(req: Request, body: unknown) {
   const input = z.strictObject(submitFields).parse(body);
   if (input.bake) {
     if (!input.scene.objectList.some(canBakeObject)) throw Object.assign(new Error("人物不参与烘焙；请先添加场景或道具"),{status:400});
+    const triangles = input.scene.objectList.filter(canBakeObject).reduce((sum, item) => sum + (item.meshParts ? stageMeshCost(item.meshParts).triangles : 0), 0);
+    if (triangles > stageMeshLimits.bakeTriangles) throw Object.assign(new Error("离线 AO 烘焙最多 24 万三角面，请减少布景或直接使用精细白模实时遮蔽"), { status: 400 });
     if (input.scene.studio) delete input.scene.studio.bake;
   } else {
     const bake = input.scene.studio?.bake;
@@ -162,13 +175,13 @@ export async function submit(req: Request, body: unknown) {
   const jobId = input.requestId ?? crypto.randomUUID();
   const key = jobKey(directory, input.nodeId, jobId);
   if (input.frameTime !== undefined && input.frameTime > input.plan.duration) throw Object.assign(new Error("校验时间超过场景时长"), { status: 400 });
-  const signature = JSON.stringify({ ...input, directory });
+  const signature = createHash("sha256").update(JSON.stringify({ ...input, directory })).digest("hex");
   const pending = submissions.get(key);
   if (pending) { if (pending.signature !== signature) throw Object.assign(new Error("提交标识已用于不同请求"), { status: 409 }); return pending.task; }
   const task = (async () => {
     try {
       const previous = await lookup(req, { directory, nodeId: input.nodeId, jobId });
-      const saved = JSON.parse(await readFile(join(previous.folder, "snapshot.json"), "utf8"));
+      const saved = await readRenderJson(directory, input.nodeId, jobId, "snapshot.json");
       if (JSON.stringify(saved.direction) !== JSON.stringify(input.direction) || JSON.stringify(saved.bake) !== JSON.stringify(input.bake) || saved.revision !== input.revision || JSON.stringify(saved.scene) !== JSON.stringify(input.scene) || JSON.stringify(saved.plan) !== JSON.stringify(input.plan) || saved.frameTime !== input.frameTime || saved.width !== (input.width ?? 960) || saved.height !== (input.height ?? 540) || saved.fps !== (input.fps ?? 24)) throw Object.assign(new Error("提交标识已用于不同的场景版本"), { status: 409 });
       return { ...previous.job };
     } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }

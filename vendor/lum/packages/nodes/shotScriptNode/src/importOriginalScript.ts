@@ -1,11 +1,12 @@
 import { createShot, createShotDocument, normalizeShot, originalShotMaxDuration } from "./shotData";
 import { mixedAudio, originalDialogue, originalField } from "./originalField";
-import { bodyTiming, headingText, originalClockHeading, originalSceneBlock, originalSceneTitle, originalShotHeading, seconds, sectionHeader, shotTiming, timeValue } from "./originalLayout";
+import { bodyTiming, headingText, originalClockHeading, originalSceneBlock, originalSceneTitle, originalShotHeading, originalTimecodeHeading, seconds, sectionHeader, shotTiming, timeValue } from "./originalLayout";
 import { originalTable } from "./originalTable";
 import { originalAssetCatalog, originalAssetNames } from "./originalAssetCatalog";
+import { originalClip, originalDirection, technicalColumns } from "./originalAnalysis";
 
 export { originalDialogue } from "./originalField";
-export { clipHeader, headingText, originalClockHeading, originalSceneBlock, originalShotHeading, sectionHeader } from "./originalLayout";
+export { clipHeader, headingText, originalClockHeading, originalSceneBlock, originalShotHeading, originalTimecodeHeading, sectionHeader } from "./originalLayout";
 
 const divider = /^(?:={3,}|-{3,}|\*{3,})$/;
 const isBlank = (line: string) => !line.trim() || divider.test(line.trim());
@@ -28,6 +29,8 @@ export function importOriginalScript(source: string, name: string, options?: { o
   const text = source.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
   const lines = (originalTable(text) ?? text).split("\n");
   const numbered = lines.some(line => originalShotHeading(line));
+  const timecodeOnly = !numbered && !lines.some(line => originalClockHeading(line));
+  let origin = 0;
   const starts: { row: number; number: number; tail: string; scene?: string }[] = [];
   let currentScene: string | undefined;
   for (const [row, line] of lines.entries()) {
@@ -36,12 +39,16 @@ export function importOriginalScript(source: string, name: string, options?: { o
       const heading = originalShotHeading(line);
       if (heading) starts.push({ row, ...heading, scene: currentScene });
     } else {
-      const clock = originalClockHeading(line);
-      if (clock) starts.push({ row, number: starts.length + 1, tail: clock.range, scene: currentScene });
-      else if (/^\[\s*\d+[:：]\d+/.test(headingText(line))) throw Error("分镜时码标题格式有误：" + line.trim());
+      const clock = timecodeOnly ? originalTimecodeHeading(line) : originalClockHeading(line);
+      if (clock) {
+        if (timecodeOnly && !starts.length) origin = clock.from;
+        starts.push({ row, number: starts.length + 1, tail: clock.range, scene: currentScene });
+      } else if (/^\[\s*\d+[:：]\d+/.test(headingText(line)) || timecodeOnly && bodyTiming(line)?.[1] === "起止时间码") {
+        throw Error("分镜时码标题格式有误：" + line.trim());
+      }
     }
   }
-  if (!starts.length) throw Error("未找到镜号。请使用「镜头一」「第1镜」「SHOT 1」或「CLIP 01」等镜头标题，或提供含镜号列的分镜表格。");
+  if (!starts.length) throw Error("未找到镜号或起止时间码。请使用「第1镜」「SHOT 1」「CLIP 01」等镜头标题、逐镜起止时间码或含镜号列的分镜表格。");
   if (starts.length > 300) throw Error("一张镜头表最多容纳 300 个镜头");
   const catalog = originalAssetCatalog(lines.slice(0, starts[0]!.row));
   const intro = catalog.intro.filter(line => !divider.test(line.trim()));
@@ -60,7 +67,7 @@ export function importOriginalScript(source: string, name: string, options?: { o
     .map(line => line.replace(/^>\s*全局风格\s*[:：]\s*/, "")).join("\n").trim();
   if (result.style.length > 2000 || result.episodeTitle.length > 200) throw Error("片名或全局设定超过镜头表容量，请分卷导入");
 
-  let previousEnd = 0;
+  let previousEnd = origin;
   const defaulted: number[] = [];
   for (const [index, { row, number, tail, scene }] of starts.entries()) {
     const header = lines[row]!.trim();
@@ -78,6 +85,7 @@ export function importOriginalScript(source: string, name: string, options?: { o
     const timing = shotTiming(tail, body, sections.at(-1)?.to, previousEnd, shot.duration, tag);
     shot.duration = timing.duration;
     if (timing.defaulted) defaulted.push(number);
+    const hasCuts = !sections.length && body.some(line => /^(?:切镜时码|CUT_TIMECODES)$/i.test(originalField(line)?.name ?? ""));
     const visuals = [header], cameras: string[] = [], sounds: string[] = [], lights: string[] = [], firstFrame: string[] = [];
     const blocks = sections.length ? sections : [{ row: -1, from: 0, to: shot.duration, clockFrom: undefined, clockTo: undefined }];
     let last = 0;
@@ -95,7 +103,11 @@ export function importOriginalScript(source: string, name: string, options?: { o
       const segmentLines = body.slice(section.row + 1, blocks[i + 1]?.row ?? body.length);
       if (!segmentLines.some(line => !isBlank(line) && !bodyTiming(line))) throw Error(tag + " 缺少镜头正文" + (heading && "：" + heading));
       for (const line of segmentLines) {
-        if (!line.trim() || bodyTiming(line)) continue;
+        if (!line.trim()) continue;
+        if (bodyTiming(line)) {
+          if (hasCuts) visuals.push(line);
+          continue;
+        }
         const label = originalField(line);
         if (label) field = label.label;
         const content = label ? label.content : line.trim();
@@ -129,6 +141,20 @@ export function importOriginalScript(source: string, name: string, options?: { o
     if (scene) shot.originalScene = scene;
     const assetNames = originalAssetNames(body, catalog.assets, tag);
     if (assetNames.length) shot.originalAssets = assetNames;
+    if (hasCuts) {
+      // 无镜号的摘录可能不带全稿资产字典。编号留在原稿、镜头表与提示词中，不据此创建或绑定资产。
+      if (!timecodeOnly && !catalog.assets.size && body.some(line => /^(?:关联资产|ASSETS)\s*[:：].*(?:CHR|SCN|PRP)[-_]\d+/i.test(headingText(line)))) {
+        throw Error(tag + " 引用了资产编号，请在第一镜之前补充 [ASSETS_REF] 资产字典");
+      }
+      const clip = originalClip(shot, result.style, number);
+      Object.assign(shot, technicalColumns(clip));
+      shot.direction = originalDirection(clip);
+      const first = clip.sections[0]!;
+      shot.imagePrompt = [result.style, header, ...first.lines.slice(1).filter(line =>
+        !/混合音轨|声音|旁白|对白/.test(originalField(line)?.label ?? ""))].filter(Boolean).join("\n");
+      const scenes = result.assets.filter(asset => asset.kind === "scene" && assetNames.includes(asset.name));
+      if (!scene && scenes.length === 1) shot.originalScene = scenes[0]!.name;
+    }
     const stored = normalizeShot(shot, originalShotMaxDuration);
     if ((Object.keys(shot) as (keyof typeof shot)[]).some(key => JSON.stringify(stored[key]) !== JSON.stringify(shot[key]))) {
       throw Error(tag + " 的内容超过当前镜头表字段容量，导入会丢失原文，已停止");
@@ -136,19 +162,20 @@ export function importOriginalScript(source: string, name: string, options?: { o
     result.shots.push(shot);
   }
   const spec = intro.join("\n");
+  const elapsed = Math.round((previousEnd - origin) * 10) / 10;
   const count = /共\s*(\d+)\s*镜/.exec(spec), total = /总片长\s*[:：]\s*([\d.:：]+)\s*(分(?:钟)?)?(?:\s*(\d+(?:\.\d+)?)\s*秒)?/.exec(spec);
   if (count && Number(count[1]) !== result.shots.length) throw Error("原稿声明的镜数与实际镜头数量不符");
   if (total) {
     const length = total[2] ? Number(total[1]) * 60 + Number(total[3] ?? 0) : timeValue(total[1]!);
     if (!Number.isFinite(length)) throw Error("原稿声明的总片长格式有误：" + total[0]);
-    if (length !== previousEnd) throw Error("原稿声明的总片长与最后一镜的结束时间不符");
+    if (length !== elapsed) throw Error("原稿声明的总片长与实际镜头总时长不符");
   }
   for (const line of frontMatter) {
     const declared = /^(?:TOTAL_DURATION|DURATION_TARGET|总时长参考)\s*[:：]\s*(.*)$/i.exec(line.trim());
     if (!declared) continue;
     const parts = /^([^()（）]+?)(?:\s*[（(]([^()（）]+)[）)])?$/.exec(declared[1]!.trim());
     if (!parts || parts.slice(1).some(part => part !== undefined && !Number.isFinite(timeValue(part)))) throw Error("原稿声明的全片时长格式有误：" + line.trim());
-    if (parts.slice(1).some(part => part !== undefined && timeValue(part) !== previousEnd)) throw Error("原稿声明的全片时长与实际镜头总时长不符：" + line.trim());
+    if (parts.slice(1).some(part => part !== undefined && timeValue(part) !== elapsed)) throw Error("原稿声明的全片时长与实际镜头总时长不符：" + line.trim());
   }
   defaulted.forEach(number => options?.onDefaultDuration?.(number));
   return result;

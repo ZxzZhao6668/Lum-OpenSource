@@ -290,9 +290,9 @@ export function compilePrevisPlan(input: PrevisSnapshot): DirectorPlan {
 
 export function overrideInstanceId(shotId: string, objectId: string) { return `shot${shotId.slice(0,32)}_${objectId.slice(0,60)}`; }
 export function compilePrevisScene(snapshot: PrevisSnapshot): SceneDocument {
-  const scene = structuredClone(snapshot.scene);
-  for (const entry of snapshot.state.shotOverrides ?? []) if (snapshot.state.shots.some(shot => shot.id === entry.shotId)) scene.objectList.push({...structuredClone(entry.object), threeJsonId:overrideInstanceId(entry.shotId,entry.object.threeJsonId)});
-  return sceneSchema.parse(scene);
+  const objectList = [...snapshot.scene.objectList];
+  for (const entry of snapshot.state.shotOverrides ?? []) if (snapshot.state.shots.some(shot => shot.id === entry.shotId)) objectList.push({...entry.object, threeJsonId:overrideInstanceId(entry.shotId,entry.object.threeJsonId)});
+  return sceneSchema.parse({ ...snapshot.scene, objectList });
 }
 
 export function applyPrevisCameraPath(view: PrevisState["cameras"][number]["view"], path: PrevisState["paths"][number], time: number) {

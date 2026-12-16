@@ -2,7 +2,8 @@ import { computed, onScopeDispose, ref, watch } from "vue";
 import axios from "axios";
 import useWorkspaceFiles, { type TextSnapshot } from "@/lib/workspaceFiles";
 
-import { requestBook, writingHost, type ProjectChoice } from "./writingImport";
+import { requestBook, writingHost, type ArchivedChapter, type ProjectChoice } from "./writingImport";
+import { maxParts, type SplitDraft } from "./writingSplit";
 
 export type Chapter = { id: string; title: string; outline: string; text: string };
 export type Draft = Omit<Chapter, "id">;
@@ -10,20 +11,26 @@ const path = "writingDrafts.json";
 const maxBytes = 20 * 1024 ** 2;
 const createChapter = (draft: Draft): Chapter => ({ ...draft, id: crypto.randomUUID() });
 
-function decode(source: string): Chapter[] {
+type LocalArchive = Chapter & { at: number; position: number };
+function decode(source: string): { chapters: Chapter[]; archived: LocalArchive[] } {
   const book = JSON.parse(source);
   const ids = new Set<string>();
-  if (book?.version !== 1 || !Array.isArray(book.chapters) || !book.chapters.length) throw Error();
-  for (const row of book.chapters) {
+  if (![1, 2].includes(book?.version) || !Array.isArray(book.chapters) || !book.chapters.length) throw Error();
+  const archived = book.version === 1 ? [] : book.archived;
+  if (!Array.isArray(archived) || archived.some(row => !Number.isFinite(row?.at) || !Number.isSafeInteger(row.position)
+    || row.position < 0 || row.position >= book.chapters.length + archived.length)
+    || new Set(archived.map(row => row.position)).size !== archived.length) throw Error();
+  for (const row of [...book.chapters, ...archived]) {
     if (typeof row?.id !== "string" || !/^[a-f0-9-]{36}$/i.test(row.id) || ids.has(row.id)
       || typeof row.title !== "string" || typeof row.outline !== "string" || typeof row.text !== "string") throw Error();
     ids.add(row.id);
   }
-  return book.chapters;
+  return { chapters: book.chapters, archived };
 }
 
-function serialize(chapters: Chapter[]) {
-  const text = JSON.stringify({ version: 1, chapters });
+function serialize(chapters: Chapter[], archived: LocalArchive[]) {
+  // 旧版只保存可见分集。存在回收内容时使用新版本，防止旧版打开后丢掉回收站。
+  const text = JSON.stringify(archived.length ? { version: 2, chapters, archived } : { version: 1, chapters });
   if (new Blob([text]).size > maxBytes) throw Error("本项目稿件超过 20 MB，请缩短正文或分项目保存。");
   return text;
 }
@@ -32,6 +39,14 @@ export function useWritingProject(directory: string) {
   const files = useWorkspaceFiles(directory);
   const lifetime = new AbortController();
   const chapters = ref<Chapter[]>([]);
+  const archived = ref<ArchivedChapter[]>([]);
+  let localArchive: LocalArchive[] = [];
+  function originalPosition(index: number) {
+    for (const row of [...localArchive].sort((a,b) => a.position - b.position)) {
+      if (row.position <= index) index++;
+    }
+    return index;
+  }
   const currentId = ref("");
   const current = computed(() => chapters.value.find(row => row.id === currentId.value) ?? chapters.value[0]);
   const loading = ref(false), saving = ref(false), dirty = ref(false);
@@ -71,6 +86,7 @@ export function useWritingProject(directory: string) {
     savedRows.clear();
     for (const row of data.chapters) savedRows.set(row.id, { ...row });
     bookName.value = data.name;
+    archived.value = data.archived ?? [];
     remember(preference, data.projectId);
     accept(data.chapters, data.projectId);
   }
@@ -106,8 +122,11 @@ export function useWritingProject(directory: string) {
       const exists = (await files.list("", signal)).entries.some(item => item.name.toLowerCase() === path.toLowerCase());
       const next = exists ? await files.readTextSnapshot(path, { maxBytes, signal }) : undefined;
       signal.throwIfAborted();
-      const rows = next ? decode(next.text) : [createChapter({ title: "第 1 集", text: "", outline: "" })];
-      if (next?.revision !== snapshot?.revision || !chapters.value.length || dirty.value) accept(rows);
+      const book = next ? decode(next.text) : { chapters: [createChapter({ title: "第 1 集", text: "", outline: "" })], archived: [] };
+      if (next?.revision !== snapshot?.revision || !chapters.value.length || dirty.value) {
+        archived.value = localArchive = book.archived;
+        accept(book.chapters);
+      }
       problem.value = "";
       snapshot = next;
     } catch (error) {
@@ -122,7 +141,7 @@ export function useWritingProject(directory: string) {
     const added = drafts.map(createChapter);
     const empty = replaceBlank && !writingHost && !snapshot && !dirty.value && !saving.value && chapters.value.length === 1;
     const next = empty ? added : [...chapters.value, ...added];
-    if (!writingHost) serialize(next);
+    if (!writingHost) serialize(next, localArchive);
     chapters.value = next;
     currentId.value = added[0]!.id;
   }
@@ -144,7 +163,7 @@ export function useWritingProject(directory: string) {
             for (const row of changes) savedRows.set(row.id, row);
           }
         } else {
-          const text = serialize(chapters.value);
+          const text = serialize(chapters.value, localArchive);
           if (snapshot) {
             const revision = await files.writeTextSnapshot(path, text, snapshot);
             snapshot = { ...snapshot, revision, text };
@@ -172,6 +191,12 @@ export function useWritingProject(directory: string) {
     if (conflict.value) return Promise.reject(Error(problem.value));
     return pending = saveChanges().finally(() => { pending = undefined; });
   }
+  // 独立工作区的初始空白集也有 ID。首次保存设定或聊天时一并保存，避免重开后找不到所属集。
+  function ensureChapter() {
+    if (writingHost || snapshot || !current.value || dirty.value || loading.value || saving.value) return;
+    dirty.value = true;
+    timer = window.setTimeout(() => { void flushSave().catch(() => {}); }, 500);
+  }
   async function verifyChapter(row: Chapter) {
     await flushSave();
     const { signal } = lifetime;
@@ -184,6 +209,105 @@ export function useWritingProject(directory: string) {
       await load();
       throw Error(problem.value || "稿件已在其他窗口更新。请核对最新内容后重新送入。");
     }
+  }
+  async function splitChapter(row: Chapter, drafts: SplitDraft[]) {
+    if (loading.value || saving.value || pending || dirty.value || conflict.value || current.value !== row) {
+      throw Error("稿件已变动，请核对正文后重新拆分。");
+    }
+    if (drafts.length < 2 || drafts.length > maxParts || drafts.some(d => !d.title.trim() || d.title.length > 120 || !d.text.trim())
+      || drafts.map(d => d.text).join("") !== row.text) throw Error("拆分结果与原稿不符，请重新预览。");
+    const index = chapters.value.indexOf(row);
+    const parts = drafts.map((draft, i) => i ? createChapter({ ...draft, outline: "" }) : { ...row, ...draft });
+    const next = [...chapters.value.slice(0, index), ...parts, ...chapters.value.slice(index + 1)];
+    saving.value = true;
+    try {
+      if (writingHost) {
+        const result = await requestBook({ action: "split", token, chapterId: row.id,
+          parts: parts.map(({ id, title, text }) => ({ id, title, text })) }, lifetime.signal);
+        if (!result.saved || result.chapters?.length !== next.length || next.some((item, i) => {
+          const saved = result.chapters[i];
+          return !saved || saved.id !== item.id || saved.title !== item.title || saved.text !== item.text || saved.outline !== item.outline;
+        })) throw Object.assign(Error("未能核对拆分结果，请重新载入后检查目录。"), { name: "UnknownSplitStatus" });
+        for (const part of parts) savedRows.set(part.id, { ...part });
+      } else {
+        if (!snapshot) throw Error("请先保存正文后再拆分。");
+        const at = originalPosition(index);
+        const moved = localArchive.map(item => item.position > at ? { ...item, position: item.position + parts.length - 1 } : item);
+        const text = serialize(next, moved);
+        const revision = await files.writeTextSnapshot(path, text, snapshot);
+        snapshot = { ...snapshot, revision, text };
+        archived.value = localArchive = moved;
+      }
+      lifetime.signal.throwIfAborted();
+      // 已整批落盘，不经常规的尾部追加和防抖保存路径。
+      loading.value = true;
+      accept(next, bookId.value);
+    } catch (error) {
+      if (error instanceof Error && error.name === "UnknownSplitStatus") {
+        conflict.value = true;
+        problem.value = error.message;
+        throw error;
+      }
+      if ((error instanceof Error && error.name === "WritingConflict") || (axios.isAxiosError(error) && error.response?.status === 409)) {
+        conflict.value = true;
+        problem.value = "稿件已在其他窗口更新，请重新载入后再拆分。";
+        throw Error(problem.value);
+      }
+      throw error;
+    } finally {
+      loading.value = saving.value = false;
+    }
+  }
+  async function moveChapter(action: "archive" | "restore", id: string) {
+    if (loading.value || saving.value || pending || dirty.value || conflict.value) throw Error("请先保存或重新载入稿件。");
+    const removing = action === "archive";
+    const index = chapters.value.findIndex(row => row.id === id);
+    const inBin = archived.value.some(row => row.id === id);
+    if (removing ? index < 0 || inBin : index >= 0 || !inBin) throw Error("目录已变化，请重新核对分集。");
+    if (removing && chapters.value.length < 2) throw Error("请至少保留一集。");
+    saving.value = true;
+    try {
+      let next: Chapter[];
+      if (writingHost) {
+        const result = await requestBook({ action, token, chapterId: id }, lifetime.signal);
+        lifetime.signal.throwIfAborted();
+        if (!result.saved || !result.chapters?.length || !Array.isArray(result.archived)
+          || result.chapters.some(row => row.id === id) === removing || result.archived.some(row => row.id === id) !== removing) {
+          throw Object.assign(Error("未能核对回收站结果。"), { name: "WritingConflict" });
+        }
+        next = result.chapters;
+        archived.value = result.archived;
+        savedRows.clear();
+        for (const row of next) savedRows.set(row.id, { ...row });
+      } else {
+        if (!snapshot) throw Error("请先保存正文再操作。");
+        next = chapters.value.slice();
+        const moved = localArchive.filter(row => row.id !== id);
+        if (removing) {
+          const [removed] = next.splice(index, 1);
+          moved.unshift({ ...removed!, at: Date.now(), position: originalPosition(index) });
+        } else {
+          const item = localArchive.find(row => row.id === id)!;
+          const at = item.position - moved.filter(row => row.position < item.position).length;
+          next.splice(at, 0, { id, title: item.title, text: item.text, outline: item.outline });
+        }
+        const text = serialize(next, moved);
+        const revision = await files.writeTextSnapshot(path, text, snapshot);
+        snapshot = { ...snapshot, revision, text };
+        archived.value = localArchive = moved;
+      }
+      loading.value = true;
+      if (!removing) currentId.value = id;
+      else if (currentId.value === id) currentId.value = next[Math.min(index, next.length - 1)]!.id;
+      accept(next, bookId.value);
+    } catch (error) {
+      if ((error instanceof Error && error.name === "WritingConflict") || (axios.isAxiosError(error) && error.response?.status === 409)) {
+        conflict.value = true;
+        problem.value = "稿件或回收站状态已变化，请重新载入后核对分集。";
+        throw Error(problem.value);
+      }
+      throw error;
+    } finally { loading.value = saving.value = false; }
   }
   watch(chapters, () => {
     if (loading.value) return;
@@ -200,5 +324,5 @@ export function useWritingProject(directory: string) {
   }, { signal: lifetime.signal });
   onScopeDispose(() => { clearTimeout(timer); lifetime.abort(); });
   void load();
-  return { chapters, current, currentId, choosing, choices, choose, bookName, bookId, dirty, saving, loading, problem, conflict, append, flushSave, verifyChapter, load };
+  return { chapters, archived, moveChapter, current, currentId, choosing, choices, choose, bookName, bookId, dirty, saving, loading, problem, conflict, append, splitChapter, flushSave, verifyChapter, ensureChapter, load };
 }

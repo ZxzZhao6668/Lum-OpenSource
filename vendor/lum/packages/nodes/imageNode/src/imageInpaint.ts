@@ -24,7 +24,7 @@ export function useImageInpaint(generate?: (input: NodeImageRequest, signal: Abo
   const { id, node } = useNode();
   const { findNode } = useVueFlow();
   const files = useNodeFiles();
-  const ai = useNodeAi();
+  const ai = useNodeAi("局部重绘");
 
   return async function generateInpaint(input: NodeImageRequest, inpaint: ImageInpaint, signal: AbortSignal, recovered?: NodeImageResult[]): Promise<NodeImageResult[]> {
     signal.throwIfAborted();

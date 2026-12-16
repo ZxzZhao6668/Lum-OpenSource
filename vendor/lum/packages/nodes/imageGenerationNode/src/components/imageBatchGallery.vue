@@ -85,11 +85,14 @@ async function save() {
 .candidateGallery {
   position: absolute; right: 6px; bottom: 6px; z-index: 3;
   color: #fff; font-size: 11px; line-height: 1.3;
-  &.expanded { inset: 0; display: flex; flex-direction: column; padding: 6px; background: #202123; }
+  &.expanded { inset: 0; display: flex; flex-direction: column; padding: 6px; background: #202123; container-type: inline-size; }
   button { color: inherit; cursor: pointer; font: inherit; }
   button:disabled { cursor: default; }
   button:focus-visible, input:focus-visible { outline: 2px solid #b4e97c; outline-offset: -2px; }
-  .candidateGrid { display: grid; flex: 1; min-height: 0; grid-template-columns: repeat(2,minmax(0,1fr)); grid-auto-rows: minmax(0,1fr); gap: 4px; }
+  .candidateGrid { display: grid; flex: 1; min-height: 0; grid-template-columns: repeat(2,minmax(0,1fr)); grid-auto-rows: minmax(72px,1fr); gap: 4px; overflow-y: auto; }
+  @container (width < 160px) {
+    .candidateGrid { grid-template-columns: minmax(0,1fr); }
+  }
   .candidate { position: relative; container-type: inline-size; min-width: 0; min-height: 0; border-radius: 6px; overflow: hidden; border: 1px solid #535558; background: #171819;
     &.current { border-color: #b4e97c; }
     .useCandidate,.retryCandidate { display: grid; place-items: center; width: 100%; height: 100%; padding: 0; background: transparent; border: 0; }
@@ -104,7 +107,7 @@ async function save() {
       .assetCheck span { display: none; }
     }
   }
-  .galleryFooter { display: flex; justify-content: flex-end; gap: 4px; }
+  .galleryFooter { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; }
   &.expanded .galleryFooter { margin-top: 4px; }
   .pill { display: inline-flex; align-items: center; gap: 4px; padding: 3px 7px; background: #202123ef; border: 1px solid #ffffff45; border-radius: 7px; font-size: 11px; }
   &:not(.expanded) .toggle { box-shadow: 1px 2px 0 #57595b,2px 4px 0 #343537; }

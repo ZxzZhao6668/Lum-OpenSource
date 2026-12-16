@@ -2,7 +2,7 @@ import type { ShotDialogue } from "./shotData";
 
 // 只把明确的栏目名当作普通标签，否则「悟空：……」会被误认为新栏目。
 const fieldNames: [RegExp, string][] = [
-  [/^(?:AUDIO_DIALOGUE|声音与(?:台词|对白|对话)(?:描述)?|音效与对白)$/i, "混合音轨"],
+  [/^(?:AUDIO_DIALOGUE|声音与(?:台词|对白|对话|表演)(?:描述)?|音效与对白)$/i, "混合音轨"],
   [/^(?:VISUAL_PURPOSE|COMPOSITION_DETAIL|MICRO_EXPRESSION|ACTION_PHYSICS|构图与细节|微表情神态|动作与物理|画面(?:内容|描述|构图|与动作|体现了什么)?|视觉(?:描述|细节)?|动作(?:描述)?|内容|场景(?:描述)?|描述|visuals?|action|description|scene)$/i, "画面"],
   [/^(?:台词|对白|对话|dialog(?:ue)?s?)$/i, "对白"],
   [/^(?:旁白|画外音|独白|narration|voice[ -]?over|V\.?O\.?)$/i, "旁白"],
@@ -21,26 +21,27 @@ export function originalField(line: string) {
   if (!match) return;
   const name = match[1]!.trim();
   const label = fieldNames.find(([pattern]) => pattern.test(name))?.[1];
-  if (label || bracket) return { label: label ?? name, content: match[2]!.trim() };
+  if (label || bracket) return { name, label: label ?? name, content: match[2]!.trim() };
 }
 
-/** 混合音轨中只拆出明确标注说话人的引语。拟声词、语气说明等仍可在原稿中逐字查阅。 */
+/** 拆出明确标注说话人的引语，角色编号和表演提示跟随台词，避免混入环境声。 */
 export function mixedAudio(content: string) {
   const dialogues: { value: ShotDialogue; text: string }[] = [];
-  const sounds: string[] = [];
-  const speakers = /(?:\[?CHR-\d+\]?\s*)?([\p{L}\d·]{1,40})(?:[（(][^()（）\n]{1,160}[）)])?\s*[:：]\s*((?:“[^”\n]+”|「[^」\n]+」|"[^"\n]+")(?:[、\s]*(?:“[^”\n]+”|「[^」\n]+」|"[^"\n]+"))*)/giu;
+  const sounds: string[] = [], performance: string[] = [];
+  const speakers = /(?:\d{1,3}[:：]\d\d[:：]\d\d(?:\.\d+)?\s*)?(?:\[?CHR[-_]\d+\]?\s*)?([（(][^()（）\n]{1,160}[）)])?\s*@?([\p{L}\d·]{1,40})\s*([（(][^()（）\n]{1,160}[）)])?\s*[:：]\s*((?:“[^”\n]+”|「[^」\n]+」|"[^"\n]+")(?:[、\s]*(?:“[^”\n]+”|「[^」\n]+」|"[^"\n]+"))*)/giu;
   let end = 0;
   for (const match of content.matchAll(speakers)) {
     const sound = content.slice(end, match.index).trim().replace(/^[；;\s]+|[；;\s]+$/g, "");
     if (sound) sounds.push(sound);
-    const speaker = match[1]!;
+    const speaker = match[2]!;
+    if (match[1] || match[3]) performance.push(speaker + (match[1] ?? "") + (match[3] ?? ""));
     // 连续引语保留原标点，防止拆分或重连导致台词改变。
-    dialogues.push({ value: originalDialogue(speaker + "：" + match[2]!, /旁白|画外音/.test(speaker) ? "旁白" : "对白"), text: match[0] });
+    dialogues.push({ value: originalDialogue(speaker + "：" + match[4]!, /旁白|画外音/.test(speaker) ? "旁白" : "对白"), text: match[0].trim() });
     end = match.index + match[0].length;
   }
   const tail = content.slice(end).trim().replace(/^[；;\s]+/g, "");
   if (tail) sounds.push(tail);
-  return { dialogues, sound: sounds.join("；") };
+  return { dialogues, sound: sounds.join("；"), performance };
 }
 
 export function originalDialogue(content: string, label: string): ShotDialogue {

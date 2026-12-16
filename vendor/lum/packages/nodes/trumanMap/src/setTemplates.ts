@@ -1,9 +1,10 @@
 import { builtinAssets } from "./assetLibrary";
+import { addOpeningShot, ancientSets, type OpeningShot } from "./ancientSets";
 import { catalogAssets } from "./assetCatalog";
 import { getSceneLife } from "./lifeDocument";
 import type { PerformanceTrack } from "./performanceDocument";
 import { createOccupancy, measureAssetFootprint, rectFor, rectsOverlap, type Rect } from "./setDressing";
-import { worldSizeLimits } from "./terrainModel";
+import { getTerrainHeight, worldSizeLimits } from "./terrainModel";
 import type { SceneAsset, SceneDocument } from "./sceneDocument";
 type SceneView = SceneDocument["view"];
 
@@ -26,7 +27,8 @@ export type SetTemplate = {
   /** 以中心为原点的半宽、半深（米，含墙和群演），放置前检查是否出世界边界。 */
   half: [number, number];
   view: SceneView;
-  build: (run: Run) => Promise<void>;
+  build: (run: Run, ground?: (x: number, z: number) => number) => Promise<void>;
+  shot?: OpeningShot;
   /** 播放时沿这条线来回走动的路人：放胶囊人并给每人一条演绎路线，景一播就“活”起来。 */
   walkers?: Walkers | Walkers[];
   /** 播放时沿车道开过的车：build里用这个名字addAsset放好车，再按path直线开一趟（path含起点，path模式只走路线点之间的线）。 */
@@ -38,6 +40,7 @@ export type SetTemplate = {
 const view = (position: [number, number, number], target: [number, number, number], fov = 50): SceneView => ({ position: { x: position[0], y: position[1], z: position[2] }, target: { x: target[0], y: target[1], z: target[2] }, fov });
 
 export const setTemplates: SetTemplate[] = [
+  ...ancientSets,
   {
     milling: ["古街"],
     id: "ancientStreet", half: [18, 38], name: "古街集市", genre: "古装",
@@ -819,30 +822,37 @@ const pointKeys = new Set(["center", "target", "position", "faceToward"]);
 const pathKeys = new Set(["path", "points", "seatPoints"]);
 function shift<T>(value: T, dx: number, dz: number): T {
   const move = (point: unknown) => point && typeof point === "object" && "x" in point && "z" in point ? { ...point, x: (point as Vec).x + dx, z: (point as Vec).z + dz } : point;
-  return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([key, item]) => [key, pointKeys.has(key) ? move(item) : pathKeys.has(key) && Array.isArray(item) ? item.map(move) : item])) as T;
+  return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([key, item]) => {
+    if (key === "items" && Array.isArray(item)) return [key, item.map(entry => shift(entry, dx, dz))];
+    return [key, pointKeys.has(key) ? move(item) : pathKeys.has(key) && Array.isArray(item) ? item.map(move) : item];
+  })) as T;
 }
 
 /** 用给定的工具执行器搭模板（Agent的布景工具和一键布景共用）；at为景的中心。返回路人路线所需的信息。 */
-export async function runSetTemplate(template: SetTemplate, run: Run, at: Vec = { x: 0, z: 0 }, worldHalf = Infinity) {
+export async function runSetTemplate(template: SetTemplate, run: Run, at: Vec = { x: 0, z: 0 }, worldHalf = Infinity, terrain?: SceneDocument["terrain"]) {
   const [hx, hz] = template.half;
   if (Math.abs(at.x) + hx > worldHalf || Math.abs(at.z) + hz > worldHalf) throw new Error(`${template.name}占地约${hx * 2}×${hz * 2}米，放在(${at.x}, ${at.z})会超出世界边界（X/Z各±${worldHalf}米）；中心须在X ±${Math.max(0, worldHalf - hx)}、Z ±${Math.max(0, worldHalf - hz)}米以内`);
   const moved: Run = (tool, args) => run(tool, at.x || at.z ? shift(args, at.x, at.z) : args);
-  await template.build(moved);
-  return { view: { ...template.view, position: { ...template.view.position, x: template.view.position.x + at.x, z: template.view.position.z + at.z }, target: { ...template.view.target, x: template.view.target.x + at.x, z: template.view.target.z + at.z } } };
+  const ground = (x: number, z: number) => getTerrainHeight(terrain, x + at.x, z + at.z);
+  await template.build(moved, ground);
+  const { position, target } = template.view, lift = template.shot ? ground(position.x, position.z) : 0;
+  return { view: { ...template.view, position: { x: position.x + at.x, y: position.y + lift, z: position.z + at.z }, target: { x: target.x + at.x, y: target.y + lift, z: target.z + at.z } } };
 }
 
 /**
  * 整套景的陈设（建筑、家具、墙、地面）打成一个集合：世界→资产里一点选中整套，好挪好删（一键布景和Agent共用）。
  * 人物和有动线的物体（开过的车）一律不进集合——同一集合里只有一条动线生效，群演以后要分别走位。
  */
-export function groupSetObjects(template: SetTemplate, before: SceneDocument, after: SceneDocument, moving: ReadonlySet<string> = new Set()): SceneDocument {
+export function groupSetObjects(template: SetTemplate, before: SceneDocument, after: SceneDocument, view: SceneView, moving: ReadonlySet<string> = new Set()): SceneDocument {
   const existing = new Set(before.objects.map(object => object.id));
   const members = after.objects.filter(object => !existing.has(object.id) && !moving.has(object.id) && !/person/i.test(object.asset.shape ?? "")).map(object => object.id);
   if (!members.length) return after;
   const groups = after.objectGroups ?? [];
   let name = template.name;
   for (let index = 2; groups.some(group => group.name === name); index++) name = `${template.name} ${index}`;
-  return { ...after, objectGroups: [...groups, { id: `set-${template.id}-${crypto.randomUUID().slice(0, 8)}`, name, objectIds: members }] };
+  const grouped = { ...after, objectGroups: [...groups, { id: `set-${template.id}-${crypto.randomUUID().slice(0, 8)}`, name, objectIds: members }] };
+  if (!template.shot || before.objects.length || before.cameras?.length || before.shooting) return grouped;
+  return addOpeningShot(grouped, template, view);
 }
 
 /** 模板用到的素材都在内置目录里；调用方素材表没加载全时用它补齐。 */
@@ -881,7 +891,7 @@ export async function buildSetTemplate(template: SetTemplate, base: SceneDocumen
   const tools = new Map(draft.tools.map(tool => [tool.name, tool]));
   const run: Run = async (name, args) => {
     signal.throwIfAborted();
-    if (keepTime && name === "setTime") return {};
+    if ((keepTime || template.shot && base.time) && name === "setTime") return {};
     const tool = tools.get(name);
     if (!tool) throw new Error(`布景工具不存在：${name}`);
     const result = await tool.execute(args, signal) as unknown;
@@ -891,7 +901,7 @@ export async function buildSetTemplate(template: SetTemplate, base: SceneDocumen
   };
   // 默认日景，模板需要黄昏、夜戏时自己再设。
   await run("setTime", { hour: 10 });
-  const { view } = await runSetTemplate(template, run, at, getWorldHalf(base));
+  const { view } = await runSetTemplate(template, run, at, getWorldHalf(base), base.terrain);
   const tracks: PerformanceTrack[] = [];
   const groups = template.walkers ? Array.isArray(template.walkers) ? template.walkers : [template.walkers] : [];
   for (const group of groups) {
@@ -904,7 +914,7 @@ export async function buildSetTemplate(template: SetTemplate, base: SceneDocumen
   }
   // 背景群演挪步：站着的群演每三个挑一个，慢慢往旁边挪0.8到1.5米、停一会再挪回来，像实拍里背景演员换脚、侧身、让位；
   // 目标点压到桌椅墙体就换个方向，四个方向都不行就不动。最多20人，不抢主体的戏。
-  {
+  if (template.milling?.length) {
     const built = draft.getResult().document;
     const moving = new Set(tracks.map(track => track.objectId));
     const occupancy = createOccupancy({ ...built, objects: built.objects.filter(object => !/person/i.test(object.asset.shape ?? "")) });
@@ -937,7 +947,7 @@ export async function buildSetTemplate(template: SetTemplate, base: SceneDocumen
   }
   signal.throwIfAborted();
   const built = draft.getResult().document;
-  const document = groupSetObjects(template, base, built, new Set(tracks.map(track => track.objectId)));
+  const document = groupSetObjects(template, base, built, view, new Set(tracks.map(track => track.objectId)));
   if (!tracks.length) return { ...document, view };
   const life = getSceneLife(base.life);
   // 时间轴整理：路人、挪步群演、行车各收进一个默认折叠的分组，时间轴上只露出几行，要改哪条再展开。
@@ -965,6 +975,8 @@ function walkerTrack(id: string, objectId: string, position: { x: number; z: num
 // ACT: 按剧本挑景：先看场次标题（前三行里不带冒号的行，或“场景：…”），再看前十行动作说明，按地点关键词挑一套整套景；
 // 街、巷这种古今都有的地点，按台词里的称呼（客官、公子、本官……）判断古装还是现代。夜里的古街用夜市。
 const placeRules: [RegExp, string][] = [
+  [/云雾悬楼|吊脚楼|悬楼|山城古镇|山间古镇|山中古镇|古镇山城/, "mistTown"],
+  [/石板古街|古街石板|古镇老街|古街小巷|古镇小巷|青石板巷/, "stoneLane"],
   [/(酒店|宾馆|旅馆|客房)的?(走廊|过道|楼道)/, "hotelCorridor"], [/总裁|董事长|老板办公室|CEO/i, "ceoOffice"], [/酒店|宾馆|旅馆|套房/, "hotelRoom"], [/KTV|K歌|唱歌|唱K/i, "ktv"], [/包间|包厢|饭局|酒席|宴请|聚餐/, "privateDining"], [/卧室|睡房|床上|床边/, "bedroom"], [/厨房|灶台|做饭|炒菜/, "kitchen"], [/手术室|手术台|做手术|开刀/, "operatingRoom"], [/八十年代|七十年代|九十年代|筒子楼|年代剧/, "eightiesHome"],
   [/客房|上房|天字号|厢房/, "innRoom"], [/客栈|酒楼|酒肆|饭庄|驿站/, "inn"], [/喜堂|拜堂|拜天地|成亲|大婚/, "weddingHall"], [/灵堂|守灵|吊唁|丧事|出殡|灵柩|灵前/, "mourningHall"],
   [/书院|学堂|私塾|讲学|先生讲课/, "academy"], [/和室|榻榻米|日式|茶道/, "tatamiRoom"], [/御书房|御案|批奏折/, "imperialStudy"], [/书房|书斋|书案/, "study"], [/茶馆|说书|茶楼/, "teahouse"], [/药铺|医馆|药堂|郎中|抓药/, "apothecary"], [/理发|剃头|发廊|美发/, "barberShop"], [/后台|化妆间|戏班/, "backstage"], [/练功房|镖局|武馆|梅花桩|练武|比武/, "martialHall"], [/古墓|墓室|地宫|盗墓|陵墓|石棺/, "tomb"], [/督军|大帅|帅府|司令府/, "warlordParlor"], [/银行|钱庄|取钱|存钱|金库|营业厅/, "bankHall"], [/报馆|报社|编辑部|排字房|印刷厂/, "newspaperOffice"], [/舞厅|百乐门|舞池|歌女|夜总会/, "ballroom"], [/停车场|车库|地库/, "parkingGarage"], [/楼梯间|楼梯口|楼道|单元楼/, "stairwell"], [/演播室|直播间|播音|主播台|新闻台/, "newsStudio"], [/健身房|跑步机|健身|私教/, "gym"], [/指挥中心|指挥部|作战室|监控室|调度/, "commandCenter"], [/被翻|翻乱|现场勘查|案发现场|出租屋/, "ransackedRoom"], [/照相馆|拍照|合影|照相/, "photoStudio"], [/青楼|花楼|妓院|花厅|勾栏|花魁/, "brothelHall"], [/寝殿|寝宫|娘娘|贵妃|后妃|凤榻/, "consortChamber"], [/闺房|绣楼|梳妆/, "boudoir"], [/民国咖啡|旧上海咖啡|租界咖啡|咖啡厅.*民国|民国.*咖啡/, "minguoCafe"], [/民国|上海滩|公馆|洋房/, "shanghaiParlor"], [/夜市|灯会/, "nightMarket"], [/四合院|院子|府邸|宅院|庭院|府中|府上|后院/, "courtyard"],

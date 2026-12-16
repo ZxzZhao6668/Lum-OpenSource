@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./sceneStage": "./src/sceneStage.ts",
     "./mediaUpload": "./src/components/mediaUpload.vue",
     "./mediaPanel": "./src/components/mediaPanel.vue",
     "./mediaUpgrade": "./src/components/mediaUpgrade.vue",

@@ -52,7 +52,7 @@ export default Router().post("/", validateFields(inputSchema.shape), async (req,
     }
     if (!canvas?.id.trim()) throw Object.assign(new Error("请在当前画布中选择 Codex 模型"), { status: 400 });
     if (options.attachments?.length || options.resendFrom || options.streamingBehavior || options.expectedRunId) {
-      throw Object.assign(new Error("Codex 画布对话支持发送文字和当前画布的节点引用"), { status: 400 });
+      throw Object.assign(new Error("Codex 画布对话仅接受文字、图片、视频抽帧和当前画布引用。请重新发起对话请求。"), { status: 400 });
     }
     if (options.codexContext?.images.length) await validateCodexFrames(options.codexContext.images);
   }

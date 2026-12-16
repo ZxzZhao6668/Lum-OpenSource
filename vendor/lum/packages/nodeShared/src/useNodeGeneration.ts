@@ -24,10 +24,17 @@ export type NodeGenerationTask = {
   applied?: boolean;
 };
 
+export type CodexImageActivity = {
+  stage: NonNullable<NodeMediaTaskStatus["codexImageProgress"]>["stage"] | "checking" | "unknown";
+  startedAt?: number;
+  delayed?: boolean;
+};
+
 export type NodeSubmissionNotice = {
   kind: "pending" | "accepted" | "success" | "warning";
   text: string;
   taskId?: string;
+  codex?: CodexImageActivity;
 };
 
 type GenerationOptions = {
@@ -77,9 +84,18 @@ export function useNodeGeneration(outputs: Readonly<Ref<NodeOutputs>>, cancel: (
   const generating = computed(() => status.value === "running");
   const pendingRecovery = computed(() => !generating.value && needsRecovery());
   const noticeTaskId = ref("");
+  // 进度只在当前任务内使用。轮询和计时不触发画布存盘。
+  const codexActivity = ref<CodexImageActivity>();
+  const codexLabels = {
+    preparing: "正在准备素材", connecting: "正在连接 Codex", generating: "正在生成图片",
+    saving: "正在保存图片", checking: "正在核对原任务", waiting: "已连接，等待绘图", unknown: "等待 Codex 返回",
+  };
   const submissionPhase = ref<"saving" | "sending" | "acknowledged" | "rejected" | "recovering">("saving");
   let noticeTimer: ReturnType<typeof setTimeout> | undefined;
   const submissionNotice = computed<NodeSubmissionNotice | null>(() => {
+    if (!noticeTaskId.value && generating.value && codexActivity.value) {
+      return { kind: "pending", text: codexLabels.preparing, codex: codexActivity.value };
+    }
     const task = savedData.value.mediaTask;
     if (!task || task.taskId !== noticeTaskId.value || task.state === "cancelled") return null;
     const context = getPersistence?.();
@@ -87,6 +103,19 @@ export function useNodeGeneration(outputs: Readonly<Ref<NodeOutputs>>, cancel: (
     const progress = readGenerationProgress(task);
     const accepted = progress?.stage === "accepted";
     const taskId = accepted ? progress.externalTaskId : undefined;
+    if (codexActivity.value) {
+      if (generating.value && codexActivity.value.stage === "checking") {
+        return { kind: "pending", text: codexLabels.checking, codex: codexActivity.value };
+      }
+      if (task.state === "failed") return { kind: "warning", text: "Codex 生图失败，请查看错误详情" };
+      if (task.state === "interrupted" || status.value === "failed" && task.state !== "succeeded") {
+        return { kind: "warning", text: "Codex 任务状态未确认，请复查原任务" };
+      }
+      if (generating.value) {
+        const codex = codexActivity.value;
+        return { kind: "pending", text: cancelling.value ? "正在停止等待" : codexLabels[codex.stage], codex };
+      }
+    }
     if (task.state === "failed") {
       if (submissionPhase.value === "rejected") return { kind: "warning", text: "提交未成功，请查看错误详情" };
       return { kind: "warning", text: accepted ? "供应商已接单，生成失败" : "生成任务失败，请查看错误详情", ...(taskId ? { taskId } : {}) };
@@ -150,14 +179,28 @@ export function useNodeGeneration(outputs: Readonly<Ref<NodeOutputs>>, cancel: (
   function taskOptions(task: NodeGenerationTask, context: NodePersistenceContext, signal: AbortSignal) {
     return {
       taskId: task.taskId, nodeId: id, canvasPath: task.canvasPath,
+      activityStartedAt: codexActivity.value?.startedAt,
       isCancelled: () => task.state === "cancelled",
       onSubmitted() {
-        if (!signal.aborted && !lifetime.signal.aborted && noticeTaskId.value === task.taskId) submissionPhase.value = "acknowledged";
+        if (signal.aborted || lifetime.signal.aborted || noticeTaskId.value !== task.taskId) return;
+        submissionPhase.value = "acknowledged";
+        if (codexActivity.value) codexActivity.value.stage = "unknown";
+      },
+      onPollDelay() {
+        if (signal.aborted || lifetime.signal.aborted || noticeTaskId.value !== task.taskId) return;
+        if (codexActivity.value) codexActivity.value.delayed = true;
       },
       async onStatus(value: NodeMediaTaskStatus) {
         checkTask(task, context);
         if (value.nodeId && value.nodeId !== id) throw new Error("生成任务不属于当前节点");
         if (value.canvasPath && value.canvasPath !== task.canvasPath) throw new Error("生成任务的原画布归属不一致");
+        const activity = codexActivity.value;
+        if (activity && !signal.aborted && noticeTaskId.value === task.taskId) {
+          const update = value.codexImageProgress;
+          activity.delayed = false;
+          if (update && Number.isFinite(update.startedAt) && update.startedAt > 0) activity.startedAt ??= update.startedAt;
+          activity.stage = value.state === "succeeded" ? "saving" : update?.stage ?? "unknown";
+        }
         const before = JSON.stringify([task.state, task.resumable, task.providerData, task.generationProgress]);
         if (value.state) task.state = value.state;
         if (value.resumable !== undefined) task.resumable = value.resumable;
@@ -196,6 +239,11 @@ export function useNodeGeneration(outputs: Readonly<Ref<NodeOutputs>>, cancel: (
     };
     savedData.value.mediaTask = task;
     task = savedData.value.mediaTask;
+    submissionPhase.value = "saving";
+    if (mediaType === "image" && task.providerId === "lum-codex") {
+      // 第一张从点击开始计时；同批后续图片各有独立任务。
+      if (!codexActivity.value || noticeTaskId.value) codexActivity.value = { stage: "preparing", startedAt: Date.now() };
+    } else codexActivity.value = undefined;
     noticeTaskId.value = task.taskId;
     const waitingSignal = AbortSignal.any([lifetime.signal, signal]);
     try {
@@ -250,6 +298,7 @@ export function useNodeGeneration(outputs: Readonly<Ref<NodeOutputs>>, cancel: (
     const controller = executionController = new AbortController();
     clearTimeout(noticeTimer);
     noticeTaskId.value = "";
+    codexActivity.value = undefined;
     submissionPhase.value = "saving";
     status.value = "running";
     error.value = "";
@@ -260,6 +309,10 @@ export function useNodeGeneration(outputs: Readonly<Ref<NodeOutputs>>, cancel: (
       return result;
     } catch (failure) {
       status.value = "failed";
+      if (codexActivity.value && (failure as { mediaTaskDisconnected?: boolean } | null)?.mediaTaskDisconnected) {
+        error.value = "与 Lum 的状态查询连接已中断，请在原节点点击“复查任务”。";
+        throw new Error(error.value, { cause: failure });
+      }
       const message = (failure as { response?: { data?: { message?: string } } })?.response?.data?.message;
       error.value = failure instanceof Error && failure.name === "AbortError" ? "生成已取消"
         : message || (failure instanceof Error ? failure.message : "生成失败");
@@ -285,6 +338,9 @@ export function useNodeGeneration(outputs: Readonly<Ref<NodeOutputs>>, cancel: (
     const signal = AbortSignal.any([lifetime.signal, recoveryController.signal]);
     recovering = execute(async () => {
       submissionPhase.value = "recovering";
+      if (task.mediaType === "image" && task.providerId === "lum-codex") {
+        codexActivity.value = { stage: "checking" };
+      }
       noticeTaskId.value = task.taskId;
       let results = await options.ai.resumeMedia(task.directory, task.taskId, signal, taskOptions(task, context, signal));
       checkTask(task, context);
@@ -302,9 +358,13 @@ export function useNodeGeneration(outputs: Readonly<Ref<NodeOutputs>>, cancel: (
     return recovering;
   }
 
-  async function run(action: () => Promise<void>) {
+  async function run(action: () => Promise<void>, image?: Pick<NodeImageRequest, "providerId">) {
     if (needsRecovery()) return resume();
-    return execute(action);
+    if (image?.providerId !== "lum-codex") return execute(action);
+    return execute(() => {
+      codexActivity.value = { stage: "preparing", startedAt: Date.now() };
+      return action();
+    });
   }
 
   async function cancelGeneration(persist = true) {

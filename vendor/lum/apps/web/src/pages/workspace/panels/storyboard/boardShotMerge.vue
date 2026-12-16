@@ -31,7 +31,7 @@ import { boardMergeDuration, boardMergeSources, boardMergeStories, createMergedB
 
 const props = defineProps<{ scene: BoardScene; shotId: string; directory: string; style: string; getTextModel?: () => string | undefined }>();
 const emit = defineEmits<{ close: []; merge: [sceneId: string, ids: string[], shot: BoardShot] }>();
-const ai = useNodeAi();
+const ai = useNodeAi("合并分镜");
 const start = ref(Math.max(0, Math.min(props.scene.shots.findIndex(shot => shot.id === props.shotId), props.scene.shots.length - 2)));
 const end = ref(start.value + 1);
 const selected = computed(() => props.scene.shots.slice(start.value, end.value + 1));

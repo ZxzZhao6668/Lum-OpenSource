@@ -38,7 +38,7 @@ import codexThinking from "./codexThinking.vue";
 import { codexThinkingLevel } from "../useTextModel";
 
 const props = defineProps<{ message: string; context: string; signal: AbortSignal }>();
-const ai = useNodeAi();
+const ai = useNodeAi("错误分析");
 const explaining = ref(false);
 const explanation = ref("");
 const explanationError = ref("");

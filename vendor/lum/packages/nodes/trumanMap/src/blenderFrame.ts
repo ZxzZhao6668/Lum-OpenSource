@@ -1,5 +1,5 @@
-import { isStageMesh, type StageMesh } from "@lum/node-shared/stageMesh";
-import { Box3, Euler, InstancedMesh, Matrix4, Mesh, Quaternion, SkinnedMesh, Vector3, type Object3D } from "three";
+import { isStageMesh, stageMeshLimits, type StageMesh, type StageMeshPart } from "@lum/node-shared/stageMesh";
+import { Box3, Color, Euler, InstancedMesh, Matrix4, Mesh, Quaternion, SkinnedMesh, Vector3, type Object3D } from "three";
 import { getAssetItemType } from "./assetMetadata";
 import type { EditorView, SceneObject, Vector3Value } from "./sceneDocument";
 import { isPersonShape } from "./stageDirector";
@@ -81,32 +81,97 @@ function actorPose(group: Object3D, position: Vector3, shape: SceneObject["asset
   return pose;
 }
 
-// 只复制画面中已经载入的静态几何和底色，不读取引用路径、纹理或脚本。
-function copyMesh(group: Object3D, remaining: number, color: string) {
-  const parts: StageMesh = [];
-  const inverse = group.matrixWorld.clone().invert(), point = new Vector3();
-  let triangles = 0, vertices = 0, unsupported = false;
+// 只读视口中已加载的网格和底色。按实际绘制范围重排索引，不传路径、脚本、贴图或未引用顶点。
+const compactNumber = (value: number) => Math.round(value * 1e6) / 1e6;
+
+function copyPart(child: Mesh, start: number, count: number, color: string, smooth: boolean) {
+  const geometry = child.geometry, source = geometry.getAttribute("position");
+  const positions: number[] = [], indices: number[] = [], remap = new Map<number, number>();
+  const point = new Vector3();
+  for (let i = start; i < start + count; i++) {
+    const index = geometry.index?.getX(i) ?? i;
+    if (!Number.isInteger(index) || index < 0 || index >= source.count) return;
+    let target = remap.get(index);
+    if (target === undefined) {
+      target = positions.length / 3;
+      remap.set(index, target);
+      child.getVertexPosition(index, point);
+      positions.push(compactNumber(point.x), compactNumber(point.y), compactNumber(point.z));
+    }
+    indices.push(target);
+  }
+  return { positions, indices, color, smooth, instances: [] as number[] };
+}
+
+function copyMesh(group: Object3D, remaining: typeof stageMeshLimits.scene, fallback: string) {
+  const parts: StageMesh = [], reasons = new Set<string>();
+  const inverse = group.matrixWorld.clone().invert(), instance = new Matrix4(), tint = new Color();
+  const limit = stageMeshLimits.object, shared = new Map<string, StageMeshPart>();
+  let triangles = 0, vertices = 0, instances = 0, bytes = 2;
   group.traverseVisible(child => {
-    if (unsupported || !(child instanceof Mesh)) return;
-    const geometry = child.geometry;
-    const source = geometry.getAttribute("position"), count = geometry.index?.count ?? source?.count;
-    if (child instanceof InstancedMesh || child instanceof SkinnedMesh || !source || !count || count % 3
-      || (triangles += count / 3) > Math.min(20000, remaining) || (vertices += source.count) > 60000 || parts.length >= 64) {
-      unsupported = true;
-      return;
-    }
+    if (!(child instanceof Mesh)) return;
+    const geometry = child.geometry, source = geometry.getAttribute("position");
+    const length = geometry.index?.count ?? source?.count;
+    if (!source || source.itemSize < 3 || !length) { reasons.add("网格为空"); return; }
     const local = new Matrix4().multiplyMatrices(inverse, child.matrixWorld);
-    const positions: number[] = [];
-    for (let index = 0; index < source.count; index++) {
-      point.fromBufferAttribute(source, index).applyMatrix4(local);
-      positions.push(point.x, point.y, point.z);
+    const batch = child instanceof InstancedMesh ? child : undefined;
+    const materials = Array.isArray(child.material) ? child.material : undefined;
+    const ranges = materials && geometry.groups.length ? geometry.groups : [{ start: 0, count: length, materialIndex: 0 }];
+    const draw = geometry.drawRange;
+    const deformed = child instanceof SkinnedMesh || child.morphTargetInfluences?.some((value: number) => value !== 0);
+    if (deformed) reasons.add("形变固定为首帧");
+    if (batch?.morphTexture) reasons.add("实例形变使用基础形状");
+    for (const range of ranges) {
+      const material = materials ? materials[range.materialIndex ?? 0] : child.material;
+      if (material && (!material.visible || material.transparent && material.opacity === 0)) continue;
+      const start = Math.max(range.start, draw.start);
+      const count = Math.min(length, range.start + range.count, draw.start + draw.count) - start;
+      if (count <= 0) continue;
+      if (!Number.isInteger(start) || start < 0 || !Number.isInteger(count) || count % 3) { reasons.add("绘制范围无效"); continue; }
+      const smooth = !!geometry.index && !material?.flatShading;
+      const base = material?.color ?? new Color(fallback);
+      for (let i = 0; i < (batch?.count ?? 1); i++) {
+        if (instances >= Math.min(limit.instances, remaining.instances) || triangles + count / 3 > Math.min(limit.triangles, remaining.triangles)) {
+          reasons.add("三角面或实例超限");
+          break;
+        }
+        if (batch) { batch.getMatrixAt(i, instance); instance.premultiply(local); }
+        else instance.copy(local);
+        if (instance.determinant() === 0) continue;
+        if (batch?.instanceColor) { batch.getColorAt(i, tint); tint.multiply(base); }
+        else tint.copy(base);
+        const color = "#" + tint.getHexString();
+        const key = [deformed ? child.uuid : geometry.uuid, start, count, color, smooth].join("/");
+        const cached = shared.get(key);
+        if (!cached && parts.length >= limit.parts) { reasons.add("网格组超限"); break; }
+        const part = cached ?? copyPart(child, start, count, color, smooth);
+        if (!part) { reasons.add("索引无效"); break; }
+        if (vertices + part.positions.length / 3 > Math.min(limit.vertices, remaining.vertices)) { reasons.add("顶点超限"); break; }
+        const m = instance.elements;
+        const row = [m[0],m[4],m[8],m[12], m[1],m[5],m[9],m[13], m[2],m[6],m[10],m[14]].map(compactNumber);
+        part.instances!.push(...row);
+        const extra = cached ? JSON.stringify(row).length - 1 : JSON.stringify(part).length + Number(parts.length > 0);
+        if (bytes + extra > remaining.bytes) {
+          part.instances!.length -= 12;
+          reasons.add("网格数据超过 28 MB");
+          break;
+        }
+        if (!cached) { shared.set(key, part); parts.push(part); }
+        instances++;
+        vertices += part.positions.length / 3;
+        triangles += count / 3;
+        bytes += extra;
+      }
     }
-    const indices = Array.from({ length: count }, (_, index) => geometry.index?.getX(index) ?? index);
-    if (local.determinant() < 0) for (let i = 0; i < count; i += 3) [indices[i], indices[i + 1]] = [indices[i + 1]!, indices[i]!];
-    const material = Array.isArray(child.material) ? child.material[0] : child.material;
-    parts.push({ positions, indices, color: material?.color ? "#" + material.color.getHexString() : color });
   });
-  return !unsupported && isStageMesh(parts) ? { parts, triangles, vertices } : undefined;
+  if (parts.length && !isStageMesh(parts)) return { parts: [], reason: "网格坐标无效或超限" };
+  if (parts.length) {
+    remaining.triangles -= triangles;
+    remaining.vertices -= vertices;
+    remaining.instances -= instances;
+    remaining.bytes -= bytes;
+  }
+  return { parts, reason: [...reasons].join("、") || (parts.length ? "" : "没有可用网格") };
 }
 
 type TransferKey = { time: number; rotation: Vector3Value; position?: Vector3Value; scale?: Vector3Value };
@@ -118,15 +183,22 @@ function cameraView(view: EditorView) {
   return { camera: { position: vector(view.position), fov, near: .05, far: 10000 }, controls: { target: vector(view.target) } };
 }
 
-export function createBlenderFrame(objects: SceneObject[], getGroup: (id: string) => Object3D | undefined, view: EditorView, cameraName: string) {
+export function createBlenderFrame(objects: SceneObject[], getGroup: (id: string) => Object3D | undefined, view: EditorView, cameraName: string, ground = false) {
   const visible = objects.filter(object => object.visible);
   if (!visible.length) throw new Error("请先添加或显示要复制的人物和布景");
   if (visible.length > 200) throw new Error("Blender 预演最多容纳 200 个物体，请先隐藏不需要的物体");
-  let remaining = 80000, remainingVertices = 240000, boxes = 0, actors = 0;
-  const objectList = visible.map(object => {
+  const remaining = { ...stageMeshLimits.scene }, warnings: string[] = [];
+  let boxes = 0, actors = 0;
+  // 优先保留机位前方、距离近的布景。复制后恢复文档顺序，动画和人物绑定仍与原对象一一对应。
+  const eye = new Vector3().copy(view.position), forward = new Vector3().copy(view.target).sub(eye).normalize();
+  const ordered = visible.map((object, index) => {
     const group = getGroup(object.id);
     if (!group?.children.length) throw new Error(`「${object.name}」尚未载入，暂时无法复制`);
     group.updateWorldMatrix(true, true);
+    const offset = new Vector3().setFromMatrixPosition(group.matrixWorld).sub(eye);
+    return { object, group, index, priority: offset.length() * (offset.dot(forward) < 0 ? 10 : 1) };
+  }).sort((a, b) => a.priority - b.priority);
+  const transferred = ordered.map(({ object, group }) => {
     const position = new Vector3(), scale = new Vector3(), q = new Quaternion();
     group.matrixWorld.decompose(position, q, scale);
     const { x, y, z } = vector(new Euler().setFromQuaternion(q));
@@ -142,9 +214,8 @@ export function createBlenderFrame(objects: SceneObject[], getGroup: (id: string
     }
     const stageRole = ["建筑", "构件", "植物", "岩石"].includes(kind) ? "environment" : "prop";
     const mesh = copyMesh(group, remaining, object.color);
-    if (mesh && mesh.vertices <= remainingVertices) {
-      remaining -= mesh.triangles;
-      remainingVertices -= mesh.vertices;
+    if (mesh.parts.length) {
+      if (mesh.reason) warnings.push(`「${common.name}」部分细节已简化（${mesh.reason}）`);
       return { ...common, ...transform, stageRole, objType: "mesh", geometry: {}, position: vector(position),
         meshParts: mesh.parts, material: { ...material, color: "#ffffff" } };
     }
@@ -152,9 +223,12 @@ export function createBlenderFrame(objects: SceneObject[], getGroup: (id: string
     if (bounds.isEmpty()) throw new Error(`无法确定「${object.name}」的尺寸，请先隐藏该物体`);
     const extent = vector(bounds.getSize(new Vector3()));
     boxes++;
+    warnings.push(`「${common.name}」已简化为静态方盒（${mesh.reason}）`);
     return { ...common, stageRole, objType: "box", position: vector(bounds.getCenter(position)),
       geometry: { width: Math.max(.001, extent.x), height: Math.max(.001, extent.y), depth: Math.max(.001, extent.z) } };
   });
+  const objectList = Array<typeof transferred[number]>(ordered.length);
+  ordered.forEach(({ index }, i) => { objectList[index] = transferred[i]!; });
   const { camera, controls } = cameraView(view);
   const cast = visible.flatMap((source, index) => {
     const target = objectList[index]!;
@@ -167,11 +241,13 @@ export function createBlenderFrame(objects: SceneObject[], getGroup: (id: string
   ] };
   const plan = { id: crypto.randomUUID(), name: cameraName.slice(0, 80) || "当前取景", duration: 3, tracks: [] as TransferTrack[],
     cameraFrames: [{ time: 0, view: { camera, controls }, easing: "linear" }] };
-  const modelSnapshot = { version: 2, revision: 0, scene: { version: "next", sceneConfig, objectList }, plans: [plan] };
-  return { modelSnapshot, selectedPlanId: plan.id, actors, boxes, cast, wholeShot: false };
+  const studio = { ground, clayEnvironment: true, lighting: "soft", renderer: "eevee" };
+  const modelSnapshot = { version: 2, revision: 0, scene: { version: "next", sceneConfig, studio, objectList }, plans: [plan] };
+  return { modelSnapshot, selectedPlanId: plan.id, actors, boxes, cast, wholeShot: false,
+    triangles: stageMeshLimits.scene.triangles - remaining.triangles, warnings };
 }
 
-export type BlenderFrame = ReturnType<typeof createBlenderFrame> & { width: number; height: number };
+export type BlenderFrame = ReturnType<typeof createBlenderFrame> & { width: number; height: number; mist: boolean };
 
 // 一条连续运镜对应一个机位和一个剪辑段，避免旧版导入逻辑把每个取样点当作独立机位。
 export function blenderSnapshot(frame: BlenderFrame) {

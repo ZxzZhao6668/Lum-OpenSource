@@ -2,7 +2,7 @@
   <el-button v-if="!inline" :text="!target" :size="target ? 'small' : undefined" :icon="!target && !editable ? IconBadgeHd : undefined" :title="!target && !editable ? '高清视频超分' : undefined" :disabled="disabled || creating || !getCanvasActive() || !!target && !file" @click.stop="open">
     {{ editable ? '创建可编辑副本' : target ? target.data.videoEnhancementAttempt ? '查看报价与任务' : '配置超分' : '高清' }}
   </el-button>
-  <videoEnhancementPanel v-if="(inline || opened) && target" :key="file?.url" :node="node" :file="file" :target="target" :inline="inline" @close="close" />
+  <videoEnhancementPanel v-if="(inline || opened || dispatching) && target" :key="file?.url" :visible="opened" :node="node" :file="file" :target="target" :inline="inline" @dispatching="setDispatching" @close="close" />
 </template>
 
 <script setup lang="ts">
@@ -16,6 +16,12 @@ import { useNodePersistence } from "@lum/nodes-scaffold/nodeDocument";
 import { enhancementBounds, enhancementError, nextEnhancementPosition, videoEnhancementNodeType } from "../videoEnhancement";
 
 const props = defineProps<{ node: GraphNode; file?: NodeMediaValue; target?: GraphNode; disabled?: boolean; inline?: boolean; editable?: boolean }>();
+const emit = defineEmits<{ dispatching: [active: boolean] }>();
+const dispatching = ref(false);
+function setDispatching(active: boolean) {
+  dispatching.value = active;
+  emit("dispatching", active);
+}
 const videoEnhancementPanel = defineAsyncComponent(() => import("./videoEnhancementPanel.vue"));
 const getCanvasActive = inject("nodeCanvasActive", () => true);
 const getPersistence = useNodePersistence();

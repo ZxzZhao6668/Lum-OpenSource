@@ -78,6 +78,7 @@ export function remapNodeReferences(node: Pick<Node, "data">, ids: ReadonlyMap<s
     }
   }
   remapIds(node.data?.shotSource, "ownerId", "nodeId", "previousNodeId");
+  remapIds(node.data?.writingContext, "sourceId");
   remapIds(node.data?.scriptSource, "id", "nodeId");
   remapIds(node.data?.shotGridSource, "ownerId");
   remapIds(node.data?.shotEndSource, "ownerId");

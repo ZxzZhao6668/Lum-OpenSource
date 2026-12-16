@@ -9,7 +9,11 @@
       </thead>
       <tbody>
         <tr v-for="(shot, index) in document.shots" :key="shot.id" :style="{ background: shot.color || undefined }">
-          <td class="index">{{ index + 1 }}<button type="button" class="directorLink" :class="{ready: shot.direction}" @click="emit('direct', shot.id)">{{ shot.directionDraft ? '草稿' : shot.direction ? '已用' : '导演' }}</button></td>
+          <td class="index">
+            {{ index + 1 }}
+            <small v-if="removed.has(shot.id)" title="写作稿已移除此镜。保留已有内容，送入故事板时跳过。">旧镜</small>
+            <button type="button" class="directorLink" :class="{ready: shot.direction}" @click="emit('direct', shot.id)">{{ shot.directionDraft ? '草稿' : shot.direction ? '已用' : '导演' }}</button>
+          </td>
           <td class="editable" @click="edit($event, shot, 'duration')">{{ shot.duration }}s</td>
           <td class="editable description" @click="edit($event, shot, 'description')">
             <template v-for="(part, partIndex) in descriptionParts(shot.description)" :key="partIndex"><span v-if="part.asset" class="mention">@{{ part.text }}</span><template v-else>{{ part.text }}</template></template>
@@ -86,14 +90,16 @@
 
 <script setup lang="ts">
 import { computed, nextTick, reactive, ref } from "vue";
-import { ElButton, ElCheckTag, ElDropdown, ElDropdownItem, ElDropdownMenu, ElInput, ElInputNumber, ElOption, ElPopover, ElSelect, ElTag } from "element-plus";
+import { ElButton, ElCheckTag, ElDropdown, ElDropdownItem, ElDropdownMenu, ElInput, ElInputNumber, ElMessage, ElOption, ElPopover, ElSelect, ElTag } from "element-plus";
 import { IconDots, IconPlus, IconX } from "@tabler/icons-vue";
-import { cameraPresets, createShot, originalShotMaxDuration, rowColors, shotSizes, type Shot, type ShotDocument } from "./shotData";
+import { cameraPresets, createShot, originalShotMaxDuration, rowColors, shotCountLimit, shotSizes, type Shot, type ShotDocument } from "./shotData";
 
 type Field = "duration" | "description" | "shotSize" | "lighting" | "dialogues" | "sound" | "camera" | "lens";
 const props = defineProps<{ document: ShotDocument }>();
+const removed = computed(() => new Set(props.document.writingSync?.removed?.map(item => item.id)));
 const emit = defineEmits<{ change: []; direct: [id: string]; viewPrompt: [shotId: string] }>();
 const editing = ref<{ shot: Shot; field: Field; element: HTMLElement }>();
+defineExpose({ editing });
 const draft = reactive<Pick<Shot, Field>>({ duration: 5, description: "", shotSize: "", lighting: "", dialogues: [], sound: "", camera: "" });
 const textInput = ref<InstanceType<typeof ElInput>>();
 const characterNames = computed(() => props.document.assets.filter(item => item.kind === "character").map(item => item.name));
@@ -134,13 +140,19 @@ function insertMention(name: string) {
   draft.description = `${draft.description.slice(0, at)}@${name} ${draft.description.slice(at)}`;
 }
 function addShot(index: number) {
+  if (props.document.shots.length >= shotCountLimit) return ElMessage.warning(`每个脚本最多保存 ${shotCountLimit} 镜，请新建脚本继续`);
   props.document.shots.splice(index, 0, createShot());
   emit("change");
 }
 function rowCommand(command: string, shot: Shot, index: number) {
   if (command === "above") addShot(index);
   else if (command === "below") addShot(index + 1);
-  else if (command === "delete") { props.document.shots.splice(index, 1); emit("change"); }
+  else if (command === "delete") {
+    props.document.shots.splice(index, 1);
+    const batch = props.document.directionBatch;
+    if (batch) batch.entries = batch.entries.filter(item => item.id !== shot.id);
+    emit("change");
+  }
   else if (command.startsWith("color:")) { shot.color = command.slice(6); emit("change"); }
 }
 </script>
@@ -162,6 +174,7 @@ function rowCommand(command: string, shot: Shot, index: number) {
 
     th { position: sticky; top: 0; z-index: 1; background: var(--el-bg-color); color: var(--el-text-color-secondary); font-weight: 500; }
     td.index { color: var(--el-text-color-secondary); }
+    td.index small { display: block; color: var(--el-color-warning); cursor: help; }
     td.editable { cursor: pointer; border-radius: 6px; &:hover { background: var(--el-fill-color-light); } }
     td.description { line-height: 1.7; }
     .mention { color: var(--el-color-primary); }

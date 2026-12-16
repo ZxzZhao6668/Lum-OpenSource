@@ -111,7 +111,11 @@ const gap = computed(() => compact.value ? 8 : 15);
 const compactBounds = reactive({ top: 8, bottom: viewport.height - 8 });
 const railWidth = computed(() => Math.min(172, Math.max(94, viewport.width * 0.29)));
 const leftLimit = computed(() => compact.value ? railWidth.value : Math.min(390, viewport.width * 0.44));
-const bottomLimit = computed(() => compact.value ? compactBounds.bottom : viewport.height - gap.value);
+const bottomLimit = computed(() => {
+  if (compact.value) return compactBounds.bottom;
+  // 拉宽悬浮面板时保持底部工具栏可点，不改变画布视口。
+  return viewport.height - (!props.studio && !docked.value ? 58 : gap.value);
+});
 const maxWidth = computed(() => {
   if (docked.value && !compact.value) return viewport.width * 0.45;
   return Math.max(0, viewport.width - leftLimit.value - (docked.value ? 0 : gap.value));
@@ -121,7 +125,7 @@ const preferredWidth = ref(initialWidth);
 const width = computed(() => Math.min(preferredWidth.value, maxWidth.value));
 const preferredHeight = ref<number>();
 const height = computed(() => {
-  if (docked.value && !compact.value) return viewport.height - topLimit.value;
+  if (docked.value && !compact.value) return Math.max(0, viewport.height - topLimit.value);
   const available = Math.max(0, bottomLimit.value - topLimit.value);
   return docked.value ? available : Math.min(preferredHeight.value ?? (props.studio ? available : viewport.height * 0.88), available);
 });
@@ -149,7 +153,7 @@ const topLimit = computed(() => {
   if (props.balanceVisible) return 64;
   // Leave the centered tabs reachable when the panel extends into the middle of the window.
   const center = viewport.width / 2;
-  if (panelLeft.value < center + 120 && panelLeft.value + width.value > center - 120) return 51;
+  if (panelLeft.value < center + 170 && panelLeft.value + width.value > center - 170) return 56;
   return docked.value ? 0 : gap.value;
 });
 const top = computed(() => Math.max(topLimit.value, Math.min(viewport.height - height.value - bottom.value, bottomLimit.value - height.value)));

@@ -1,4 +1,5 @@
 import { directionKeys, directionText, normalizeDirection, shotRatios, type DirectionKey, type ShotDirection } from "./shotDirection";
+import { normalizeDirectionBatch, type DirectionBatch } from "./directionBatch";
 import type { BlockingPlan } from "./blockingTypes";
 import { normalizeBlocking } from "./shotBlocking";
 import { normalizeGrid, type GridSettings } from "./storyboardGrid";
@@ -28,12 +29,20 @@ export interface Shot {
   promptMode: "smart" | "concat";
 }
 export interface ShotAsset {
+  /** 仅在组装本镜请求时用定版机位替换场景，不写回原资产表。 */
+  scenePlate?: boolean;
   id: string;
   kind: AssetKind;
   name: string;
   description: string;
   image: { path: string; mimeType: string } | null;
   nodeId: string | null;
+}
+export interface WritingScriptContext {
+  sourceId: string;
+  notes: string;
+  guidance: string;
+  assets: Pick<ShotAsset, "kind" | "name" | "description">[];
 }
 export interface ShotDocument {
   lumShots: 1;
@@ -45,7 +54,13 @@ export interface ShotDocument {
   previsNodeId?: string;
   mode: "script" | "character" | "manual" | "original" | null;
   originalScript?: string;
+  /** 顺序对应 originalScript 的镜号。手动删镜后仍保留 ID，防止下次同步还原。 */
+  writingSync?: {
+    sourceId: string; title: string; shotIds: string[]; legacyKeys?: Record<string, string>; removed?: Shot[];
+    assetStamps?: Record<string, string>;
+  };
   originalAnalysisRun?: string;
+  directionBatch?: DirectionBatch;
   step: 1 | 2 | 3;
   style: string;
   shots: Shot[];
@@ -56,11 +71,13 @@ export interface ShotDocument {
     assetGroupId: string | null; imageGroupId: string | null; videoGroupId: string | null;
     imageNodes: Record<string, string>; videoNodes: Record<string, string>;
     endFrameNodes?: Record<string, string>; gridImageNodes?: Record<string, string>;
+    gridAnchors?: Record<string, string>;
   };
 }
 
 export const shotSizes = ["大远景", "远景", "全景", "中远景", "中景", "中近景", "近景", "特写", "大特写"];
 export const originalShotMaxDuration = 3600;
+export const shotCountLimit = 300;
 export const cameraPresets = ["推镜", "拉镜", "摇镜", "移镜", "跟镜", "升降", "俯拍", "仰拍", "固定镜头", "手持晃动"];
 export const assetKindLabels: Record<AssetKind, string> = { character: "角色", scene: "场景", prop: "道具" };
 export const rowColors = ["", "#e5484d33", "#f5a52433", "#30a46c33", "#3e63dd33", "#8e4ec633"];
@@ -113,6 +130,27 @@ export function normalizeShot(value: unknown, maxDuration = 60): Shot {
     promptMode: raw.promptMode === "concat" ? "concat" : "smart",
   });
 }
+function normalizeWritingSync(value: unknown): ShotDocument["writingSync"] {
+  if (value === undefined) return;
+  const { sourceId, title, shotIds, legacyKeys, removed, assetStamps } = (value ?? {}) as NonNullable<ShotDocument["writingSync"]>;
+  const error = Error("脚本的写作来源或镜头关联记录已损坏，无法安全同步");
+  if (typeof sourceId !== "string" || !sourceId || sourceId.length > 200 || typeof title !== "string" || title.length > 200
+    || !Array.isArray(shotIds) || shotIds.length > shotCountLimit
+    || removed !== undefined && (!Array.isArray(removed) || removed.length > shotCountLimit)) throw error;
+  const ids = [...shotIds, ...(removed ?? []).map(shot => shot?.id)];
+  if (ids.some(id => typeof id !== "string" || !id || id.length > 64) || new Set(ids).size !== ids.length) throw error;
+  if (legacyKeys !== undefined && (!legacyKeys || typeof legacyKeys !== "object" || Array.isArray(legacyKeys)
+    || Object.keys(legacyKeys).length > shotCountLimit || Object.entries(legacyKeys).some(([id, key]) =>
+      !id || id.length > 64 || typeof key !== "string" || !/^(?:clip:\d+|time:\d+(?:\.\d+)?-\d+(?:\.\d+)?)$/.test(key))
+    || new Set(Object.values(legacyKeys)).size !== Object.keys(legacyKeys).length)) throw error;
+  if (assetStamps !== undefined && (!assetStamps || typeof assetStamps !== "object" || Array.isArray(assetStamps)
+    || Object.keys(assetStamps).length > 200 || Object.entries(assetStamps).some(([id, stamp]) =>
+      !id || id.length > 64 || typeof stamp !== "string" || !/^[0-9a-z]{1,7}\.[0-9a-z]{1,7}$/.test(stamp)))) throw error;
+  return { sourceId, title, shotIds: [...shotIds], ...(legacyKeys && { legacyKeys: { ...legacyKeys } }),
+    ...(assetStamps && { assetStamps: { ...assetStamps } }),
+    ...(removed && { removed: removed.map(shot => normalizeShot(shot, originalShotMaxDuration)) }) };
+}
+
 export function normalizeShotDocument(value: unknown): ShotDocument {
   if (!value || typeof value !== "object") throw new Error("不是脚本节点文件");
   const raw = value as Record<string, unknown>;
@@ -121,7 +159,8 @@ export function normalizeShotDocument(value: unknown): ShotDocument {
   const batch = (raw.batch && typeof raw.batch === "object" ? raw.batch : {}) as Record<string, unknown>;
   const ids = (item: unknown) => Object.fromEntries(Object.entries(item && typeof item === "object" ? item : {}).filter(([, id]) => typeof id === "string")) as Record<string, string>;
   const maxDuration = raw.mode === "original" ? originalShotMaxDuration : 60;
-  const shots = (Array.isArray(raw.shots) ? raw.shots : []).slice(0, 300).map(shot => normalizeShot(shot, maxDuration));
+  const shots = (Array.isArray(raw.shots) ? raw.shots : []).slice(0, shotCountLimit).map(shot => normalizeShot(shot, maxDuration));
+  const writing = raw.mode === "original" ? normalizeWritingSync(raw.writingSync) : undefined;
   return {
     ...base,
     sourceNodeId: str(raw.sourceNodeId, 64) || null,
@@ -132,9 +171,11 @@ export function normalizeShotDocument(value: unknown): ShotDocument {
     mode: raw.mode === "script" || raw.mode === "character" || raw.mode === "manual" || raw.mode === "original" ? raw.mode : null,
     ...(raw.mode === "original" && typeof raw.originalAnalysisRun === "string" ? { originalAnalysisRun: str(raw.originalAnalysisRun, 64) } : {}),
     ...(typeof raw.originalScript === "string" && raw.mode === "original" ? { originalScript: raw.originalScript } : {}),
+    ...(writing ? { writingSync: writing } : {}),
     step: raw.step === 2 || raw.step === 3 ? raw.step : 1,
     style: str(raw.style, 2000),
     blocking: normalizeBlocking(raw.blocking),
+    directionBatch: normalizeDirectionBatch(raw.directionBatch, shots),
     ...(raw.grid ? { grid: normalizeGrid(raw.grid, shots) } : {}),
     shots,
     assets: (Array.isArray(raw.assets) ? raw.assets : []).slice(0, 200).flatMap(item => {
@@ -156,6 +197,7 @@ export function normalizeShotDocument(value: unknown): ShotDocument {
       imageNodes: ids(batch.imageNodes), videoNodes: ids(batch.videoNodes),
       ...(batch.endFrameNodes ? {endFrameNodes: ids(batch.endFrameNodes)} : {}),
       ...(batch.gridImageNodes ? {gridImageNodes: ids(batch.gridImageNodes)} : {}),
+      ...(batch.gridAnchors ? {gridAnchors: ids(batch.gridAnchors)} : {}),
     },
   };
 }

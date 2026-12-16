@@ -246,6 +246,19 @@ let textSnapshot: Awaited<ReturnType<typeof textFiles.readTextSnapshot>> | undef
 let textRevision = 0;
 let initialLockConflict = false;
 const documentState = useNodeDocumentState();
+function guardDraft(reason?: string) {
+  if (reason !== "reload" && reason !== "leave") return;
+  const message = generating.value ? "文本正在生成，请完成或停止后再离开项目或刷新节点"
+    : savingVersion.value ? "文本版本正在保存，请稍后再试"
+    : unsavedDraft.value ? "AI 草稿尚未保存，请在「草稿与版本」中重试或采用草稿" : "";
+  if (message) throw Object.assign(new Error(message), { name: "WorkspaceTaskRunning" });
+}
+watch(() => generating.value || savingVersion.value || unsavedDraft.value, (pending, _, cleanup) => {
+  if (!pending) return;
+  const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = ""; };
+  window.addEventListener("beforeunload", warn);
+  cleanup(() => window.removeEventListener("beforeunload", warn));
+});
 function saveText(value: string) {
   const revision = ++textRevision;
   documentState.dirty = true;
@@ -271,16 +284,15 @@ nodeEvent.on("save", async (reason) => {
     await textLoading;
   }
   if (!textReady.value) throw new Error(documentState.error || "文本尚未加载，无法保存");
-  if (reason === "reload" && generating.value) throw new Error("文本正在生成，请完成后再刷新节点");
+  guardDraft(reason);
   await draftSaving;
-  if (reason === "reload" && unsavedDraft.value) throw new Error("AI 草稿尚未保存，请在「草稿与版本」中重试或采用草稿");
   let pending: Promise<void>;
   do {
     pending = textSaving;
     try { await pending; }
     catch { await saveText(outputs.value.text.value); }
   } while (pending !== textSaving);
-  if (reason === "reload" && generating.value) throw new Error("文本正在生成，请完成后再刷新节点");
+  guardDraft(reason);
 });
 onMounted(() => { textLoading = loadText(); });
 async function loadText(fromDisk = false) {

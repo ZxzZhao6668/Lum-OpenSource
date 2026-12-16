@@ -47,7 +47,7 @@
     <template #canvasOverlay>
       <div v-if="isEnhancement" v-show="node.selected" class="floatingSlot enhancementBelow nodrag nopan nowheel" @pointerdown.stop @mousedown.stop @dblclick.stop @keydown.stop @contextmenu.stop>
         <div v-if="editorSource && (editorStartedHere || showEditor) && (enhancementData.videoEnhancementDraft || enhancementOwned)" v-show="showEditor">
-          <videoEnhancementEntry :node="editorSource" :file="editorSourceFile" :target="node" inline />
+          <videoEnhancementEntry :node="editorSource" :file="editorSourceFile" :target="node" inline @dispatching="enhancementDispatching = $event" />
         </div>
         <p v-if="!enhancementAttempt && !editorSource" class="enhancementHint" role="status">连接一个有视频输出的源节点，或等待源视频生成。</p>
         <div v-if="enhancementReady" class="enhancementResultActions">
@@ -174,7 +174,8 @@ const editorSourceFile = computed(() => {
 });
 const enhancementSnapshot = computed(() => enhancementData.value.videoEnhancementSnapshot);
 const editorStartedHere = !!enhancementData.value.videoEnhancementDraft;
-const showEditor = computed(() => !!enhancementData.value.videoEnhancementDraft || !enhancementData.value.videoEnhancementAttempt?.direct && ["prepared", "preparationUnknown"].includes(enhancementSnapshot.value?.state ?? ""));
+const enhancementDispatching = ref(false);
+const showEditor = computed(() => enhancementDispatching.value || !!enhancementData.value.videoEnhancementDraft || !enhancementData.value.videoEnhancementAttempt?.direct && ["prepared", "preparationUnknown"].includes(enhancementSnapshot.value?.state ?? ""));
 const enhancementSize = computed(() => {
   const snapshot = enhancementSnapshot.value;
   const result = snapshot?.state === "succeeded" ? snapshot.result?.data?.[0] : undefined;
@@ -247,12 +248,14 @@ async function runEnhancementAction(action: "start" | "read" | "resume" | "aband
 }
 
 nodeEvent.on("save", (reason) => {
-  if (uploading.value) throw new Error("视频处理中，请完成后再切换或刷新节点");
+  if (reason && enhancementDispatching.value) throw new Error(reason === "leave" ? "超分正在派发，请完成或停止派发后再离开项目" : "超分正在派发，请稍后刷新节点");
+  if (reason && uploading.value) throw new Error(reason === "leave" ? "视频上传中，请完成后再离开项目" : "视频处理中，请完成后再刷新节点");
   if (reason === "reload" && exporting.value) throw new Error("视频正在导出，请完成后再刷新节点");
 });
 nodeEvent.on("delete", () => {
-  if (enhancementAttempt.value) return;
+  if (enhancementDispatching.value) throw new Error("请先停止超分派发，再删除节点");
   if (uploading.value) throw new Error("视频上传中，请稍后删除节点");
+  if (enhancementAttempt.value) return;
   uploading.value = true;
   return files.removeNodeFiles().finally(() => {
     uploading.value = false;

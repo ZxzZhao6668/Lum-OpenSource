@@ -11,8 +11,8 @@ export function codexThinkingLevel(model: NodeAiModel, level?: string) {
 }
 
 /** 文本模型选择：跟随默认模型，或记住节点自己选的模型（`data.model`）与推理档位（`data.thinkingLevel`）。 */
-export function useTextModel(data: Ref<{ model?: string; followDefaultModel?: boolean; thinkingLevel?: string; codexLevel?: string }>, busy: Ref<boolean>) {
-  const ai = useNodeAi();
+export function useTextModel(data: Ref<{ model?: string; followDefaultModel?: boolean; thinkingLevel?: string; codexLevel?: string }>, busy: Ref<boolean>, activityTitle?: string) {
+  const ai = useNodeAi(activityTitle);
   const models = ref<NodeAiModel[]>([]);
   const loading = ref(false);
   useDefaultModel(data, models, busy);

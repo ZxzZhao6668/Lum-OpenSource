@@ -143,6 +143,7 @@ const nodeIcons: Record<string, Component> = {
   "remote-videoGenerationNode": IconCameraAi,
   "remote-scriptNode": IconScript,
   "remote-shotScriptNode": IconListDetails,
+  "remote-sceneStageNode": IconCameraAi,
 };
 const installedNodes = ref<{ type: string; label: string; enabled: boolean }[]>([]);
 const installedTypes = computed(() => new Set(installedNodes.value.map(node => node.type)));

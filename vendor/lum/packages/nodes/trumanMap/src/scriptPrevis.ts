@@ -1,5 +1,5 @@
 import { z } from "@lum/nodes-scaffold/runtime";
-import { Euler, Vector3 } from "three";
+import { Euler, MathUtils, Quaternion, Vector3 } from "three";
 import { builtinAssets } from "./assetLibrary";
 import { createSceneDocument, createSceneObject, isPerson, nextActorColor, type SceneDocument, type SceneObject, type Vector3Value } from "./sceneDocument";
 import { actorBindingSchema, parseSceneDocument } from "./sceneValidation";
@@ -118,15 +118,30 @@ function performance(text: string, duration: number) {
 const clipFields = (start: number, duration: number, name: string) => ({
   id: crypto.randomUUID(), name, start, sourceDuration: duration, sourceIn: 0, sourceOut: duration, rate: 1,
 });
+// 俯视走位表的东、南分别对应场景 +X、+Z，演员零度面向 +Z。
+const compassYaw = new Map([["东", 90], ["南", 0], ["西", -90], ["北", 180]]);
+function routePoint(path: Vector3Value[], fraction: number) {
+  const index = fraction * (path.length - 1);
+  const i = Math.min(Math.floor(index), path.length - 2);
+  return new Vector3().lerpVectors(path[i]!, path[i + 1]!, index - i);
+}
 function route(person: Person | undefined, actor: SceneObject, stage: Stage, shot: Shot, start: number): PerformanceClip {
   const path = person?.points.map(p => position(stage, p)) ?? [actor.position, actor.position];
   const look = person?.look && position(stage, person.look);
-  const keyframes = path.map((p, i) => {
-    const next = look ?? path[i + 1];
-    const [dx, dz] = sides[shot.side];
-    const yaw = next && (next.x !== p.x || next.z !== p.z) ? Math.atan2(next.x - p.x, next.z - p.z) : Math.atan2(dx, dz);
+  const facing = person?.facing.trim() ?? "";
+  const partner = shot.people.find(other => other !== person && other.id === facing)?.points.map(p => position(stage, p));
+  const times = new Set(path.map((_, i) => i / (path.length - 1)));
+  // 对手走动时看向其当时的位置。优先保留自己的全部走位点，再补对手的转折点。
+  if (partner) for (let i = 1; i < partner.length - 1 && times.size < 64; i++) times.add(i / (partner.length - 1));
+  const [dx, dz] = sides[shot.side];
+  let yaw = compassYaw.get(facing) ?? MathUtils.radToDeg(Math.atan2(dx, dz));
+  const keyframes = [...times].sort((a, b) => a - b).map((fraction, i) => {
+    const p = partner ? routePoint(path, fraction) : path[i]!;
+    const next = partner ? routePoint(partner, fraction) : look ?? (compassYaw.has(facing) ? undefined : path[i + 1]);
+    // 抵达终点、连续停留或与目标重合时保持上一朝向，不在最后一段转向镜头。
+    if (next && Math.hypot(next.x - p.x, next.z - p.z) > 1e-6) yaw = MathUtils.radToDeg(Math.atan2(next.x - p.x, next.z - p.z));
     const delta: PerformancePoint = [p.x - actor.position.x, person ? p.y - actor.position.y : -60, p.z - actor.position.z];
-    return { time: shot.duration * (i / (path.length - 1)), position: delta, rotation: [0, yaw * 180 / Math.PI, 0] as PerformancePoint };
+    return { time: shot.duration * fraction, position: delta, rotation: [0, yaw, 0] as PerformancePoint };
   });
   return { ...clipFields(start, shot.duration, person ? (person.name + "走位").slice(0, 160) : "画外"), kind: "transform", keyframes };
 }
@@ -215,20 +230,36 @@ export async function buildScriptPrevis(plan: unknown, link: Link, script: unkno
   return parseSceneDocument(scene);
 }
 
-function atTime(actor: SceneObject, track: PerformanceTrack | undefined, time: number) {
-  const position = new Vector3().copy(actor.position);
-  if (!track || track.enabled === false) return position;
-  const clip = (track.clips ?? []).filter(c => c.enabled !== false && c.kind === "transform" && c.start <= time)
+function rotation([x, y, z]: PerformancePoint) {
+  return new Quaternion().setFromEuler(new Euler(MathUtils.degToRad(x), MathUtils.degToRad(y), MathUtils.degToRad(z), "XYZ"));
+}
+
+function atTime(actor: SceneObject, track: PerformanceTrack | undefined, time: number, localPoint?: Vector3Value) {
+  // 与 worldObjectAnimation.transform 一致。先在模型局部空间绕枢轴变换，再应用场景物体的缩放、旋转和位移。
+  const point = localPoint ? new Vector3().copy(localPoint) : new Vector3();
+  const clip = (track?.enabled === false ? [] : track?.clips ?? []).filter(c => c.enabled !== false && c.kind === "transform" && c.start <= time)
     .sort((a, b) => a.start - b.start).at(-1);
-  if (clip?.kind !== "transform") return position;
-  const t = getPerformanceClipSourceTime(clip, time - clip.start);
-  const keys = clip.keyframes;
-  let i = 1;
-  while (i < keys.length - 1 && keys[i]!.time < t) i++;
-  const a = keys[i - 1]!, b = keys[i]!;
-  const before = new Vector3(...(keys.slice(0, i).reverse().find(k => k.position)?.position ?? [0, 0, 0]));
-  const offset = before.lerp(new Vector3(...(b.position ?? before.toArray())), Math.min(1, (t - a.time) / (b.time - a.time)));
-  return position.add(offset.multiply(actor.scale).applyEuler(new Euler(actor.rotation.x, actor.rotation.y, actor.rotation.z)));
+  if (clip?.kind === "transform") {
+    const t = getPerformanceClipSourceTime(clip, time - clip.start);
+    const keys = clip.keyframes;
+    let i = 1;
+    while (i < keys.length - 1 && keys[i]!.time < t) i++;
+    const a = keys[i - 1]!, b = keys[i]!;
+    const alpha = MathUtils.clamp((t - a.time) / (b.time - a.time), 0, 1);
+    const before = (field: "position" | "scale" | "rotation", fallback: PerformancePoint): PerformancePoint => {
+      for (let j = i - 1; j >= 0; j--) if (keys[j]![field]) return keys[j]![field]!;
+      return fallback;
+    };
+    const offset = before("position", [0, 0, 0]);
+    if (localPoint || clip.pivot) {
+      const pivot = new Vector3(...(clip.pivot ?? [0, 0, 0]));
+      const scale = before("scale", [1, 1, 1]), angles = before("rotation", [0, 0, 0]);
+      point.sub(pivot).multiply(new Vector3(...scale).lerp(new Vector3(...(b.scale ?? scale)), alpha))
+        .applyQuaternion(rotation(angles).slerp(rotation(b.rotation ?? angles), alpha)).add(pivot);
+    }
+    point.add(new Vector3(...offset).lerp(new Vector3(...(b.position ?? offset)), alpha));
+  }
+  return point.multiply(actor.scale).applyQuaternion(rotation([actor.rotation.x, actor.rotation.y, actor.rotation.z])).add(actor.position);
 }
 
 const coords = (v: Vector3Value) => [v.x, v.y, v.z].map(n => Number(n.toFixed(2))).join(", ");
@@ -238,7 +269,7 @@ export function readScriptPrevis(scene: SceneDocument, link: Link, value: unknow
   const shots = scene.cameras?.flatMap(camera => (camera.shots ?? []).map(shot => ({ camera, shot }))) ?? [];
   const segments = getProgramSegments(scene.cameras ?? [], Math.max(0, ...shots.map(item => item.shot.end)));
   const people = scene.objects.filter(actor => actor.visible && isPerson(actor.asset));
-  const tracks = new Map(scene.life?.tracks?.map(track => [track.objectId, track]));
+  const tracks = new Map(scene.life?.enabled === false ? [] : scene.life?.tracks?.map(track => [track.objectId, track]));
   const aspect = filmFormats[scene.film?.format ?? "16:9"];
   return link.shotIds.map(shotId => {
     const matches = shots.filter(item => item.shot.id === shotId);
@@ -249,8 +280,9 @@ export function readScriptPrevis(scene: SceneDocument, link: Link, value: unknow
       if (!track.objectId) return track.point;
       const actor = people.find(p => p.id === track.objectId);
       if (!actor) return;
-      const p = atTime(actor, tracks.get(actor.id), time);
-      return p.add(track.point ?? { x: 0, y: 1.25, z: 0 });
+      const p = atTime(actor, tracks.get(actor.id), time, track.point);
+      if (!track.point) p.y += 1.25;
+      return p;
     });
     const frame = sample(shot.start), end = sample(shot.end - .00001);
     const height = new Vector3().copy(frame.position).distanceTo(frame.target) * getFilmFrameHeight(aspect) / frame.focalLength;

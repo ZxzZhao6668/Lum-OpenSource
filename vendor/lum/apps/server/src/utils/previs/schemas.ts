@@ -1,5 +1,5 @@
 import { isStageBake, withStageBake, type StageBake } from "@lum/node-shared/stageBake";
-import { isStageMesh } from "@lum/node-shared/stageMesh";
+import { isStageMesh, stageMeshMessage, stageSceneMeshError, type StageMesh } from "@lum/node-shared/stageMesh";
 import presetCatalog from "../../../../../packages/nodes/director3dNode/src/presets/catalog.json";
 import { virtualStageAssets } from "@lum/node-shared/virtualStageAssets";
 import { z } from "zod";
@@ -10,7 +10,7 @@ const color = z.string().regex(/^#[\da-f]{6}$/i);
 const camera = z.strictObject({ position: vector, fov: z.number().min(10).max(120), near: z.number().min(0.01).max(10), far: z.number().min(20).max(10000) });
 const view = z.strictObject({ camera, controls: z.strictObject({ target: vector }) });
 export const sceneSchema = z.strictObject({ version: z.literal("next"),
-  studio: z.strictObject({ bake: z.custom<StageBake>(isStageBake, "烘焙缓存无效或超过几何上限").optional(), clayEnvironment: z.boolean(), materialMode: z.enum(["clay","color","pbr"]).optional(), pbrRoughness: z.number().min(0).max(1).optional(), pbrMetalness: z.number().min(0).max(1).optional(), lighting: z.enum(["daylight","soft","evening"]), renderer: z.enum(["eevee","workbench"]) }).optional(),
+  studio: z.strictObject({ ground: z.boolean().optional(), bake: z.custom<StageBake>(isStageBake, "烘焙缓存无效或超过几何上限").optional(), clayEnvironment: z.boolean(), materialMode: z.enum(["clay","color","pbr"]).optional(), pbrRoughness: z.number().min(0).max(1).optional(), pbrMetalness: z.number().min(0).max(1).optional(), lighting: z.enum(["daylight","soft","evening"]), renderer: z.enum(["eevee","workbench"]) }).optional(),
   sceneConfig: z.strictObject({ scene: z.strictObject({ background: color }), camera, controls: view.shape.controls, lights: z.array(z.strictObject({ type: z.enum(["ambient", "directional", "point", "spot", "hemisphere"]), color, intensity: z.number().min(0).max(100), position: vector.optional(), target: vector.optional() })).max(16) }),
   objectList: z.array(z.strictObject({ threeJsonId: z.string().trim().min(1).max(100), name: z.string().max(100).optional(), objType: z.enum(["box", "sphere", "cylinder", "cone", "ring", "torus", "capsule", "plane", "mannequin", "preset", "mesh"]),
     stageRole: z.enum(["environment","character","prop"]).optional(),
@@ -18,15 +18,15 @@ export const sceneSchema = z.strictObject({ version: z.literal("next"),
     attachment: z.strictObject({ objectId: z.string().min(1).max(100), joint: z.enum(["leftWrist", "rightWrist"]), offset: vector, rotation: vector }).optional(),
     appearance: z.strictObject({ style: z.enum(["robe", "modern"]), skin: color, hair: color, accent: color }).optional(),
     librarySource: z.strictObject({ id: z.string().max(80), name: z.string().max(100), source: z.string().max(500), license: z.string().max(100) }).optional(),
-    meshParts: z.array(z.strictObject({ positions: z.array(z.number().finite().min(-10000).max(10000)).min(9).max(180000), indices: z.array(z.number().int().nonnegative()).min(3).max(60000), color: z.string().regex(/^#[\da-f]{6}$/i), ao: z.array(z.number().min(0).max(1)).max(60000).optional() })).min(1).max(64).refine(isStageMesh, "静态模型网格无效或超过 2 万三角面上限").optional(),
+    meshParts: z.custom<StageMesh>(isStageMesh, { message: stageMeshMessage, abort: true }).optional(),
     presetId: z.string().refine(id=>[...presetCatalog,...virtualStageAssets].some(item=>item.id===id)).optional(),
     geometry: z.record(z.string().regex(/^[a-zA-Z]+$/), z.union([z.number().min(0).max(10000), z.boolean()])).refine(value => Object.entries(value).every(([key, value]) => !/segments/i.test(key) || typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 64)),
     position: vector, rotation: z.strictObject({ rotationX: number, rotationY: number, rotationZ: number }).optional(), scale: z.strictObject({ scaleX: number, scaleY: number, scaleZ: number }).optional(), pose: z.partialRecord(z.enum(joints), vector).optional(), hiddenParts: z.array(z.enum(joints)).max(16).optional(),
     material: z.strictObject({ type: z.enum(["standard", "basic", "phong", "lambert"]), color, roughness: z.number().min(0).max(1).optional(), metalness: z.number().min(0).max(1).optional(), opacity: z.number().min(0).max(1).optional(), transparent: z.boolean().optional(), wireframe: z.boolean().optional() }),
   }).refine(object=>object.objType==="mesh"?!!object.meshParts:!object.meshParts,"静态模型必须提供有效网格").refine(object=>object.objType==="preset"?!!object.presetId:!object.presetId).refine(object => object.objType === "mannequin" || !object.pose && !object.hiddenParts && !object.appearance)).max(200).refine(objects => new Set(objects.map(object => object.threeJsonId)).size === objects.length),
 }).superRefine((scene, context) => {
-  if(scene.objectList.reduce((sum,object)=>sum+(object.meshParts?.reduce((total,part)=>total+part.positions.length/3,0)??0),0)>240000)context.addIssue({code:"custom",message:"片场导入模型总计最多24万个顶点，请简化模型"});
-  if(scene.objectList.reduce((sum,object)=>sum+(object.meshParts?.reduce((total,part)=>total+part.indices.length/3,0)??0),0)>80000)context.addIssue({code:"custom",message:"片场导入模型总计最多 8 万三角面，请简化模型"});
+  const meshError = stageSceneMeshError(scene.objectList);
+  if (meshError) context.addIssue({ code: "custom", message: meshError });
   for (const object of scene.objectList) if (object.attachment && (object.objType === "mannequin" || !scene.objectList.some(parent => parent.threeJsonId === object.attachment!.objectId && parent.objType === "mannequin"))) context.addIssue({ code: "custom", message: "道具需要绑定到有效人物的手部" });
 });
 export const planSchema = z.strictObject({ name: z.string().trim().min(1).max(80), duration: z.number().min(0.2).max(300),

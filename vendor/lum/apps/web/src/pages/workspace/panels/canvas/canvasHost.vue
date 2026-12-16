@@ -51,6 +51,7 @@ import { isBoardAssetPath, readBoardProjects } from "../storyboard/boardProject"
 const boardImagePicker = defineAsyncComponent(() => import("../storyboard/boardImagePicker.vue"));
 provide("lumShotReview", defineAsyncComponent(() => import("../storyboard/boardVideoReview.vue")));
 provide("lumShotPlayer", defineAsyncComponent(() => import("@/components/videoPlayer.vue")));
+provide("lumStageEditor", defineAsyncComponent(() => import("../storyboard/canvasStageEditor.vue")));
 const props = withDefaults(defineProps<{
   active?: boolean;
   settingsVisible?: boolean;
@@ -70,6 +71,14 @@ const workspaceStore = useWorkspaceStore();
 const canvases = shallowRef<{ id: string; name: string }[]>([]);
 let fileActionBusy = false;
 provide("canvasList", canvases);
+provide<ListCanvasImages>("lumStageImages", async (signal, canvasPath) => {
+  const directory = workspaceStore.project?.directory;
+  if (!directory) throw new Error("请先打开项目");
+  const nodes = await readDocumentNodes(directory, { canvasPath, includeImageOutputs: true, signal });
+  return nodes.flatMap(({ canvasPath, nodeId, label, imageOutput }) =>
+    imageOutput?.path.startsWith("assets/") && isBoardAssetPath(imageOutput.path)
+      ? [{ canvasPath, nodeId, label, ...imageOutput }] : []);
+});
 const replacement = shallowRef<{ directory: string; listImages: ListCanvasImages; apply: ReplaceNodeImage; owner: AbortSignal }>();
 provide<OpenNodeImagePicker>("openNodeImagePicker", (nodeId, apply, owner) => {
   const directory = workspaceStore.project?.directory, target = canvasId.value;
@@ -480,10 +489,10 @@ function getCanvasContext() {
   return props.active ? activeInstance.value?.getCanvasContext() : undefined;
 }
 
-async function flushSave(action?: () => Promise<void>) {
+async function flushSave(action?: () => Promise<void>, reason?: "leave") {
   const panels = entries.value.map(entry => instances.get(entry.key)).filter((panel): panel is CanvasInstance => !!panel);
   if (!action) {
-    await Promise.all(panels.map(panel => panel.flushSave()));
+    await Promise.all(panels.map(panel => panel.flushSave(undefined, reason)));
     return;
   }
   // 重命名文件期间暂停所有实例自动保存，目标实例同步新路径后再恢复。
@@ -767,6 +776,7 @@ async function sendWritingChapter(chapter: Parameters<CanvasInstance["sendWritin
 
 defineExpose({
   sendWritingChapter,
+  writingScriptId: (chapterId: string) => activeInstance.value?.writingScriptId(chapterId),
   importGallery,
   captureGallery: (...args: Parameters<CanvasInstance["captureGallery"]>) => {
     if (!activeInstance.value) throw new Error("请先打开要分享的画布");

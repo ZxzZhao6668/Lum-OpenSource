@@ -130,6 +130,8 @@ export type SceneWeather = {
 export type SceneObjectGroup = { id: string; name: string; objectIds: string[] };
 /** 时间轴分组：items是轨道的行key（camera:机位ID / track:动线ID）。 */
 export type TimelineFolder = { id: string; name: string; collapsed?: boolean; items: string[] };
+export const modelDetails = ["自动", "远景", "中景", "近景"] as const;
+export type ModelDetail = typeof modelDetails[number];
 export type SceneDocument = {
   version: 1;
   objects: SceneObject[];
@@ -141,7 +143,7 @@ export type SceneDocument = {
   gridVisible: boolean;
   display?: { axesVisible?: boolean; shadowsEnabled?: boolean };
   /** 成片画幅，默认16:9。 */
-  film?: { format?: FilmFormat };
+  film?: { format?: FilmFormat; detail?: ModelDetail };
   atmosphere?: SceneAtmosphere;
   terrain?: SceneTerrain;
   time?: SceneTime;

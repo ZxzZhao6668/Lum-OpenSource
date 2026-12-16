@@ -297,9 +297,9 @@ export function createAiSceneDraft(input: { document: SceneDocument; assets: Sce
     for (const asset of getSetTemplateAssets()) if (!assets.has(asset.id)) assets.set(asset.id, asset);
     const saved = draft;
     try {
-      const { view } = await runSetTemplate(template, async (name, args) => tools.get(name)!.execute(args, signal), at, (draft.terrain?.size ?? worldSizeLimits.default) / 2);
+      const { view } = await runSetTemplate(template, async (name, args) => tools.get(name)!.execute(args, signal), at, (draft.terrain?.size ?? worldSizeLimits.default) / 2, draft.terrain);
       signal?.throwIfAborted();
-      commit(groupSetObjects(template, saved, draft));
+      commit(groupSetObjects(template, saved, draft, view));
       return { template: template.name, added: draft.objects.length - saved.objects.length, group: draft.objectGroups?.at(-1)?.name, view };
     } catch (error) { draft = saved; throw error; }
   });

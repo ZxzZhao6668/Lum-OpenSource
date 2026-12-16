@@ -61,6 +61,7 @@ async function imageData(item: ImageResult, threadId: string) {
 
 export async function runCodexImage(options: {
   prompt: string; images: ImageData[]; ratio?: string; size?: string; signal: AbortSignal;
+  onProgress?: (stage: "waiting" | "generating" | "saving") => void;
 }) {
   let output: { item: ImageResult; threadId: string } | undefined;
   let explanation = "";
@@ -71,7 +72,12 @@ export async function runCodexImage(options: {
     mode: "image", signal: options.signal, prompt: options.prompt + ratio + resolution,
     images: options.images.map(image => `data:${image.mimeType};base64,${image.data}`),
     onText: delta => { if (explanation.length < 300) explanation += delta; },
-    onImage: (item, threadId) => { output ??= { item, threadId }; },
+    onImageStage: stage => { if (!output) options.onProgress?.(stage); },
+    onImage: (item, threadId) => {
+      if (output) return;
+      output = { item, threadId };
+      if (!item.failure && item.status !== "failed" && (item.result || item.savedPath)) options.onProgress?.("saving");
+    },
   });
   options.signal.throwIfAborted();
   if (!output) throw new Error(`Codex 未生成图片。${explanation.trim().slice(0, 300) || "请检查当前账号的图片生成权限。"}`);

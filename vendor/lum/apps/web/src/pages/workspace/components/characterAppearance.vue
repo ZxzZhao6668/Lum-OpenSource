@@ -65,7 +65,7 @@ const lock = defineModel<Appearance>();
 const busy = defineModel<boolean>("busy", { required: true });
 const extracting = ref(false);
 const error = ref("");
-const ai = useNodeAi();
+const ai = useNodeAi("角色造型");
 const config = ref<{ model?: string; followDefaultModel?: boolean }>({});
 const { models, selected, choose, loading, thinkingLevel } = useTextModel(config, busy);
 const modelKey = (item: NodeAiModel) => JSON.stringify([item.providerId, item.modelId]);

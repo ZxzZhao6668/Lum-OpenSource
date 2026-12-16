@@ -8,6 +8,7 @@ import { z } from "@lum/nodes-scaffold/runtime";
 import { disposeObject } from "./sceneResources";
 import { validateModel } from "./assetLibrary";
 import { createTubeGeometry, tubeSegments } from "./assetModelParts";
+import { detailLevels, trimLevel } from "./detailCatalog";
 
 const coordinate = z.number().finite().min(-100).max(100);
 const vector = z.strictObject({ x: coordinate, y: coordinate, z: coordinate });
@@ -148,7 +149,8 @@ export function createModelGroup(definition: ModelDefinition, signal?: AbortSign
   const batches = instanceParts && model.parts.length >= 6 ? new Map<string, Mesh<BufferGeometry, MeshStandardMaterial>[]>() : undefined;
   try {
     let triangles = 0;
-    for (const part of model.parts) {
+    const limits = detailLevels.get(definition);
+    for (const [index, part] of model.parts.entries()) {
       signal?.throwIfAborted();
       const geometryKey = JSON.stringify([part.shape, part.profile, part.depth, part.path, part.radius, part.vertices, part.indices]);
       let geometry = geometries.get(geometryKey);
@@ -166,13 +168,15 @@ export function createModelGroup(definition: ModelDefinition, signal?: AbortSign
         materials.set(materialKey, material);
       }
       const mesh = new Mesh(geometry, material);
+      const tier = !limits || index < limits[0] ? 0 : index < limits[1] ? 1 : 2;
+      if (tier) mesh.userData.lumDetailTier = tier;
       group.add(mesh);
       mesh.name = part.name;
       mesh.position.set(part.position.x, part.position.y, part.position.z);
       mesh.rotation.set(MathUtils.degToRad(part.rotation.x), MathUtils.degToRad(part.rotation.y), MathUtils.degToRad(part.rotation.z));
       mesh.scale.set(part.scale.x, part.scale.y, part.scale.z);
       if (batches && !material.transparent) {
-        const key = geometry.id + "/" + material.uuid;
+        const key = geometry.id + "/" + material.uuid + "/" + (limits ? tier : trimLevel(part.name));
         const parts = batches.get(key);
         if (parts) parts.push(mesh);
         else batches.set(key, [mesh]);
@@ -190,6 +194,7 @@ export function createModelGroup(definition: ModelDefinition, signal?: AbortSign
       const batch = new InstancedMesh(first.geometry, first.material, parts.length);
       modelPartBatches.add(batch);
       batch.name = first.name;
+      if (first.userData.lumDetailTier) batch.userData.lumDetailTier = first.userData.lumDetailTier;
       batch.userData.lumPartNames = parts.map(part => part.name);
       parts.forEach((part, index) => batch.setMatrixAt(index, part.matrix));
       batch.instanceMatrix.needsUpdate = true;

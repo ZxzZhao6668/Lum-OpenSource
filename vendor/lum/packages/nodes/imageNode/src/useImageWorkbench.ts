@@ -80,7 +80,7 @@ export function useImageWorkbench(options: ImageWorkbenchOptions) {
   const getPersistence = useNodePersistence();
   const getNodeTools = useNodeToolsContext();
   const children = useImageWorkbenchChildren(node);
-  const ai = useNodeAi();
+  const ai = useNodeAi("图像工作台");
   const files = useNodeFiles();
   const lifetime = new AbortController();
   const lease = Symbol();

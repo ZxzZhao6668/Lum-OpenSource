@@ -9,6 +9,7 @@
       <loadingPage v-model:visible="workspaceStore.projectLoadingVisible" v-model:drawn="workspaceStore.projectLoadingDrawn" :active="workspaceStore.projectLoading" />
       <ffmpegRequired />
       <settingsPanel v-model="hostSettingsVisible" />
+      <codexActivityDock />
       <desktopQuit v-if="actualPlatform.isDesktop" />
       <updateBox
         v-if="updateBoxBuild && !installFailure"
@@ -44,6 +45,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch, watchEffect } from "vue";
 import settingsPanel from "@/components/settings/index.vue";
+import codexActivityDock from "@/components/codexActivityDock.vue";
 import { ElMessage, useZIndex } from "element-plus";
 import { elementLocales } from "@lum/i18n/elementPlus";
 import { ConfigProvider, type GlobalConfigProvider } from "tdesign-vue-next";
@@ -93,6 +95,7 @@ function receiveHostSettings(event: MessageEvent) {
   if (event.data?.type === "laper:projectName") {
     if (typeof event.data.name === "string" && event.data.name.trim() && event.data.name.length <= 120) {
       hostProjectName = event.data.name.trim();
+      workspaceStore.embeddedNameEditable = event.data.editable === true;
       syncHostProjectName();
     }
     return;

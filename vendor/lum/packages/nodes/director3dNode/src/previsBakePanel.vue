@@ -1,6 +1,6 @@
 <template>
   <section class="bakeContent">
-    <p>只烘焙场景与道具的环境遮蔽（AO）。人物始终排除，灯光和人物投影保持实时。</p>
+    <p>只烘焙场景与道具的环境遮蔽（AO）。离线烘焙最多 24 万三角面。更大的场景可直接用精细白模实时遮蔽。人物始终排除，灯光和人物投影保持实时。</p>
     <p v-if="stale" role="status">模型、布局或动画已变化，旧缓存已停用，请重新烘焙。</p>
     <label v-if="bake">使用烘焙<input type="checkbox" :checked="bake.enabled && !stale" :disabled="busy || stale" @change="emit('enabled',($event.target as HTMLInputElement).checked)" /></label>
     <label v-if="bake">遮蔽强度 {{ Math.round(bake.strength * 100) }}%<input type="range" min="0" max="1" step=".05" :value="bake.strength" :disabled="busy" @change="emit('strength',Number(($event.target as HTMLInputElement).value))" /></label>

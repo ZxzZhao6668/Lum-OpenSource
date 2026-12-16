@@ -175,6 +175,7 @@ html[data-lum-glass="off"] .galleryLibrary {
 .asList .galleryPop { z-index:1; }
 .asList .galleryPop:has(.galleryMenu) { z-index:3; }
 .asList .galleryMenu { bottom:auto; top:calc(100% + 2px); }
+.asList .galleryItem:last-child:not(:first-child) .galleryMenu { top:auto; bottom:calc(100% + 2px); }
 .asList .star { color:var(--hint); right:52px; background:transparent; }
 .galleryEmpty { text-align:center; margin:72px auto; display:grid; justify-items:center; gap:12px; color:var(--hint); }
 .galleryEmpty strong { color:var(--tone); font-size:1rem; }
@@ -216,7 +217,7 @@ html[data-lum-glass="off"] .galleryLibrary {
   .galleryTools { gap:14px; }
   .galleryControls {gap:8px;}
 }
-@media (max-width:880px) {
+@media (max-width:960px) {
   .galleryHeader {min-height:68px;}
   .galleryTools {flex-wrap:wrap;gap:22px;padding-bottom:0;border:0;margin:0 0 20px;}
   .galleryTools nav {width:100%;border-bottom:1px solid var(--edge);padding-bottom:8px;gap:26px;}
@@ -241,8 +242,9 @@ html[data-lum-glass="off"] .galleryLibrary {
   .heroActions .resume {max-width:100%;overflow:hidden;}
   .heroActions .mainCta,.heroActions .resume {font-size:.8rem;padding:0 12px;min-height:38px;gap:5px;}
   .heroActions .resume svg:last-child,.galleryTools nav svg,.sortButton span,.sortButton svg:last-child {display:none;}
-  .galleryTools nav {gap:22px;}
-  .galleryTools nav button {font-size:.85rem;gap:5px;}
+  .galleryTools nav {gap:22px;overflow-x:auto;scrollbar-width:thin;}
+  .galleryTools nav button {flex-shrink:0;font-size:.85rem;gap:5px;}
+  .galleryTools nav button[aria-pressed=true]::after {bottom:-8px;}
   .galleryItems {gap:14px 12px;}
   .openProject strong {margin-left:10px;margin-right:38px;font-size:.9rem;}
   .opened {margin-left:10px;font-size:.72rem;margin-bottom:12px;}
@@ -257,6 +259,11 @@ html[data-lum-glass="off"] .galleryLibrary {
   .galleryItems:not(.asList) .restore {position:static;margin:4px 10px 10px;}
 }
 @media (max-width:375px) {
+  .galleryBrand span {display:none;}
+  .heroActions {flex-wrap:wrap;}
+  .heroActions .resume {max-width:100%;}
+  .galleryControls {gap:4px;}
+  .asList .opened {overflow:hidden;text-overflow:ellipsis;}
   .galleryItems { grid-template-columns:minmax(0,1fr); }
   .galleryTools nav {gap:14px;}
   .heroActions .resume svg {display:none;}

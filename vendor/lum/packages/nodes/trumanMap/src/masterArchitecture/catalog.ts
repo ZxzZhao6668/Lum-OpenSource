@@ -1,4 +1,5 @@
 import { addBuildingDetails } from "./buildingDetailing";
+import { ancientStreetDesigns } from "./ancientStreet";
 import { trimGroundSlabs } from "./groundTrim";
 import type { ModelDefinition } from "../modelGeometry";
 import type { SceneAsset } from "../sceneDocument";
@@ -862,6 +863,7 @@ const groups = [
   { name: "白模·民族与地域民居", designs: whiteFolkHomesDesigns },
   { name: "白模·世界民居与民俗宗教建筑", designs: whiteFolkWorldDesigns },
   { name: "白模·古风内景", designs: whiteGuFengDesigns },
+  { name: "影视外景·古街与悬楼", designs: ancientStreetDesigns },
 ];
 const prototypes = groups.flatMap(group => group.designs.map(prototype => ({ ...prototype, group: group.name })));
 const ids = new Map(prototypes.map((_, design) => ["masterArchitecture" + String(design).padStart(4, "0"), design]));

@@ -24,6 +24,7 @@ export function useNodeJsonFile<T>(fileName: string, options: { create: () => T;
   const state = useNodeDocumentState();
   let workspace: ReturnType<typeof files.getWorkspaceFiles>;
   let snapshot: Snapshot | undefined;
+  let opening: Promise<void> | undefined;
   let saving = Promise.resolve();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let revision = 0;
@@ -48,6 +49,8 @@ export function useNodeJsonFile<T>(fileName: string, options: { create: () => T;
         delete data.fileSnapshot;
       }
       ready.value = true;
+      // 重载已成功读取磁盘版本，不能让重载前失败的保存继续阻塞后续任务。
+      saving = Promise.resolve();
       state.dirty = false;
       state.error = "";
     } catch (error) {
@@ -60,9 +63,10 @@ export function useNodeJsonFile<T>(fileName: string, options: { create: () => T;
     const text = JSON.stringify(value.value, null, 2);
     saving = saving.catch(() => {}).then(async () => {
       if (!snapshot) throw new Error("节点文件尚未加载，无法保存");
-      if (text === snapshot.text) return;
-      snapshot.revision = await workspace.writeTextSnapshot(path, text, snapshot);
-      snapshot.text = text;
+      if (text !== snapshot.text) {
+        snapshot.revision = await workspace.writeTextSnapshot(path, text, snapshot);
+        snapshot.text = text;
+      }
       if (current === revision) { state.dirty = false; state.error = ""; }
     }).catch(error => { state.error = errorMessage(error, "节点文件保存失败"); throw error; });
     return saving;
@@ -80,18 +84,30 @@ export function useNodeJsonFile<T>(fileName: string, options: { create: () => T;
   }
 
   async function flush() {
-    if (timer) { clearTimeout(timer); timer = undefined; await write(); }
     let pending: Promise<void>;
-    do { pending = saving; await pending; } while (pending !== saving);
+    do {
+      if (timer) { clearTimeout(timer); timer = undefined; pending = write(); }
+      else pending = saving;
+      await pending;
+    } while (timer || pending !== saving);
   }
 
   async function reload() {
     await flush().catch(() => {});
     snapshot = undefined;
-    await load();
+    await (opening = load());
+  }
+
+  /** 付费任务开始前也要核对磁盘版本，即使本地没有待写入的修改。 */
+  async function verifyRevision() {
+    await flush();
+    if (!ready.value || !snapshot || (await workspace.readTextSnapshot(path)).revision !== snapshot.revision) {
+      throw new Error("节点文件已变化，请刷新节点并核对后再继续");
+    }
   }
 
   nodeEvent.on("save", async () => {
+    if (loading.value && opening) await opening;
     if (!ready.value) throw new Error(state.error || "节点文件尚未加载，无法保存");
     await flush();
   });
@@ -99,6 +115,6 @@ export function useNodeJsonFile<T>(fileName: string, options: { create: () => T;
     if (!ready.value) throw new Error("节点文件尚未加载");
     return { filePath: undefined, fileSnapshot: JSON.stringify(value.value) };
   });
-  onMounted(() => { void load(); });
-  return { value, ready, loading, state, path, touch, flush, reload };
+  onMounted(() => { opening = load(); });
+  return { value, ready, loading, state, path, touch, flush, reload, verifyRevision };
 }

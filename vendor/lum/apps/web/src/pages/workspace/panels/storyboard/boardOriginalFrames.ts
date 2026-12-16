@@ -1,18 +1,18 @@
-import { headingText, importOriginalScript, originalClockHeading, originalSceneBlock, originalShotHeading, sectionHeader } from "@lum/node-shot-script/importOriginalScript";
+import { headingText, importOriginalScript, originalClockHeading, originalTimecodeHeading, originalSceneBlock, originalShotHeading, sectionHeader } from "@lum/node-shot-script/importOriginalScript";
 import { originalClip, originalSections, type OriginalSection } from "@lum/node-shot-script/originalAnalysis";
 import { dialogueText, type Shot, type ShotDocument } from "@lum/node-shot-script/shotData";
 import type { BoardFrame } from "./boardTimelineModel";
 
-function clipIdentity(line: string) {
+function clipIdentity(line: string, timecode = false) {
   const header = headingText(line);
   const match = originalShotHeading(header);
   if (match) return { key: "clip:" + String(match.number).padStart(2, "0"), header };
-  const clock = originalClockHeading(header);
+  const clock = originalClockHeading(header) ?? (timecode ? originalTimecodeHeading(header) : undefined);
   if (clock) return { key: `time:${clock.from}-${clock.to}`, header };
 }
 
 export function originalClipIdentity(shot: Shot) {
-  const identity = clipIdentity(shot.description.split("\n", 1)[0]!);
+  const identity = clipIdentity(shot.description.split("\n", 1)[0]!, true);
   if (identity) return identity;
   for (const line of shot.videoPrompt.split("\n")) {
     const fromPrompt = clipIdentity(line);
@@ -23,11 +23,12 @@ export function originalClipIdentity(shot: Shot) {
 export function originalClipTexts(text: string) {
   const clips = new Map<string, string>();
   const lines = text.replace(/\r\n?/g, "\n").split("\n");
+  const timecode = !lines.some(line => originalShotHeading(line) || originalClockHeading(line));
   let start = 0;
   let key = "";
   for (let i = 0; i <= lines.length; i++) {
     const line = lines[i];
-    const next = line === undefined ? undefined : clipIdentity(line);
+    const next = line === undefined ? undefined : clipIdentity(line, timecode);
     const ended = line === undefined || originalSceneBlock.test(line.trim()) || /^(?:导演级实拍)?分镜脚本结束|^脚本结束/.test(line.trim());
     if (!next && !ended) continue;
     if (key) {
@@ -47,7 +48,9 @@ export function originalShotTemplates(doc: ShotDocument) {
   // 仅用节点自己的解析器重建原始模板作精确比对，旧文件也可直接读取保存的镜头表。
   try {
     const baseline = importOriginalScript(doc.originalScript, doc.episodeTitle);
-    for (const shot of baseline.shots) {
+    for (const [index, shot] of baseline.shots.entries()) {
+      const id = doc.writingSync?.shotIds[index];
+      if (id) templates.set(id, shot);
       const identity = originalClipIdentity(shot);
       if (identity) templates.set(identity.key, shot);
     }
@@ -83,7 +86,7 @@ function sectionDialogues(shot: Shot, sections: OriginalSection[]) {
 
 export function originalBoardFrames(shot: Shot, template: Shot | undefined, rewrite: (text: string) => string, style = ""): BoardFrame[] | undefined {
   const [header, ...body] = shot.description.split("\n");
-  const visuals = header && clipIdentity(header)
+  const visuals = header && clipIdentity(header, true)
     ? originalSections(body.join("\n"), { header, duration: shot.duration }) : originalSections(shot.description);
   const sections = [originalClip(template ?? shot, style, 1).sections, visuals].find(rows =>
     rows.at(-1)?.to === shot.duration && rows.every((s, i) => s.from === (rows[i - 1]?.to ?? 0) && s.to > s.from));
@@ -110,11 +113,13 @@ export function originalBoardFrames(shot: Shot, template: Shot | undefined, rewr
       return value;
     }
     const lens = field("lens"), lighting = field("lighting"), sound = field("sound");
+    const transition = sectionHeader.exec(headingText(section.lines[0]!))?.[5];
+    const cut = transition && /^(?:切|硬切|回切|叠化)/.test(transition) ? transition : "";
     return {
       id: crypto.randomUUID(), from: section.from, to: section.to,
       scene: rewrite([visual?.lines[0] ?? section.lines[0], ...(unsectioned ? [unsectioned] : (visual ?? section).visuals)].join("\n")),
       shotSize: rewrite(field("shotSize")), camera: rewrite(field("camera")), dialogue: rewrite(dialogues[index]!.join("\n")),
-      cut: index ? "" : "起始",
+      cut: cut || (index ? "" : "起始"),
       note: rewrite([lens && "镜头参数：" + lens, lighting && "光影：" + lighting, sound && "声音设计：" + sound].filter(Boolean).join("\n")),
     };
   });

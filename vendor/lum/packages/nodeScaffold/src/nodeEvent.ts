@@ -6,7 +6,7 @@ import type { NodeInputValue, NodeOutput } from "./values";
 
 export type NodeEventCallbacks = {
   delete: () => void | Promise<void>;
-  save: (reason?: "reload") => void | Promise<void>;
+  save: (reason?: "reload" | "leave") => void | Promise<void>;
   copy: () => Record<string, unknown> | Promise<Record<string, unknown>>;
   canConnect: ValidConnectionFunc;
   [name: `input:${string}`]: (values: NodeInputValue[]) => void;
@@ -75,10 +75,10 @@ export function useNodeEvent(nodeId = useNodeId(), canvas = useVueFlow()) {
   }
 
   function emit(name: "delete"): Promise<void>;
-  function emit(name: "save", reason?: "reload"): Promise<void>;
+  function emit(name: "save", reason?: "reload" | "leave"): Promise<void>;
   function emit(name: "copy"): Promise<Record<string, unknown>>;
   function emit(name: "canConnect", ...args: Parameters<ValidConnectionFunc>): boolean;
-  function emit(...args: ["delete"] | ["save", "reload"?] | ["copy"] | ["canConnect", ...Parameters<ValidConnectionFunc>]) {
+  function emit(...args: ["delete"] | ["save", ("reload" | "leave")?] | ["copy"] | ["canConnect", ...Parameters<ValidConnectionFunc>]) {
     const events = registry.get(nodeId);
     if (args[0] === "canConnect") {
       return [...events?.canConnect ?? []].every(callback => callback(args[1], args[2]) === true);

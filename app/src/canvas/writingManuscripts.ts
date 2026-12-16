@@ -98,10 +98,13 @@ export async function collectWritingManuscripts(projectId: string | null = curre
     return await source.transaction('r', docs, async () => {
       const index = (await docs.get('episode:ep_001'))?.payload as EpisodeIndex | undefined;
       const chapters = index?.chapters ?? [{id:'ep_001', episodeId:'ep_001', title:'未分章草稿'}];
+      const archivedIds = new Set((index?.archived ?? []).map(entry => entry.episodeId || entry.id));
       const result: WritingManuscript[] = [];
       // Read one chapter at a time. Older storyboard rows embed full images.
       for (const [i, chapter] of chapters.entries()) {
-        const id = chapter.episodeId || (i === 0 ? 'ep_001' : chapter.id);
+        // Match writingBook's legacy first-chapter fallback without reading a recycled draft.
+        const id = chapter.episodeId || (i === 0 && !archivedIds.has('ep_001') ? 'ep_001' : chapter.id);
+        if (!id || archivedIds.has(id)) continue;
         const entries = await collectChapter(docs, projectId, chapter, id);
         for (const entry of entries) result.push(entry);
       }

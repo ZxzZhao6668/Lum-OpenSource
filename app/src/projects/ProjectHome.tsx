@@ -116,7 +116,9 @@ function ProjectLibrary() {
     finally { if(ticket===request.current)setLoading(false); }
   },[invalidateRequest]);
   useEffect(()=>{
-    const read = () => void refresh();
+    const read = () => {
+      if (!working.current && !dialog.current?.open) void refresh();
+    };
     read();
     window.addEventListener('focus',read);
     window.addEventListener('pageshow',read);
@@ -125,7 +127,7 @@ function ProjectLibrary() {
   useEffect(()=>{
     const outside = (e:Event)=>{if(!(e.target instanceof Element && e.target.closest('.galleryPop')))setPopup('');};
     const keys = (e:KeyboardEvent)=>{
-      if (dialog.current?.open) return;
+      if (dialog.current?.open || searchBox.current?.closest('[inert]')) return;
       if (e.key==='Escape') setPopup('');
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase()==='f') {e.preventDefault();searchBox.current?.select();}
     };
@@ -153,15 +155,18 @@ function ProjectLibrary() {
   }
   const open = (item:Card)=>void run(()=>openCanvasProject(item.id));
   function begin(edit:Edit) {
+    if (working.current) return;
     setPopup('');setError('');
     setName(edit.action==='create'?'':edit.item.name);
     setArtwork(edit.action==='create'?active.length%stills.length:edit.item.artwork);
     setEditing(edit);
   }
   function star(item:Card) {
+    if (working.current) return;
     try {
-      saveProjectOptions(item.id,{starred:!item.starred,artwork:item.artwork});
-      setCards(rows=>rows.map(card=>card.id===item.id?{...card,starred:!item.starred}:card));
+      const options = {...projectOptions(item.id),starred:!item.starred};
+      saveProjectOptions(item.id,options);
+      setCards(rows=>rows.map(card=>card.id===item.id?{...card,...options}:card));
     } catch {setError('本地偏好无法保存，请检查浏览器存储。');}
   }
   async function save() {
@@ -176,8 +181,8 @@ function ProjectLibrary() {
     }
     const item = editing.item;
     if (editing.action==='edit') {
-      if (item.id !== localCanvasId && name.trim()!==item.name) await renameProject(item.id,name);
-      saveProjectOptions(item.id,{artwork,starred:item.starred});
+      if (item.id !== localCanvasId && name.trim()!==item.name) await renameProject(item.id,name,item.name);
+      if (artwork !== item.artwork) saveProjectOptions(item.id,{...projectOptions(item.id),artwork});
     } else await trashProject(item.id,editing.action==='trash');
     setEditing(undefined);
     await refresh();
@@ -232,9 +237,9 @@ function ProjectLibrary() {
               </button>
               {item.trashedAt ? <button className="restore" disabled={busy} onClick={()=>begin({action:'restore',item})}><Icon name="restore" size={16}/>恢复</button> :
                 <>
-                  <button type="button" className="star" aria-pressed={!!item.starred} aria-label={'收藏 '+item.name} title={item.starred?'取消收藏':'收藏'} onClick={()=>star(item)}><Icon name="starred" size={17}/></button>
+                  <button type="button" className="star" disabled={busy} aria-pressed={!!item.starred} aria-label={'收藏 '+item.name} title={item.starred?'取消收藏':'收藏'} onClick={()=>star(item)}><Icon name="starred" size={17}/></button>
                   <div className="galleryPop">
-                    <button type="button" aria-label={item.name+'的项目操作'} aria-expanded={item.id===popup} className="itemMore" onClick={()=>setPopup(popup===item.id?'':item.id)}><Icon name="menu" size={20}/></button>
+                    <button type="button" disabled={busy} aria-label={item.name+'的项目操作'} aria-expanded={item.id===popup} className="itemMore" onClick={()=>setPopup(popup===item.id?'':item.id)}><Icon name="menu" size={20}/></button>
                     {popup===item.id && <div className="galleryMenu">
                       <button type="button" onClick={()=>begin({action:'edit',item})}><Icon name={item.id===localCanvasId?'art':'edit'} size={16}/>{item.id===localCanvasId?'更换封面':'名称与封面'}</button>
                       {item.id!==localCanvasId && item.id!=='legacy' && <button type="button" className="danger" onClick={()=>begin({action:'trash',item})}><Icon name="trash" size={16}/>移入回收站</button>}

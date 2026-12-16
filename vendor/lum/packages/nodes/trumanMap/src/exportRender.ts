@@ -20,6 +20,7 @@ export async function renderShootingTake(view: Viewport, take: ShootingTake, kin
   const aspect = filmFormats[take.format], size = getFilmSize(longEdge, aspect);
   const start = take.worldStart ?? (view.getFilmRange()?.start ?? view.getWorldSeconds() - take.startTime) + take.startTime;
   const count = kind === "video" ? Math.max(1, Math.ceil(take.duration * previsFps)) : 1;
+  const path = kind === "video" ? { frame: take.samples[0]!.frame, samples: take.samples } : undefined;
   const frame = document.createElement("canvas");
   const animationBase = performance.now() / 1000;
   let encoder: PrevisRecorder | undefined;
@@ -31,7 +32,8 @@ export async function renderShootingTake(view: Viewport, take: ShootingTake, kin
       signal.throwIfAborted();
       const at = kind === "video" ? i / previsFps : take.duration / 2;
       view.seekPerformance(start + at, i ? "move" : "start");
-      await view.captureCanvas(sampleShootingTake(take, at), longEdge, frame, animationBase + at, aspect);
+      const pose = view.bindDetailTake(sampleShootingTake(take, at), path);
+      await view.captureCanvas(pose, longEdge, frame, animationBase + at, aspect);
       if (encoder) await encoder.add(frame, i);
       await progress(frame);
     }

@@ -129,7 +129,8 @@ async function loadCatalog(signal: AbortSignal) {
   savedProjects.value = works;
 }
 const catalogImages = computed(() => {
-  const projects = props.referenceProject ? [props.referenceProject] : savedProjects.value;
+  const projects = props.referenceProject?.canvasStage ? [props.referenceProject, ...savedProjects.value]
+    : props.referenceProject ? [props.referenceProject] : savedProjects.value;
   return projects.flatMap(project => (project.assetCatalog ?? []).flatMap(entry => {
     const record = adoptedRecord(entry);
     if (record?.state !== "ready") return [];
@@ -157,7 +158,7 @@ watch(source, async (value, _, cleanup) => {
   search.value = "";
   error.value = "";
   if (props.replaceImage) selected.value = [];
-  loading.value = value === "canvas" || !!props.replaceImage;
+  loading.value = value === "canvas" || !!props.replaceImage || !!props.referenceProject?.canvasStage;
   if (!loading.value) return;
   const request = new AbortController();
   cleanup(() => request.abort());
@@ -184,7 +185,10 @@ async function confirm() {
       const nodes = await props.listCanvasImages(lifetime.signal);
       lifetime.signal.throwIfAborted();
       canvasImages.value = nodes.map(canvasChoice);
-    } else if (props.replaceImage && selected.value.some(item => "choice" in item)) await loadCatalog(lifetime.signal);
+    }
+    if ((props.replaceImage || props.referenceProject?.canvasStage) && selected.value.some(item => "choice" in item && !item.choice.canvasPath)) {
+      await loadCatalog(lifetime.signal);
+    }
     const picks: PickedReference[] = [];
     for (const item of selected.value) {
       if ("file" in item) {

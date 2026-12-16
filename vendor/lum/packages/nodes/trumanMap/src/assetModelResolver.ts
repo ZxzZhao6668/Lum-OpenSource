@@ -1,4 +1,5 @@
 import { sourceAssetsById } from "./assetCatalogSources";
+import { detailModels } from "./detailCatalog";
 import { createParametricAssetModel } from "./parametricAssetModel";
 import { createAssetStateVariant } from "./assetStateVariants";
 import { modelSchema, type ModelDefinition } from "./modelGeometry";
@@ -24,6 +25,11 @@ export function resolveAssetModel(asset: SceneAsset): ModelDefinition | undefine
   const brushTree = resolveBrushTree(asset);
   if (brushTree) return brushTree;
   if (recipe.revision !== 1 || !Number.isInteger(recipe.variant) || recipe.variant < 0 || recipe.variant > 26 || !assetStates.includes(recipe.state)) throw new Error("素材配方无效或版本不受支持");
+  const detail = detailModels.get(recipe.sourceId);
+  if (detail) {
+    if (recipe.variant || recipe.state !== "原始") throw new Error("精细白模仅支持原始配方");
+    return detail;
+  }
   const source = sourceAssetsById.get(recipe.sourceId);
   if (!source?.model) throw new Error("内置素材配方源不存在，请更新插件");
   const key = JSON.stringify([recipe.sourceId, recipe.variant, recipe.state, recipe.revision]);

@@ -77,6 +77,16 @@ export function bodyTiming(line: string) {
   if (match && !(/^(?:时间|time)$/i.test(match[1]!) && !/^\d/.test(match[2]!))) return match;
 }
 
+/** 仅在整份稿件没有镜号、也没有「[时码 | 标题]」时，把独立的起止时间码栏作为镜头开头。 */
+export function originalTimecodeHeading(line: string) {
+  const label = bodyTiming(line);
+  if (label?.[1] !== "起止时间码") return;
+  const pair = label[2]!.trim().replace(/[。；;]$/, "").split(rangeSeparator);
+  if (pair.length !== 2 || pair.some(value => !/^\d+(?:[:：]\d\d){1,2}(?:\.\d+)?$/.test(value))) return;
+  const from = timeValue(pair[0]!), to = timeValue(pair[1]!);
+  if (Number.isFinite(from) && Number.isFinite(to) && to > from) return { range: pair.join("-"), from, to };
+}
+
 export function shotTiming(tail: string, body: string[], sectionEnd: number | undefined, start: number, fallback: number, tag: string) {
   let duration: number | undefined;
   let rangeEnd: number | undefined;

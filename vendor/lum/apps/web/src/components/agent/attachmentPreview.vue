@@ -23,19 +23,19 @@
       :aria-label="`预览 ${attachment.name}`"
       @keydown.enter.prevent="imageRef?.showPreview()"
       @keydown.space.prevent="imageRef?.showPreview()"
-      @load="handleLoaded"
-      @error="handleError">
+      @load="!localPreviewOnly && handleLoaded($event)"
+      @error="handleImageError">
       <template #error><icon-photo :size="20" /></template>
     </el-image>
     <button v-else-if="attachment.mimeType.startsWith('video/')" class="thumbnailButton" type="button" :title="previewError || (preparingPreview ? '正在生成兼容预览…' : attachment.name)" :aria-label="`预览 ${attachment.name}`" :aria-busy="preparingPreview" :disabled="!thumbnailUrl" @click="videoPreviewVisible = true">
-      <video v-if="mediaSrc && !preparingPreview && !previewError" :src="mediaSrc" preload="auto" muted playsinline aria-hidden="true" @loadeddata="handleLoaded" @error="handleError" />
+      <video v-if="mediaSrc && !preparingPreview && !previewError" :src="mediaSrc" preload="auto" muted playsinline aria-hidden="true" @loadeddata="updateVideoPreview" @error="updateVideoPreview" />
       <icon-video class="videoIcon" :size="16" />
     </button>
     <div v-else class="fileAttachmentCard" :title="attachment.name"><icon-file-text :size="18" /><span>{{ attachment.name }}</span></div>
     <el-button v-if="removable" class="removeAttachment" circle :disabled="disabled" :aria-label="`移除 ${attachment.name}`" title="移除附件" @click="emit('remove')"><icon-x :size="10" /></el-button>
     <el-dialog v-model="videoPreviewVisible" :title="attachment.name" width="min(800px, 90vw)" alignCenter appendToBody destroyOnClose>
       <p v-if="preparingPreview || previewError" :role="previewError ? 'alert' : 'status'">{{ preparingPreview ? '正在生成兼容预览…' : previewError }}</p>
-      <video v-else-if="videoPreviewVisible && mediaSrc" class="videoPreview" :src="mediaSrc" controls playsinline preload="auto" @loadeddata="handleLoaded" @error="handleError" />
+      <video v-else-if="videoPreviewVisible && mediaSrc" class="videoPreview" :src="mediaSrc" controls playsinline preload="auto" @loadeddata="updateVideoPreview" @error="updateVideoPreview" />
     </el-dialog>
     <el-dialog v-model="textPreviewVisible" :title="attachment.name" width="min(720px, 90vw)" alignCenter appendToBody destroyOnClose>
       <p v-if="textLoading || textError" :role="textError ? 'alert' : 'status'">{{ textLoading ? '正在读取…' : textError }}</p>
@@ -53,7 +53,7 @@ import { useMediaPreview } from "@lum/node-shared/mediaPreview";
 import type { AgentAttachment } from "./types";
 import { readTextAttachment } from "./textAttachments";
 
-const props = defineProps<{ attachment: AgentAttachment; directory?: string; removable?: boolean; restorable?: boolean; disabled?: boolean }>();
+const props = defineProps<{ attachment: AgentAttachment; directory?: string; localPreviewOnly?: boolean; removable?: boolean; restorable?: boolean; disabled?: boolean }>();
 const emit = defineEmits<{ remove: []; restore: [] }>();
 const isText = computed(() => props.attachment.mimeType === "text/plain");
 const isMedia = computed(() => /^(image|video)\//.test(props.attachment.mimeType));
@@ -65,6 +65,21 @@ const imageRef = ref<ImageInstance>();
 const videoPreviewVisible = ref(false);
 const thumbnailUrl = ref("");
 const { src: mediaSrc, preparing: preparingPreview, error: previewError, handleError, handleLoaded } = useMediaPreview(thumbnailUrl, () => props.attachment.mimeType.startsWith("video/") ? "video" : "image");
+
+function handleImageError(event: Event) {
+  if (!props.localPreviewOnly) return handleError(event);
+  if (mediaSrc.value) previewError.value = "无法在本机解码图片，请转为 PNG 或 JPEG 后重新添加。";
+}
+
+function updateVideoPreview(event: Event) {
+  if (!props.localPreviewOnly) return event.type === "error" ? handleError(event) : handleLoaded(event);
+  // Codex 只在浏览器内解码。失败或没有视频轨时都跳过原片转码上传。
+  const video = event.currentTarget;
+  if (!(video instanceof HTMLVideoElement) || (video.currentSrc || video.src) !== mediaSrc.value) return;
+  if (event.type === "error" || !video.videoWidth || !video.videoHeight) {
+    previewError.value = "无法在本机解码，请将视频转为 MP4（H.264）后重新添加。";
+  }
+}
 
 watch(() => [props.directory, props.attachment.file, props.attachment.path, props.attachment.mimeType] as const, async ([directory, file, path, mimeType], _previous, onCleanup) => {
   videoPreviewVisible.value = false;

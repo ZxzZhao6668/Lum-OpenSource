@@ -27,8 +27,11 @@ export function useMediaModels() {
   return { models, loading, load, imageModels, videoModels, defaultImageModel, defaultVideoModel };
 }
 
-/** 视频模型的参考生视频模式最多接受几张图片；不支持图片参考时为 0。 */
+/** 多图模式未声明数量时由调用方限制。视频首尾帧不占用这里的参考图模式。 */
 export function maxImageReferences(model?: NodeMediaModel) {
-  return Math.max(0, ...(model?.mode ?? []).flatMap(mode => Array.isArray(mode)
+  const limit = Math.max(0, ...(model?.mode ?? []).flatMap(mode => Array.isArray(mode)
     ? [Number(mode.find(item => item.startsWith("imageReference:"))?.split(":")[1] ?? 0)] : []));
+  if (model?.type !== "image" || limit > 0) return limit;
+  if (model.mode?.includes("multiReference")) return Infinity;
+  return model.mode?.includes("singleImage") ? 1 : 0;
 }

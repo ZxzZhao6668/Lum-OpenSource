@@ -58,7 +58,7 @@ import { installPluginFile } from "../../installPluginFile";
 
 const props = defineProps<{ type: "tool" | "skill" }>();
 const emit = defineEmits<{ closed: [] }>();
-const ai = useNodeAi();
+const ai = useNodeAi("插件创作");
 const isSkill = computed(() => props.type === "skill");
 const visible = ref(true);
 const prompt = ref("");

@@ -21,7 +21,14 @@
           <label><span>持续时间（秒）</span><input :key="selectedClip.id + ':duration'" type="number" :value="Number(getPerformanceClipDuration(selectedClip).toFixed(3))" :min="(selectedClip.sourceOut - selectedClip.sourceIn) / 8" :max="(selectedClip.sourceOut - selectedClip.sourceIn) / 0.1" step="any" :disabled="disabled || planning" aria-label="片段持续时间秒数" @change="changeClipNumber('duration', $event)" /></label>
           <label><span>播放倍率</span><input :key="selectedClip.id + ':rate'" type="number" :value="Number(selectedClip.rate.toFixed(3))" min="0.1" max="8" step="any" :disabled="disabled || planning" aria-label="片段播放倍率，0.1到8倍" @change="changeClipNumber('rate', $event)" /></label>
         </div>
-        <label v-if="selectedClip.kind === 'pose' && hasBoneAnimation"><span>动作库</span><select :value="selectedClip.animation ?? ''" :disabled="disabled || planning" aria-label="片段骨骼动作库" @change="changeClipAnimation"><option value="">{{ selectedClip.motion ? '自定义骨骼编排' : '基础动作' }}</option><option v-for="animation in characterAnimationCatalog" :key="animation.id" :value="animation.id">{{ animation.name }} · {{ animation.duration.toFixed(1) }}秒</option></select></label>
+        <label v-if="selectedClip.kind === 'pose' && hasBoneAnimation"><span>动作库</span>
+          <select :value="selectedClip.animation ?? ''" :disabled="disabled || planning" aria-label="片段骨骼动作库" @change="changeClipAnimation">
+            <option value="">{{ selectedClip.motion ? '自定义骨骼编排' : '基础动作' }}</option>
+            <optgroup v-for="{ category, entries } in animationGroups" :key="category" :label="category">
+              <option v-for="animation in entries" :key="animation.id" :value="animation.id">{{ animation.name }} · {{ animation.duration.toFixed(1) }}秒</option>
+            </optgroup>
+          </select>
+        </label>
         <p v-if="selectedClip.kind === 'pose' && selectedClip.motion && selectedClip.animation" class="panelHint">动作库上保留当前骨骼编排。</p>
         <details class="sourceSettings"><summary>源区间</summary><div class="clipTiming"><label><span>入点（秒）</span><input type="number" :value="selectedClip.sourceIn" min="0" :max="selectedClip.sourceOut - 0.001" step="any" :disabled="disabled || planning" aria-label="源素材入点" @change="changeClipNumber('sourceIn', $event)" /></label><label><span>出点（秒）</span><input type="number" :value="selectedClip.sourceOut" :min="selectedClip.sourceIn + 0.001" :max="selectedClip.sourceDuration" step="any" :disabled="disabled || planning" aria-label="源素材出点" @change="changeClipNumber('sourceOut', $event)" /></label></div></details>
         <p v-if="selectedClip.trigger" class="panelHint">触发：{{ triggerLabel(selectedClip) }}</p>
@@ -102,7 +109,7 @@ import { getSceneLife, sceneLifeSchema, type SceneLife, type LifeStatus } from "
 import { getPerformanceEventDuration, getPerformanceObjectIds, getPerformanceTracks, mergePerformanceTracks, type PerformanceTrack, type PerformanceEvent } from "./performanceDocument";
 import { performanceColor } from "./performanceOverlay";
 import { getPerformanceClips, getPerformanceClipDuration, performanceClipSchema, type PerformanceClip, type PerformanceEffectClip } from "./performanceClips";
-import { characterAnimationCatalog, getCharacterAnimation } from "./characterAnimations";
+import { animationGroups, getCharacterAnimation } from "./characterAnimations";
 import type { SceneObject, SceneObjectGroup } from "./sceneDocument";
 
 const props = defineProps<{ modelValue?: SceneLife; objects?: SceneObject[]; groups?: SceneObjectGroup[]; effectParts?: { id: string; name: string }[]; worldSeconds?: number; selectedObjectId?: string; selectedTrackId?: string; selectedPoint?: number; selectedClipId?: string; disabled?: boolean; status?: LifeStatus; planning?: boolean; aiAvailable?: boolean; aiModelSelected?: boolean; drawing?: boolean; draftPointCount?: number; running?: boolean; completed?: boolean }>();
