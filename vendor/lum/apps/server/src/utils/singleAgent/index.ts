@@ -3,9 +3,11 @@ import { mkdir, rm } from "@lum/file";
 import { t } from "@/lib/i18n";
 import { createAgentSession, DefaultResourceLoader, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
 import type { AgentSession, ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { ImageContent } from "@earendil-works/pi-ai";
 import type { QuestionContext } from "@lum/tools-scaffold/runtime";
 import { createAgentToolContext } from "@/agent/tools";
-import { createAgentModel } from "@/agent/runtime/model";
+import { createAgentModel, createCodexAgentModel } from "@/agent/runtime/model";
+import { codexTextProvider } from "@/utils/ai/codexChat";
 import { configureAgentRequests } from "@/agent/runtime/requests";
 import { getToolResultText } from "@/agent/runtime/sessions";
 import { createQuestionContext, answerQuestion } from "@/agent/bridge/question";
@@ -166,6 +168,8 @@ export async function run(options: {
   providerId: string;
   modelId: string;
   thinkingLevel?: ThinkingLevel;
+  images?: ImageContent[];
+  includeToolResults?: boolean;
 }, send: (event: SingleAgentEvent) => void, signal?: AbortSignal, onStart?: () => void) {
   const state = getSession(options.sessionId);
   if (state.active) throw Object.assign(new Error("此对话正在运行，请等待当前回复完成"), { status: 409 });
@@ -204,11 +208,14 @@ export async function run(options: {
         finally { finishAction(active); }
       },
     }));
-    const { runtime, effectiveThinkingLevel } = await createAgentModel(options.providerId, options.modelId, options.thinkingLevel);
+    const codex = options.providerId === codexTextProvider;
+    const { runtime, effectiveThinkingLevel } = codex
+      ? await createCodexAgentModel(options.modelId, options.thinkingLevel)
+      : await createAgentModel(options.providerId, options.modelId, options.thinkingLevel);
     active.controller.signal.throwIfAborted();
     const settingsManager = SettingsManager.inMemory({
       compaction: { enabled: false },
-      retry: { enabled: true, maxRetries: 3, baseDelayMs: 2000, provider: { maxRetries: 0 } },
+      retry: { enabled: !codex, maxRetries: 3, baseDelayMs: 2000, provider: { maxRetries: 0 } },
     });
     const agentDir = join(state.cwd, ".agent");
     const systemPrompt = [...new Set([state.systemPrompt || "请根据用户要求完成当前任务，按需使用提供的工具。", ...tools.flatMap(tool => tool.promptGuidelines ?? [])])].filter(Boolean).join("\n\n");
@@ -277,12 +284,12 @@ export async function run(options: {
         if (event.type === "tool_execution_end") {
           const result = { id: event.toolCallId, name: event.toolName, result: event.isError ? event.result : imageToolResults.get(event.toolCallId) ?? event.result };
           imageToolResults.delete(event.toolCallId);
-          toolResults.push(result);
+          if (options.includeToolResults !== false) toolResults.push(result);
           send({ type: "toolResult", ...result });
         }
       }
     });
-    await session.prompt(options.prompt, { expandPromptTemplates: false });
+    await session.prompt(options.prompt, { expandPromptTemplates: false, images: options.images });
     active.controller.signal.throwIfAborted();
     const reply = session.messages.findLast(message => message.role === "assistant");
     if (!reply || reply.role !== "assistant") throw new Error("模型未返回回复");

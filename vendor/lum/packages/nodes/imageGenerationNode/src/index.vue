@@ -15,6 +15,7 @@
     <template v-if="editor?.mode" #top><div ref="paintToolbar" /></template>
     <template #topActions>
       <el-button text title="图像工具" aria-label="图像工具" :disabled="workbenchUnavailable" @click.stop="openWorkbench">{{ workbenchPanel?.busy ? '图像工具 · 处理中' : '图像工具' }}</el-button>
+      <imageDirector :src="previewUrl" :aspect="imageWidth / 240" :disabled="workbenchUnavailable" />
       <el-button class="panoramaButton" :icon="IconPanoramaHorizontal" :disabled="generating || deleting || uploading || editor?.busy || lighting?.generating || multiAngle?.generating || gridSplit?.splitting || panorama?.busy || !previewUrl" text title="全景图" aria-label="全景图" @click.stop="panorama?.open($event)">全景图<icon-chevron-down class="menuChevron" :size="14" /></el-button>
       <el-button :icon="IconBrush" :disabled="generating || deleting || uploading || lighting?.generating || multiAngle?.generating || panorama?.busy || !previewUrl || gridSplit?.splitting" text title="局部重绘" aria-label="局部重绘" @click.stop="startEditor('inpaint')">局部重绘</el-button>
       <el-button :icon="IconSun" :disabled="generating || deleting || uploading || lighting?.generating || multiAngle?.generating || panorama?.busy || !previewUrl || gridSplit?.splitting" text title="打光" aria-label="打光" @click.stop="openLighting">打光</el-button>
@@ -204,6 +205,7 @@ import { applyBatchResults, batchAttempt, type ImageBatch, type BatchAttempt } f
 import imageBatchGallery from "./components/imageBatchGallery.vue";
 import type { NodeMediaResult } from "@lum/nodes-scaffold/nodeAi";
 import generationSettings from "./components/generationSettings.vue";
+import imageDirector from "@lum/node-shared/imageDirector.vue";
 
 defineOptions({
   inheritAttrs: false,
@@ -488,7 +490,12 @@ const generationInput = computed<Omit<NodeImageRequest, "directory"> | undefined
       const index = imageSources.value.findIndex(src=>src.image.path===actor.image.path);
       if (index>=0) input.prompt += "\n参考图 "+(index+1)+" 为"+actor.name.replace(/[@{}\r\n]/g," ")+"定妆图，保持人物身份与造型。";
     }
-    input.prompt = film.append(input.prompt, "media", match, input.modelId, directionTarget,false,data.value.castStages);
+    type AssetOrigin = { kind?: string; characterForm?: string };
+    const { shotAsset, scriptSource } = node.data as { shotAsset?: AssetOrigin; scriptSource?: AssetOrigin };
+    const origin = shotAsset ?? scriptSource;
+    const isolated = origin?.kind === "scene" || (origin?.kind === "character" && origin.characterForm !== "human");
+    input.prompt = isolated ? film.appendAsset(input.prompt, input.modelId, directionTarget, origin?.kind === "character" ? "character" : "scene")
+      : film.append(input.prompt, "media", match, input.modelId, directionTarget,false,data.value.castStages);
   }
   if (inpaint) {
     let imageIndex = 3 + (inpaint.images?.length ?? 0);

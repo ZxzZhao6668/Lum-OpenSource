@@ -3,6 +3,7 @@ import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import type { ThinkingLevel } from "@/lib/modelReasoning";
 import { getConfiguredModel } from "@/utils/ai";
 import { streamMcpChat } from "@/utils/ai/mcpChat";
+import { codexTextProvider, listCodexTextModels, streamCodexChat } from "@/utils/ai/codexChat";
 import { t } from "@/lib/i18n";
 
 export function getAgentModelConfiguration(providerId: string, modelId: string, thinkingLevel?: ThinkingLevel) {
@@ -13,6 +14,27 @@ export function getAgentModelConfiguration(providerId: string, modelId: string, 
     throw Object.assign(new Error(t`模型 ${configured.model.label} 不支持推理等级 ${thinkingLevel}`), { status: 400, code: "UNSUPPORTED_REASONING_EFFORT" });
   }
   return { ...configured, thinkingLevel, effectiveThinkingLevel: thinkingLevel ?? "off" };
+}
+
+// 仅供已验证本机来源的临时 Agent 使用。画布对话仍由独立的会话管理器处理。
+export async function createCodexAgentModel(modelId: string, thinkingLevel?: ThinkingLevel) {
+  const selected = (await listCodexTextModels()).find(model => model.modelId === modelId);
+  if (!selected) throw new Error("当前 Codex 模型不可用，请在场景 Agent 中重新选择本机模型");
+  if (thinkingLevel !== undefined && !selected.reasoningLevels.some(level => level === thinkingLevel))
+    throw new Error("当前 Codex 模型不支持所选思考强度，请切换为默认或其他档位");
+  const runtime = await ModelRuntime.create({ credentials: new InMemoryCredentialStore(), modelsPath: null, refreshOnCreate: false });
+  runtime.registerProvider(codexTextProvider, {
+    api: codexTextProvider, baseUrl: "local://codex",
+    streamSimple: streamCodexChat.bind(undefined, thinkingLevel),
+    models: [{
+      id: selected.modelId, name: selected.label, input: ["text", "image"], reasoning: false,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      contextWindow: "contextWindow" in selected ? selected.contextWindow ?? 128000 : 128000, maxTokens: 32768,
+    }],
+  });
+  // 仅用于 SDK 的内存校验，实际登录由本机 Codex 处理。推理档位由上面的适配器透传。
+  await runtime.setRuntimeApiKey(codexTextProvider, "local-codex");
+  return { runtime, effectiveThinkingLevel: "off" as const };
 }
 
 export async function createAgentModel(providerId: string, modelId: string, thinkingLevel?: ThinkingLevel) {

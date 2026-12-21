@@ -1,4 +1,4 @@
-import { artPrompt, isArtStyle, type ArtStyleId } from "./artStyle";
+import { artPrompt, assetStyleText, isArtStyle, type ArtStyleId } from "./artStyle";
 
 // 项目只保存采用的文字。参考图片、模型凭据和个人评价不随工作区文件流转。
 export const directionPath = "filmDirection.json";
@@ -114,7 +114,7 @@ export function directionArt(data: Direction, target = "project") {
   return scopedLooks(data, target).reverse().find(look => look.artId)?.artId;
 }
 
-export function directionText(data: Direction, target = "project", personal?: Taste, limit=1600, skipArt=false) {
+export function directionText(data: Direction, target = "project", personal?: Taste, limit=1600, skipArt=false, assetOnly?: "scene" | "character") {
   const fields: Look["fields"] = {};
   const texture = new Set<TextureControl>();
   let art: Look | undefined;
@@ -128,6 +128,17 @@ export function directionText(data: Direction, target = "project", personal?: Ta
     }
     Object.assign(fields, look.fields);
     for (const key of look.texture) texture.add(key);
+  }
+  if (assetOnly) {
+    const style = assetStyleText([artPrompt(art?.artId), art?.customStyle].filter(Boolean).join("，"));
+    // 定妆表使用独立的影棚背景和布光，不叠加实景地貌、时间、天气与镜头画面。
+    const grade = assetOnly === "character" ? [] : visualFields.flatMap(([key, label]) => {
+      if (!["light", "color", "line", "shading", "air", "finish"].includes(key)) return [];
+      const value = assetStyleText(fields[key] ?? "");
+      return value ? [label + " · " + value] : [];
+    });
+    const text = [style, ...grade].filter(Boolean).join("\n");
+    return text && limit >= 60 ? ("资产色光与画风\n" + text).slice(0, limit).replace(/[\uD800-\uDBFF]$/, "") : "";
   }
   const notes = [
     ...visualFields.map(([key, label]) => fields[key] && (!skipArt || key === "composition" || key === "lens") ? label + " · " + fields[key] : ""),

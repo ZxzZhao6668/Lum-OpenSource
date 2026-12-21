@@ -29,6 +29,8 @@ export interface Shot {
   promptMode: "smart" | "concat";
 }
 export interface ShotAsset {
+  characterForm?: "auto" | "human" | "nonhuman";
+  customImagePrompt?: string;
   /** 仅在组装本镜请求时用定版机位替换场景，不写回原资产表。 */
   scenePlate?: boolean;
   id: string;
@@ -188,6 +190,8 @@ export function normalizeShotDocument(value: unknown): ShotDocument {
         id: str(asset.id, 64) || crypto.randomUUID(),
         kind: asset.kind === "scene" || asset.kind === "prop" ? asset.kind : "character",
         name, description: str(asset.description, 2000),
+        ...(asset.kind === "character" && (asset.characterForm === "human" || asset.characterForm === "nonhuman") ? {characterForm: asset.characterForm} : {}),
+        ...(typeof asset.customImagePrompt === "string" && asset.customImagePrompt.trim() ? {customImagePrompt: asset.customImagePrompt} : {}),
         image: image && str(image.path, 500) ? { path: str(image.path, 500), mimeType: str(image.mimeType, 80) || "image/png" } : null,
         nodeId: str(asset.nodeId, 64) || null,
       } satisfies ShotAsset];

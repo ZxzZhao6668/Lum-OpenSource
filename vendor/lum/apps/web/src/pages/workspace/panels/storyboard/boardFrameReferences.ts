@@ -1,5 +1,6 @@
 import type { NodeMediaModel } from "@lum/nodes-scaffold/nodeAi";
-import type { AssetEntry } from "./boardAssetCatalog";
+import { actorAt, directionPrompt, retimeDirecting } from "@lum/node-shared/sceneDirector";
+import { directedScenes, type AssetEntry } from "./boardAssetCatalog";
 import { supportsImageInputs } from "./boardAssetRequest";
 import type { BoardAsset, BoardShot } from "./boardProject";
 import { mentionedBoardAssetIds } from "./boardScriptSources";
@@ -120,9 +121,27 @@ export function frameImageReferenceLimit(model?: NodeMediaModel) {
   return model ? Array.from({ length: 11 }, (_, index) => 10 - index).find(count => supportsImageInputs(model, count)) ?? 0 : 10;
 }
 
+// 角色图只随所选图版的调度提交，不写回项目素材和用户的 @ 引用清单。
+function shotDirecting(shot: BoardShot, assets: BoardAsset[], catalog: AssetEntry[], time?: number) {
+  if (!shot.directedAsset) return;
+  const selected = directedScenes(shot, catalog).find(item => item.id === shot.directedAsset);
+  const plate = selected && assets.find(item => item.id === selected.id && item.path === selected.plan.image.path);
+  if (!selected || !plate) return;
+  const plan = retimeDirecting(selected.plan, shot.duration);
+  const roles: BoardAsset[] = [];
+  for (const [index, actor] of plan.actors.entries()) {
+    if (!actor.image || (time === undefined ? actor.keys.every(key => key.hidden) : actorAt(actor, time).hidden)) continue;
+    const name = "调度角色 " + (index + 1) + " · " + actor.name.replace(/[@＠]/g, "");
+    roles.push({ ...actor.image, id: "directing:" + actor.id, name, kind: "character" });
+  }
+  return { plate, roles, prompt: directionPrompt(plan, time) };
+}
+
 export function prepareShotVideoReferences(shot: BoardShot, assets: BoardAsset[], catalog: AssetEntry[], frameLimit = 10) {
   const byFrame = new Map<string, BoardAsset[]>();
-  const original = { refs: shot.refs, prompt: shot.prompt, imagePrompt: shot.imagePrompt, override: shot.video?.promptOverride, byFrame };
+  const directing = shot.segments.length && shot.segments.every(frame => frame.directing || frame.direction)
+    ? undefined : shotDirecting(shot, assets, catalog);
+  const original = { refs: shot.refs, prompt: shot.prompt, imagePrompt: shot.imagePrompt, override: shot.video?.promptOverride, byFrame, directing };
   if (!shot.segments.some(frame => frame.imageReferenceIds || frame.directing || frame.scene.trim() || frame.camera.trim() || frame.shotSize?.trim())) return original;
   const bound = new Set(shot.refs);
   const boundNames = new Set(assets.filter(asset => bound.has(asset.id)).map(asset => asset.name));
@@ -131,6 +150,7 @@ export function prepareShotVideoReferences(shot: BoardShot, assets: BoardAsset[]
   const noNames = new Set<string>();
   const inline = [shot.prompt, original.override ?? ""].map(text => filterBoardReferenceLists(text, names, noNames)).join("\n");
   const needed = new Set(mentionedBoardAssetIds(inline, choices));
+  if (directing) needed.add(directing.plate.id);
   const byId = new Map(choices.map(asset => [asset.id, asset]));
   for (const frame of shot.segments) {
     // 已采用画面只取实际随图提交的素材。用户移除或替换绑定后，不再从旧记录带回。
@@ -164,17 +184,29 @@ export function prepareShotVideoReferences(shot: BoardShot, assets: BoardAsset[]
   const usedNames = new Set(assets.filter(asset => needed.has(asset.id)).map(asset => asset.name));
   const filter = (value: string) => filterBoardReferenceLists(value, names, usedNames);
   return { refs, prompt: filterBoardReferenceLists(shot.prompt, names, noNames), imagePrompt: shot.imagePrompt === undefined ? undefined : filter(shot.imagePrompt),
-    override: original.override === undefined ? undefined : filter(original.override), byFrame };
+    override: original.override === undefined ? undefined : filter(original.override), byFrame, directing };
 }
 
 export function prepareFrameReferences(shot: BoardShot, frame: BoardFrame, assets: BoardAsset[], catalog: AssetEntry[], model: NodeMediaModel) {
   const { unique, scope, choices, byId } = matchFrameReferences(shot, frame, assets, catalog);
+  // 已确认的逐格导演设计、手动构图或本格另选的机位优先。
+  const directing = frame.direction || frame.directing || unique.some(asset => asset.kind === "scene" && asset.id !== shot.directedAsset)
+    ? undefined : shotDirecting(shot, assets, catalog, frame.from);
+  const directed = directing ? [directing.plate, ...directing.roles.map(role => unique.find(asset => asset.path === role.path) ?? role)] : [];
+  const paths = new Set<string>();
+  const combined = [...directed, ...unique].filter(asset => {
+    if (paths.has(asset.path)) return false;
+    paths.add(asset.path);
+    return true;
+  });
   const limit = frameImageReferenceLimit(model);
-  const references = unique.slice(0, limit);
+  const references = combined.slice(0, limit);
   const usedNames = new Set(references.map(asset => asset.name));
   // 多格镜头的运动剧本可能揉在一段里；只有独立的生图要求或按时间拆出的正文能安全复用。
   const shared = shot.imagePrompt !== undefined || shot.segments.length === 1 || scope.local ? scope.common : "";
   const common = shared.split("\n").filter(line => shot.segments.length === 1 || !line.includes("@") ||
     !mentionedBoardAssetIds(line, choices).some(id => !usedNames.has(byId.get(id)!.name))).join("\n").trim();
-  return { references, limit, omitted: unique.length - references.length, context: [common, scope.local].filter(Boolean).join("\n") };
+  return { references, limit, omitted: combined.length - references.length,
+    directingOverflow: new Set(directed.map(asset => asset.path)).size > limit,
+    context: [common, scope.local, directing && "参考图 1 为调度原图。", directing?.prompt].filter(Boolean).join("\n") };
 }

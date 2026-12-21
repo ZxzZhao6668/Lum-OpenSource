@@ -1,3 +1,5 @@
+import type { SceneDirecting } from "@lum/node-shared/sceneDirector";
+
 export type Point = { x: number; y: number };
 export type StageActor = { id: string; name: string; home: Point; locked: boolean };
 export type StageMark = { id: string; name: string; at: Point };
@@ -5,6 +7,7 @@ export type StageScene = { id: string; name: string; actors: StageActor[]; marks
 export type ActorRoute = { start?: Point; via: Point[]; end?: Point; visible: boolean; facing: string };
 export type StageFrame = { url: string; mimeType: string };
 export type ShotStage = {
+  directing?: SceneDirecting;
   shotId: string;
   sceneId: string;
   cut: boolean;

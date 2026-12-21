@@ -23,6 +23,7 @@ import { createTrumanCastData } from "@lum/node-shared/trumanCast";
 import { IconCube3dSphere } from "@tabler/icons-vue";
 import { nodeSkeleton, useNode, uploadNodeFile, type NodeHandle, type WorkspaceFiles, type NodeAiModel, z } from "@lum/nodes-scaffold/runtime";
 import { useNodePersistence, useNodeProject, type NodePersistenceContext } from "@lum/nodes-scaffold/nodeDocument";
+import { startCodexActivity } from "@lum/nodes-scaffold/nodeAi";
 import sceneStudio from "./sceneStudio.vue";
 import { builtinAssets, downloadAsset, validateModel } from "./assetLibrary";
 import { resolveAssetModel } from "./assetModelResolver";
@@ -31,7 +32,7 @@ import { sceneToolNames, snapshotSceneAnchor } from "./aiScene";
 import { parseSceneDocument } from "./sceneValidation";
 import { createHolodeckDraft, createHolodeckPrompt, holodeckSchemas } from "./holodeckAgent";
 import { isStageOnlyRequest, needsAdvancedStage } from "./stageRouting";
-import { readHostToolNames, runHolodeckAgent, type ThinkingLevel } from "./singleAgent";
+import { readHostToolNames, runHolodeckAgent, type AgentTextInput, type ThinkingLevel } from "./singleAgent";
 import { hostAgentContext, hostReplyStyle, listHostSkills, skillInstruction } from "./agentHost";
 import { createSceneObserver } from "./sceneObservation";
 import { renderModel } from "./modelGeometry";
@@ -384,8 +385,7 @@ async function loadModels() {
   modelsLoading.value = true;
   try {
     const models = await ai.getModels(controller.signal);
-    // 这里运行专用的场景工具 Agent，不能用普通文本生成会话。
-    if (!disposed) aiModels.value = models.filter(model => model.protocol !== "lum-codex");
+    if (!disposed) aiModels.value = models;
   }
   catch (error) { reportError(error); }
   finally { if (!disposed) modelsLoading.value = false; }
@@ -424,11 +424,14 @@ async function listSkills(signal: AbortSignal) {
   const { directory } = await files.getWorkspaceFiles().list();
   return listHostSkills(directory, signal);
 }
-async function generateText(input: { modelKey: string; systemPrompt: string; prompt: string; signal: AbortSignal }) {
+async function generateText(input: AgentTextInput) {
   const selectedModel = aiModels.value.find(model => JSON.stringify([model.providerId, model.modelId]) === input.modelKey);
   if (!selectedModel) throw new Error("请先选择已配置的 Lum 文本模型");
   const signal = AbortSignal.any([input.signal, controller.signal, AbortSignal.timeout(120000)]);
-  const result = await ai.generate({ providerId: selectedModel.providerId, modelId: selectedModel.modelId, systemPrompt: input.systemPrompt, prompt: input.prompt, signal });
+  const result = await ai.generate({
+    providerId: selectedModel.providerId, modelId: selectedModel.modelId, thinkingLevel: input.thinkingLevel,
+    systemPrompt: input.systemPrompt, prompt: input.prompt, activityTitle: input.activityTitle, signal,
+  });
   signal.throwIfAborted();
   return result.text;
 }
@@ -656,6 +659,7 @@ ${upstreamText.value}` : ""}`;
   clearPublicDraft();
   const signal = AbortSignal.any([input.signal, controller.signal]);
   let draft: ReturnType<typeof makeWorldDraft> | undefined;
+  const activity = selectedModel.protocol === "lum-codex" ? startCodexActivity("agent", lifeOnly ? "白模预演 · 演绎" : "白模预演 · 场景 Agent") : undefined;
   try {
     input.onStatus("读取场景与选中锚点");
     input.onProgress?.({ type: "status", message: "读取场景与选中锚点" });
@@ -665,9 +669,9 @@ ${upstreamText.value}` : ""}`;
     draft = makeWorldDraft(input.document, assets, context, "scene", input.selectedId, false, input.anchor, { ...input, performanceOnly: lifeOnly }, fast ? "stage" : "full", capsule);
     // 演绎通道：舞台简报直接附在消息末尾（和stageRead同一份），模型不用先读一轮。
     const brief = lifeOnly ? `\n\n当前舞台（已经读好，就是stageRead的结果）：\n${JSON.stringify(draft.stageBrief())}` : "";
-    // 快速通道的活都由导演工具算，不需要长时间思考：用户没手动选思考强度时用“低”（模型支持才用），一次往返快很多；手动选了就照用户的。
+    // Codex 的“默认”交给本机配置。其他模型在快速通道默认优先用低档，手动选择始终优先。
     const reasoningLevels = (selectedModel as { reasoningLevels?: ThinkingLevel[] }).reasoningLevels;
-    const thinkingLevel = input.thinkingLevel ?? (fast ? (["low", "minimal", "off"] as const).find(level => reasoningLevels?.includes(level)) : undefined);
+    const thinkingLevel = input.thinkingLevel ?? (fast && selectedModel.protocol !== "lum-codex" ? (["low", "minimal", "off"] as const).find(level => reasoningLevels?.includes(level)) : undefined);
     // 和宿主画布 Agent 对齐：接上宿主启用的工具插件（快速通道只接提问器，保持往返轻），带上 AGENTS.md、全局记忆和回复风格，/skill: 点名的技能正文。
     const [hostToolNames, hostContext] = await Promise.all([
       readHostToolNames(signal).catch(() => [] as string[]),
@@ -676,10 +680,18 @@ ${upstreamText.value}` : ""}`;
     const hostTools = fast ? hostToolNames.filter(name => name === "askUser") : hostToolNames;
     const skillNote = input.skill ? await skillInstruction(input.skill, hostTools.includes("skillOperator"), signal) : "";
     const systemPrompt = [createHolodeckPrompt("scene", input.lifeGroupId, lifeOnly, { fast, briefAttached: lifeOnly }), fast ? "" : hostReplyStyle, hostContext].filter(Boolean).join("\n\n");
+    activity?.update("connecting");
     const result = await runHolodeckAgent({
       directory: context.directory, providerId: selectedModel.providerId, modelId: selectedModel.modelId, thinkingLevel, reasoningLevels,
       prompt: (skillNote ? `${skillNote}\n\n` : "") + prompt + brief, request: said, images,
-      systemPrompt, tools: draft.agentTools, hostTools, takeSteering: input.takeSteering, lifeGroupId: input.lifeGroupId, performanceOnly: lifeOnly, signal, onStatus: input.onStatus, onProgress: input.onProgress,
+      systemPrompt, tools: draft.agentTools, hostTools, takeSteering: input.takeSteering, lifeGroupId: input.lifeGroupId, performanceOnly: lifeOnly, signal, onStatus: input.onStatus,
+      onProgress(event) {
+        if (event.type === "thinking") activity?.update("reasoning");
+        if (event.type === "text") activity?.update("writing");
+        if (event.type === "tool") activity?.update(event.status === "running" ? "tool" : "waiting");
+        if (event.type === "question" || (event.type === "status" && event.message === "等待模型响应")) activity?.update("waiting");
+        input.onProgress(event);
+      },
     });
     try {
       signal.throwIfAborted();
@@ -688,10 +700,12 @@ ${upstreamText.value}` : ""}`;
       }
       input.onStatus(lifeOnly ? "保存演绎动线" : "校验交付并保存场景修订");
       input.onProgress?.({ type: "status", message: lifeOnly ? "保存演绎动线" : "校验交付并保存场景修订" });
+      activity?.update("checking");
       await draft.finalize(signal);
       const proposal = lifeOnly ? draft.getResult() : await prepareDocument(draft.getResult(), context.files, signal);
       if (!lifeOnly) await draft.validatePreparedDocument(proposal, signal);
       // 生成期间用户可以继续编辑：提案按开工时的底稿交回，编辑器做三方合并（sceneMerge.ts），这里不再因场景变了就作废。
+      activity?.update("saving");
       await saveWorldRevision(input.document, context, signal);
       await draft.validateObservedAssets(signal, proposal);
       ensureSceneContext();
@@ -710,7 +724,7 @@ ${upstreamText.value}` : ""}`;
       throw new Error(`${message}\n${recoveryPath ? `未采用的生成草稿已保留：${recoveryPath}` : `生成草稿备份失败：${recoveryError}`}`, { cause: error });
     }
     throw error;
-  } finally { draft?.dispose(); agentRunning = false; }
+  } finally { activity?.finish(); draft?.dispose(); agentRunning = false; }
 }
 
 async function getPublicDraft(signal: AbortSignal, anchor?: SceneAnchor) {

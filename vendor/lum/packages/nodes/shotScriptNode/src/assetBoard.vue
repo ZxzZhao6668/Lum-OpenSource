@@ -1,8 +1,14 @@
 <template>
-  <div class="assetBoard">
+  <div class="assetBoard" :inert="!!transferring">
     <div class="styleRow">
       <el-tag size="small" effect="dark">全局风格</el-tag>
       <el-input v-model="document.style" type="textarea" :autosize="{ minRows: 1, maxRows: 4 }" placeholder="所有资产和分镜共用的视觉风格" aria-label="全局风格" @change="emit('change')" />
+      <div v-if="canReadBoard || canPlaceImages" class="transferActions">
+        <el-button v-if="canReadBoard" :loading="transferring === 'pull'" :disabled="locked || !missing.length"
+          title="用故事板中已采用的同类同名图片补齐空缺，保留已有图片" @click="emit('pullImages')">从故事板补图</el-button>
+        <el-button v-if="canPlaceImages" :loading="transferring === 'place'" :disabled="locked || !document.assets.some(asset => asset.image && !busy.has(asset.id))"
+          title="将已有资产图放入当前画布，跳过已绑定的节点" @click="emit('placeImages')">一键放入画布</el-button>
+      </div>
     </div>
     <section v-for="kind in kinds" :key="kind" class="assetSection">
       <h4>{{ assetKindLabels[kind] }}</h4>
@@ -17,7 +23,7 @@
             <template #dropdown>
               <el-dropdown-menu>
                 <el-dropdown-item command="pick" :disabled="busy.has(asset.id)">选择图片</el-dropdown-item>
-                <el-dropdown-item command="generate" :disabled="busy.has(asset.id)">AI 生{{ assetKindLabels[kind] }}</el-dropdown-item>
+                <el-dropdown-item command="generate" :disabled="busy.has(asset.id)">提示词与 AI 生{{ assetKindLabels[kind] }}</el-dropdown-item>
                 <el-dropdown-item command="jump" :disabled="!asset.nodeId">跳转至节点</el-dropdown-item>
                 <el-dropdown-item command="clear" :disabled="!asset.image || busy.has(asset.id)">清除图片</el-dropdown-item>
                 <el-dropdown-item command="library" :disabled="!asset.image">保存到共用资产库</el-dropdown-item>
@@ -37,7 +43,7 @@
       </div>
     </section>
     <footer class="assetFooter">
-      <span v-if="missing.length" class="missingTip"><icon-alert-circle :size="16" />检测到 {{ missingSummary }} 没有设定图，可以手动上传或 AI 批量生成</span>
+      <span v-if="missing.length" class="missingTip"><icon-alert-circle :size="16" />{{ missingSummary }} 缺少设定图，可{{ canReadBoard ? '从故事板补图、' : '' }}手动上传或 AI 批量生成</span>
       <span v-else-if="busy.size" class="missingTip">{{ busy.size }} 个资产任务尚未结束，可前往图片节点查看</span>
       <span v-else-if="sharedImages.size" class="missingTip"><icon-alert-circle :size="16" />{{ sharedImages.size }} 个资产与其他资产共用图片，请核对</span>
       <span v-else class="missingTip done"><icon-circle-check :size="16" />资产都已就绪</span>
@@ -49,11 +55,23 @@
     <el-dialog v-model="source.visible" :title="`选择图片（${source.asset?.name ?? ''}）`" width="min(720px, calc(100vw - 32px))" appendToBody>
       <el-tabs v-model="source.tab">
         <el-tab-pane label="AI 生成" name="ai">
-          <p class="sourceTip">在画布上创建一个图片生成节点，用下面的描述生成；生成后自动绑定为这个资产的设定图。</p>
-          <el-input v-model="source.prompt" type="textarea" :autosize="{ minRows: 3, maxRows: 8 }" />
+          <div class="promptOptions">
+            <template v-if="source.asset?.kind==='character'">
+              <span>角色形态</span>
+              <el-radio-group :modelValue="source.form" size="small" @change="changeForm">
+                <el-radio-button value="auto">自动</el-radio-button>
+                <el-radio-button value="human">人形</el-radio-button>
+                <el-radio-button value="nonhuman">非人形</el-radio-button>
+              </el-radio-group>
+            </template>
+            <el-button text size="small" style="margin-left:auto" @click="source.prompt = sourceDefault">恢复默认提示词</el-button>
+            <el-button size="small" :disabled="!source.prompt.trim()" @click="savePrompt(false)">保存提示词</el-button>
+          </div>
+          <p class="sourceTip">{{ source.prompt === sourceDefault ? '默认提示词随描述和风格更新。' : '自定义提示词将用于单张和批量生成，不随描述或形态自动更新。' }}保存不会提交生成。</p>
+          <el-input v-model="source.prompt" aria-label="资产生图提示词" type="textarea" :autosize="{ minRows: 3, maxRows: 8 }" />
           <div class="sourceActions">
             <imageSettingsBar :settings="imageSettings" :models="imageModels" :fallback="defaultImageModel" />
-            <el-button type="primary" @click="generateOne">创建并生成</el-button>
+            <el-button type="primary" :disabled="!source.prompt.trim()" @click="savePrompt(true)">创建并生成</el-button>
           </div>
         </el-tab-pane>
         <el-tab-pane label="从当前画布选择" name="canvas">
@@ -87,7 +105,7 @@
 
 <script setup lang="ts">
 import { computed, reactive } from "vue";
-import { ElButton, ElDialog, ElDropdown, ElDropdownItem, ElDropdownMenu, ElInput, ElMessage, ElMessageBox, ElTabPane, ElTabs, ElTag } from "element-plus";
+import { ElButton, ElDialog, ElDropdown, ElDropdownItem, ElDropdownMenu, ElInput, ElMessage, ElMessageBox, ElRadioButton, ElRadioGroup, ElTabPane, ElTabs, ElTag } from "element-plus";
 import { IconAlertCircle, IconCircleCheck, IconDots, IconPlus } from "@tabler/icons-vue";
 import type { NodeMediaModel } from "@lum/nodes-scaffold/nodeAi";
 import assetThumb from "./assetThumb.vue";
@@ -105,6 +123,10 @@ interface CanvasImage {
 const props = defineProps<{
   document: ShotDocument;
   busy: Set<string>;
+  canReadBoard: boolean;
+  canPlaceImages: boolean;
+  locked: boolean;
+  transferring: "" | "pull" | "place";
   canvasImages: CanvasImage[];
   assetPrompt: (asset: ShotAsset) => string;
   imageSettings: ImageSettings;
@@ -113,6 +135,8 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{
   change: [];
+  pullImages: [];
+  placeImages: [];
   generateAll: [];
   generate: [asset: ShotAsset, prompt: string];
   upload: [asset: ShotAsset, file: File];
@@ -146,19 +170,33 @@ const missingSummary = computed(() => kinds.flatMap(kind => {
   const count = missing.value.filter(item => item.kind === kind).length;
   return count ? [`${count} 个${assetKindLabels[kind]}`] : [];
 }).join("、"));
-const source = reactive({ visible: false, tab: "ai", asset: undefined as ShotAsset | undefined, prompt: "" });
+const source = reactive({ visible: false, tab: "ai", asset: undefined as ShotAsset | undefined, prompt: "", form: "auto" as NonNullable<ShotAsset["characterForm"]> });
+const sourceDefault = computed(() => source.asset ? props.assetPrompt({...source.asset, characterForm: source.form, customImagePrompt: undefined}) : "");
+function changeForm(value: unknown) {
+  if (value !== "auto" && value !== "human" && value !== "nonhuman") return;
+  const follows = source.prompt === sourceDefault.value;
+  source.form = value;
+  if (follows) source.prompt = sourceDefault.value;
+}
 const editor = reactive({ visible: false, isNew: false, kind: "character" as AssetKind, name: "", description: "", asset: undefined as ShotAsset | undefined });
 
 function openSource(asset: ShotAsset, tab = "canvas") {
   if (props.busy.has(asset.id)) return;
   source.asset = asset;
+  source.form = asset.characterForm ?? "auto";
   source.prompt = props.assetPrompt(asset);
   source.tab = tab;
   source.visible = true;
 }
-function generateOne() {
-  if (!source.asset) return;
-  emit("generate", source.asset, source.prompt);
+function savePrompt(generate: boolean) {
+  const asset = source.asset;
+  if (!asset || !source.prompt.trim()) return;
+  if (props.busy.has(asset.id) || !props.document.assets.includes(asset)) return ElMessage.warning("资产已变化，请重新打开");
+  if (asset.kind === "character") asset.characterForm = source.form === "auto" ? undefined : source.form;
+  asset.customImagePrompt = source.prompt === sourceDefault.value ? undefined : source.prompt;
+  emit("change");
+  if (generate) emit("generate", asset, source.prompt);
+  else ElMessage.success("生图提示词已保存");
   source.visible = false;
 }
 function restoreImage(asset: ShotAsset) {
@@ -222,7 +260,15 @@ function saveEditor() {
   flex-direction: column;
   gap: 16px;
 
-  .styleRow { display: flex; align-items: flex-start; gap: 10px; .el-tag { flex-shrink: 0; margin-top: 4px; } }
+  .styleRow {
+    display: flex;
+    align-items: flex-start;
+    flex-wrap: wrap;
+    gap: 10px;
+    .el-tag { flex-shrink: 0; margin-top: 4px; }
+    .el-textarea { flex: 1 1 240px; }
+    .transferActions { display: flex; flex-wrap: wrap; gap: 8px; .el-button { margin: 0; } }
+  }
 
   .assetSection {
     h4 { margin: 0 0 8px; font-size: 14px; }
@@ -295,6 +341,8 @@ function saveEditor() {
 }
 
 .sourceTip { margin: 0 0 8px; color: var(--el-text-color-secondary); font-size: 13px; }
+.promptOptions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 0 0 12px; }
+.promptOptions .el-button + .el-button { margin-left: 0; }
 .sourceActions { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 8px; }
 .canvasImages {
   display: grid;

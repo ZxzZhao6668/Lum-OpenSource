@@ -116,7 +116,7 @@
       :takes="shoot.takes" :selectedTakeId="shoot.selected" :adoptedTakeId="shoot.adopted" :playingTakeId="shoot.playing?.id"
       @exit="exitShooting" @agent="toggleShootingAgent()" @method="value => { shoot.stopPlayback(); shoot.method = value; }" @adjust="changeShootingDial" @lens="value => { shoot.stopPlayback(); shoot.focal = value; }" @ratio="setShootingRatio"
       @record="toggleRecording" @pause="shoot.togglePause" @lock="toggleShootingFocus" @follow="value => { shoot.stopPlayback(); shoot.follow(value); }" @selectTake="shoot.selected = $event" @playTake="shoot.play" @adoptTake="adoptRecordedTake" @overlay="shootOverlay = $event" />
-    <shootingAgent v-if="shoot.active && shootAgentOpen" class="shootAgent" ref="shootAgent" v-model:modelKey="modelKey" :generateText="generateText" :models="aiModels ?? []" :state="shoot.settings" @loadModels="emit('loadModels')" @apply="applyShootingDirection" @close="shootAgentOpen = false" />
+    <shootingAgent v-if="shoot.active && shootAgentOpen" class="shootAgent" ref="shootAgent" v-model:modelKey="modelKey" v-model:thinking="thinkingLevel" :generateText="generateText" :models="aiModels ?? []" :state="shoot.settings" @loadModels="emit('loadModels')" @apply="applyShootingDirection" @close="shootAgentOpen = false" />
     <transition v-bind="panelTransition">
       <cameraViewfinder v-if="viewfinderVisible && monitorCamera" class="cameraViewfinder" :aspect="filmAspectValue" :name="monitorCamera.name" :color="cameraColor(monitorCamera.id)" :focalLength="viewfinderFocalLength" :rangeLabel="monitorRangeLabel" :recording="timelineRunning" :disabled="cameraLocked"
         @cameraMove="applyCameraMove" @shotSize="applyShotSize" @cameraAngle="applyCameraAngle" :hasPath="!!editTake?.path" :roll="monitorFraming?.roll ?? 0" :tracking="activeTrack?.mode ?? ''" :trackName="trackName" :trackPicking="trackPicking" :drawingPath="cameraPathDrawing" :trackSmooth="activeTrack?.smooth ?? trackingDefaults.smooth" :trackDeadzone="activeTrack?.deadzone ?? trackingDefaults.deadzone" :trackLimit="activeTrack?.limit ?? trackingDefaults.limit" :trackStabilize="activeTrack?.stabilize ?? trackingDefaults.stabilize" @trackSettings="setTrackingSettings" :shake="editTake?.shake ?? 0" :shakeRate="editTake?.shakeRate ?? 1" :hasShot="!!editTake" :keyActive="!!selectedShotKey && selectedShotKey.cameraId === monitorCamera.id" :easeInOut="editTake?.easing !== 'linear'" @shotFeel="setShotFeel"
@@ -157,7 +157,7 @@
           <input type="color" :value="selectedObject.color" :disabled="locked" aria-label="物体颜色" @change="updateObject(selectedObject.id, { color: ($event.target as HTMLInputElement).value })" />
           <span :style="{ backgroundColor: selectedObject.color }" aria-hidden="true" />
         </label>
-        <actorBinding v-if="exportCanvas && actorCatalog && isPerson(selectedObject.asset)" :key="selectedObject.id" :object="selectedObject" :objects="modelValue.objects" :disabled="locked" @change="updateObject(selectedObject.id, $event)" />
+        <actorBinding v-if="exportCanvas && actorCatalog && isCastAsset(selectedObject.asset)" :key="selectedObject.id" :object="selectedObject" :objects="modelValue.objects" :disabled="locked" @change="updateObject(selectedObject.id, $event)" />
         <button type="button" :disabled="locked" title="编辑此物体的演绎动线（E）" aria-keyshortcuts="E" @click="editObjectPerformance">动线<kbd>E</kbd></button>
         <span class="toolbarDivider" />
         <button type="button" :disabled="locked" aria-label="交给助手" title="交给助手，围绕这个物体继续修改" @click="handToAssistant"><icon-sparkles :size="17" /></button>
@@ -396,7 +396,7 @@
 import { computed, inject, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { stageCharactersKey } from "@lum/node-shared/stageCharacters";
 import actorBinding from "./actorBinding.vue";
-import { isPerson, nextActorColor } from "./sceneDocument";
+import { isCastAsset, nextActorColor } from "./sceneDocument";
 import { prepareShotCast, type ShotCast } from "./castExport";
 import { ElButton, ElCheckbox, ElIcon, ElPopover, ElProgress, ElSlider, ElSwitch } from "element-plus";
 import { IconTableExport, IconCut, IconX, IconSparkles, IconPackage, IconArrowUp, IconArrowBackUp, IconArrowForwardUp, IconPlayerPause, IconCopy, IconTrash, IconLoader2, IconFocusCentered, IconChevronUp, IconChevronDown, IconChevronLeft, IconChevronRight, IconRotate, IconTiltShift, IconArrowsDiagonal, IconArrowBarDown, IconFeather, IconEye, IconEyeOff } from "@tabler/icons-vue";
@@ -418,7 +418,7 @@ import { copyAssetGroup, findAssetPosition } from "./assetLayout";
 import { buildSetTemplate, findSetTemplateSpot, getWorldHalf, matchSetTemplate, setTemplates, type SetTemplate } from "./setTemplates";
 import { dressBuildingEdges } from "./ancientSets";
 import { createBrowserAsr, isBrowserAsrSupported, type BrowserAsrState, type NodeAiModel } from "@lum/nodes-scaffold/runtime";
-import { answerAgentQuestion, type AgentSteering, type CreationImage, type CreationProgress, type ThinkingLevel } from "./singleAgent";
+import { answerAgentQuestion, type AgentSteering, type AgentTextInput, type CreationImage, type CreationProgress, type ThinkingLevel } from "./singleAgent";
 import agentModelPicker from "./agentConversation/agentModelPicker.vue";
 import agentPromptMenu, { type PromptMenuItem } from "./agentConversation/agentPromptMenu.vue";
 import { parseSkillCommand, type HostSkill } from "./agentHost";
@@ -494,7 +494,7 @@ const props = defineProps<{
   generateAi?: (input: AiCreationInput) => Promise<{ document: SceneDocument; summary: string; changed?: boolean }>;
   saveAi?: () => Promise<boolean>;
   /** 不带工具的纯文本生成，压缩对话上下文时用。 */
-  generateText?: (input: { modelKey: string; systemPrompt: string; prompt: string; signal: AbortSignal }) => Promise<string>;
+  generateText?: (input: AgentTextInput) => Promise<string>;
   /** 输入 / 时列出宿主技能（画布里才有）。 */
   listSkills?: (signal: AbortSignal) => Promise<HostSkill[]>;
   /** 对话存取（画布里存在节点素材目录）；load 在还没有存过时返回 null。 */
@@ -642,7 +642,7 @@ const programCaption = computed(() => programCamera.value ? getCameraShotAt(prog
 // 右上角导出面板（替换原来的保存按钮；保存用 Ctrl+S，关闭时自动保存）。
 const exportMenuOpen = ref(false);
 const actorCatalog = inject(stageCharactersKey, undefined);
-const castMembers = computed(() => props.modelValue.objects.filter(person => person.visible && isPerson(person.asset)));
+const castMembers = computed(() => props.modelValue.objects.filter(person => person.visible && isCastAsset(person.asset)));
 const boundCount = computed(() => castMembers.value.filter(person => !!person.actorBinding).length);
 const castChoice = ref<boolean>();
 const includeCast = computed(() => castChoice.value ?? (boundCount.value > 0));
@@ -716,7 +716,10 @@ function startExport(destination: ExportDestination) {
 }
 const programFraming = computed(() => programCamera.value && sampleSceneCamera(programCamera.value, filmTime.value));
 const viewfinderFocalLength = computed(() => monitorFraming.value?.focalLength ?? 35);
-const monitorRangeLabel = computed(() => { const shot = editTake.value; return shot ? `${shot.start.toFixed(1)}–${shot.end.toFixed(1)}s` : ""; });
+const monitorRangeLabel = computed(() => {
+  const shot = editTake.value;
+  return shot ? `${shot.start.toFixed(1)}–${shot.end.toFixed(1)}s${shot.imageEstimate ? " · 单图空间估算" : ""}` : "";
+});
 const viewfinderVisible = computed(() => editorPanel.value === "life" && studioCameras.value.length > 0 && !filmPreview.value);
 // 取景窗显示、修改的跟踪：正在编辑的镜头段自己的，没有就是机位的（同一台机位不同镜头段可以盯不同东西）。
 const activeTrack = computed(() => editTake.value?.track ?? monitorCamera.value?.track);
@@ -3970,7 +3973,10 @@ async function compactSession(session: AgentSession, fold: AgentMessage[], signa
   if (!props.generateText || !selectedAiModel.value) throw new Error("请先选择模型");
   compacting.value = true;
   try {
-    const summary = await props.generateText({ modelKey: modelKey.value, systemPrompt: compactionSystemPrompt, prompt: compactionPrompt(session.summary, fold), signal });
+    const summary = await props.generateText({
+      modelKey: modelKey.value, thinkingLevel: thinkingLevel.value || undefined, activityTitle: "白模预演 · 压缩上下文",
+      systemPrompt: compactionSystemPrompt, prompt: compactionPrompt(session.summary, fold), signal,
+    });
     signal.throwIfAborted();
     if (!applyCompaction(session, summary, fold.at(-1)!.id)) throw new Error("模型没有返回摘要");
     saveSessions();
@@ -5085,7 +5091,7 @@ function promoteToRigged() {
 function separateCopiedActors(copies: SceneObject[], scene: SceneDocument) {
   const used = [...scene.objects];
   for (const copy of copies) {
-    if (!isPerson(copy.asset)) continue;
+    if (!isCastAsset(copy.asset)) continue;
     delete copy.actorBinding;
     copy.color = nextActorColor(used);
     used.push(copy);

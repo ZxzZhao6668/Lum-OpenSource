@@ -48,6 +48,7 @@
             <details v-if="draft.script && shot.segments.length">
               <summary>镜内时段与资产</summary>
               <p v-if="shot.scriptAssets?.length">出场资产 · {{ shot.scriptAssets.join('、') }}</p>
+              <p v-if="shot.directedAsset">已关联原图调度，按分镜时间读取人物站位和动作。</p>
               <details v-for="frame in shot.segments" :key="frame.id">
                 <summary>{{ frame.from }}–{{ frame.to }} 秒</summary>
                 <p>{{ [frame.scene, frame.shotSize, frame.camera, frame.dialogue, frame.note].filter(Boolean).join('\n') }}</p>
@@ -112,7 +113,7 @@ const scriptSource = shallowRef<{ node: DocumentNode; path: string; raw: unknown
 const useScript = ref<string[]>([]);
 const comparison = computed(() => {
   if (!draft.value?.script) return;
-  try { return { update: planScriptUpdate(props.episode, draft.value.scenes, new Set(useScript.value)) }; }
+  try { return { update: planScriptUpdate(props.episode, draft.value.scenes, new Set(useScript.value), props.project.assetCatalog) }; }
   catch (cause) { return { error: describe(cause) }; }
 });
 const preview = computed(() => comparison.value?.update);
@@ -265,7 +266,7 @@ async function apply() {
       return;
     }
     const current = importShotDocument(script.raw, props.project, script.node.label, script.node);
-    const update = planScriptUpdate(props.episode, current.scenes, new Set(useScript.value));
+    const update = planScriptUpdate(props.episode, current.scenes, new Set(useScript.value), props.project.assetCatalog);
     emit("apply", current, update);
     open.value = false;
   } catch (cause) { if (!signal.aborted) error.value = describe(cause); }

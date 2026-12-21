@@ -1,5 +1,6 @@
 import { mentionedAssets, plainDescription } from "./shotData";
 import type { Shot, ShotDocument } from "./shotData";
+import { normalizeDirecting, directionPrompt, retimeDirecting, type SceneDirecting } from "@lum/node-shared/sceneDirector";
 import type { ActorRoute, BlockingPlan, Point, ShotStage, StageActor, StageConstraint, StageMark, StageScene } from "./blockingTypes";
 
 const center: Point = { x: 50, y: 50 };
@@ -85,7 +86,9 @@ export function normalizeBlocking(value: unknown): BlockingPlan | undefined {
       routes[actor.id] = { ...(start && { start }), via, ...(end && { end }), visible: route.visible !== false, facing: cleanText(route.facing, 128) };
     }
     const startFrame = frame(raw.startFrame), endFrame = frame(raw.endFrame);
+    const directing = normalizeDirecting(raw.directing);
     shots[id] = { shotId: id, sceneId: scene.id, cut: raw.cut === true, camera: cameras.find(c => c === raw.camera) ?? "south",
+      ...(directing && { directing }),
       focus: cleanText(raw.focus, 128), routes, note: cleanText(raw.note, 600), ...(startFrame && { startFrame }), ...(endFrame && { endFrame }) };
   }
   return { version: 1, scenes, shots };
@@ -338,8 +341,14 @@ function stageLocation(p: Point, scene: StageScene) {
   return ns === "中" && ew === "中" ? "场中央" : "场地" + (ew === "中" ? "" : ew) + (ns === "中" ? "" : ns) + "侧";
 }
 
+export function directingConstraint(source: SceneDirecting, duration: number): StageConstraint {
+  const layout = retimeDirecting(source, duration);
+  return { image: directionPrompt(layout, 0), video: directionPrompt(layout), endImage: directionPrompt(layout, duration) };
+}
+
 export function shotConstraint(plan: BlockingPlan, shots: readonly Shot[], shotId: string): StageConstraint | undefined {
   const stage = plan.shots[shotId], shot = shots.find(s => s.id === shotId);
+  if (shot && stage?.directing) return directingConstraint(stage.directing, shot.duration);
   const scene = stage && plan.scenes.find(s => s.id === stage.sceneId);
   if (!stage || !shot || !scene) return;
   const tracks = resolveTracks(plan, shots, shotId);

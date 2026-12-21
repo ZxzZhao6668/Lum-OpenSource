@@ -34,9 +34,9 @@
         :ref="view => bindAgent(scope.key, view)"
         :modelValue="visible && scope.key === activeKey"
         :suspended="scope.key !== activeKey"
-        :canvasId="canvasId"
+        :canvasId="scope.codexCanvasId || (studio ? undefined : canvasId)"
         :codexCanvasId="scope.codexCanvasId"
-        :preferredModel="preferredModel"
+        :preferredModel="studio && !scope.codexCanvasId ? undefined : preferredModel"
         @update:modelValue="visible = $event"
         @selectModel="chooseModel">
         <template #menuActions>
@@ -57,24 +57,21 @@
 </template>
 
 <script setup lang="ts">
-import { computed, inject, onBeforeUnmount, provide, reactive, ref, shallowReactive, shallowRef, watch, type ComponentPublicInstance } from "vue";
+import { computed, onBeforeUnmount, provide, reactive, ref, shallowReactive, shallowRef, watch, type ComponentPublicInstance } from "vue";
 import { IconLayoutSidebarRight, IconAppWindowBottomRight } from "@tabler/icons-vue";
 import agent from "@/components/agent/index.vue";
 import { codexTextModels } from "@/stores/settings";
 import { isCanvasCodex } from "@/components/agent/canvasCodex";
 import { useWorkspaceStore } from "@/stores/workspace";
-import type { CanvasContext } from "@lum/tool-canvas/runtime";
 
 const visible = defineModel<boolean>({ default: false });
-const props = defineProps<{ balanceVisible?: boolean; hasHostProjectTools?: boolean; studio?: boolean }>();
+const props = defineProps<{ canvasId?: string; balanceVisible?: boolean; hasHostProjectTools?: boolean; studio?: boolean }>();
 const emit = defineEmits<{ resize: [size: { width: number; docked: boolean; gutter: number }] }>();
 const workspace = useWorkspaceStore();
 // 只保留本次工作区的未发送内容，不让旧画布的工具继续运行。
 provide("codexDrafts", new Map());
-const canvas = inject<() => CanvasContext | undefined>("canvas");
-const canvasId = computed(() => canvas?.()?.id || undefined);
-const preferenceKey = computed(() => workspace.project?.directory && canvasId.value
-  ? "lum.canvasAgent.model." + JSON.stringify([workspace.project.directory, canvasId.value]) : undefined);
+const preferenceKey = computed(() => workspace.project?.directory && props.canvasId
+  ? "lum.canvasAgent.model." + JSON.stringify([workspace.project.directory, props.canvasId]) : undefined);
 const savedModel = ref("");
 const preferredModel = computed(() => savedModel.value || (preferenceKey.value && codexTextModels.value.find(model => model.isDefault)?.value) || "");
 watch(preferenceKey, key => {
@@ -82,14 +79,16 @@ watch(preferenceKey, key => {
   catch { savedModel.value = ""; }
 }, { immediate: true, flush: "sync" });
 function chooseModel(value: string) {
-  if (!preferenceKey.value) return;
+  if (props.studio || !preferenceKey.value) return;
   savedModel.value = value;
   try { localStorage.setItem(preferenceKey.value, value); } catch { /* Keep this tab's choice when storage is unavailable. */ }
 }
-const activeKey = computed(() => isCanvasCodex(preferredModel.value) && preferenceKey.value ? preferenceKey.value : "project");
+// 面板切换只改变前台。移除画布会话会触发 stopProject，必须保留到实际切换画布或模型时。
+const codexKey = computed(() => isCanvasCodex(preferredModel.value) ? preferenceKey.value : undefined);
+const activeKey = computed(() => props.studio ? "project" : codexKey.value ?? "project");
 const agentScopes = computed(() => [
   { key: "project", codexCanvasId: undefined },
-  ...(activeKey.value === "project" ? [] : [{ key: activeKey.value, codexCanvasId: canvasId.value }]),
+  ...(codexKey.value ? [{ key: codexKey.value, codexCanvasId: props.canvasId }] : []),
 ]);
 const agentViews = shallowReactive(new Map<string, InstanceType<typeof agent>>());
 function bindAgent(key: string, view: Element | ComponentPublicInstance | null) {

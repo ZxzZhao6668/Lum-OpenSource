@@ -291,6 +291,7 @@
       .formatBar {
         padding: 6px 0; border-bottom: 1px solid var(--line); flex-wrap: wrap;
         button, select { height: 28px; padding: 0 7px; font-size: 12px; }
+        .localEdit { background: var(--tint); color: var(--accent); }
         label { margin-left: auto; color: var(--sub); }
         select { border: none; padding: 0; background: transparent; }
         .formats { gap: 0; }

@@ -5,6 +5,8 @@ import { addGroupedNodes, useNodeCaller } from "@lum/node-shared/canvasBatch";
 import { createSceneStage, isSceneImage, type SceneShot, type SceneStage, type SceneView } from "@lum/node-shared/sceneStage";
 import { mentionedAssets, type Shot, type ShotAsset, type ShotDocument } from "./shotData";
 import { shotStamp } from "./shotDirection";
+import { actorAt, normalizeDirecting, retimeDirecting, type DirectorMedia } from "@lum/node-shared/sceneDirector";
+import { staticAssetImages } from "./assetNodes";
 
 const stageType = "remote-sceneStageNode";
 type Binding = { stageId: string; plateId: string; viewId: string; stamp: string; shotStamp: string };
@@ -39,7 +41,8 @@ function sceneGroups(doc: ShotDocument) {
 }
 
 function viewStamp(stage: SceneStage, view: SceneView) {
-  return shotStamp([stage.overviewId, stage.overview?.path, stage.mode, view.id, view.version, view.image.path, view.name, view.instruction, view.capture]);
+  return shotStamp([stage.overviewId, stage.overview?.path, stage.mode, view.id, view.version, view.image.path, view.name, view.instruction, view.capture,
+    ...(view.directing ? [view.directing] : [])]);
 }
 
 function plateNote(stage: SceneStage, view: SceneView) {
@@ -102,6 +105,9 @@ export function useSceneLink(owner: string, doc: Readonly<Ref<ShotDocument>>, sa
   }
   function check(shot: Shot) {
     if (stamp(shot) === "stale") throw Error("第 " + (doc.value.shots.indexOf(shot) + 1) + " 镜的片场、机位或连线有变化，请在「AI 片场」重新确认或解除引用。");
+    const manual = doc.value.blocking?.shots[shot.id]?.directing, selected = plate(shot);
+    if (manual && selected && manual.image.path !== selected.view.image.path)
+      throw Error("第 " + (doc.value.shots.indexOf(shot) + 1) + " 镜的原图调度与定版机位底图不同。请在「人物站位与走位」更新本镜调度，或解除机位引用。");
   }
   function plate(shot: Shot) {
     if (!Object.hasOwn(links.value, shot.id)) return;
@@ -113,12 +119,45 @@ export function useSceneLink(owner: string, doc: Readonly<Ref<ShotDocument>>, sa
       kind: "scene", id: "scenePlate:" + row.lock!.plateId, name: group.name, nodeId: row.lock!.plateId, image: view.image,
       description: plateNote(stage, view), scenePlate: true,
     };
-    return { asset, overview: stage.overview, view, group };
+    const directing = normalizeDirecting(view.directing);
+    return { asset, overview: stage.overview, view, group, directing: directing?.image.path === view.image.path ? directing : undefined };
   }
-  function assets(shot: Shot, original: ShotAsset[]) {
+  function directing(shot: Shot) {
+    const plan = doc.value.blocking?.shots[shot.id]?.directing ?? plate(shot)?.directing;
+    return plan && retimeDirecting(plan, shot.duration);
+  }
+  const pinnedImages = computed(() => staticAssetImages(flow, owner));
+  function pinned(image: DirectorMedia, kind: "scene" | "character", name: string, key: string, description: string): ShotAsset {
+    const node = pinnedImages.value.get(image.path);
+    return { id: "directing:" + key, kind, name, description, image, nodeId: node?.mimeType === image.mimeType ? node.nodeId : null };
+  }
+  function assets(shot: Shot, original: ShotAsset[], time?: number): ShotAsset[] {
     const selected = plate(shot);
-    if (!selected) return original;
-    return [selected.asset, ...original.filter(asset => asset.kind !== "scene")];
+    const layout = directing(shot);
+    const rest = original.filter(asset => asset.kind !== "scene");
+    if (!layout) return selected ? [selected.asset, ...rest] : original;
+    const catalog = doc.value.assets;
+    const scene = catalog.find(asset => asset.kind === "scene" && asset.image?.path === layout.image.path);
+    const background = selected?.asset ?? {
+      ...pinned(layout.image, "scene", scene?.name || "调度底图", shot.id, scene?.description || "保持原场景的透视、地形与光向"),
+      scenePlate: true,
+    };
+    // 人物图按已绑定的版本取用，避免把后续替换的同名素材套到旧调度上。
+    const cast = catalog.filter(asset => asset.kind === "character");
+    const staged = new Set<string>(), visible: ShotAsset[] = [];
+    for (const actor of layout.actors) {
+      const named = cast.filter(asset => asset.name === actor.name);
+      const role = cast.find(asset => asset.id === actor.assetId)
+        ?? named.find(asset => actor.image && asset.image?.path === actor.image.path)
+        ?? (named.length === 1 ? named[0] : undefined);
+      if (role) staged.add(role.id);
+      if (!actor.assetId && !actor.image) continue;
+      if (time === undefined ? actor.keys.every(key => key.hidden) : actorAt(actor, time).hidden) continue;
+      if (actor.image && (actor.image.path !== role?.image?.path || actor.name !== role.name)) {
+        visible.push(pinned(actor.image, "character", actor.name, actor.id, "按调度绑定的角色图保持形象"));
+      } else if (role) visible.push(role);
+    }
+    return [background, ...new Set(visible), ...rest.filter(asset => !staged.has(asset.id))];
   }
 
   async function change(groupId: string, work: (group: SceneGroup, canvasPath: string) => Promise<void>) {
@@ -160,6 +199,9 @@ export function useSceneLink(owner: string, doc: Readonly<Ref<ShotDocument>>, sa
       }
       stage.source = { scriptId: owner, nodeId, canvasPath, sceneId: group.id };
       stage.shots = group.shots;
+      stage.cast = doc.value.assets.filter(a => a.kind === "character").map(a => ({
+        id: a.id, name: a.name, form: a.characterForm, image: isSceneImage(a.image) ? { ...a.image } : undefined,
+      }));
       stage.ratio = doc.value.ratio ?? "16:9";
       if (!group.nodeId && !existingId) {
         const label = "AI 片场 · " + group.name;
@@ -189,7 +231,8 @@ export function useSceneLink(owner: string, doc: Readonly<Ref<ShotDocument>>, sa
         if (unique.length) {
           const { ids } = addGroupedNodes(flow, flow.findNode(group.nodeId)!, "定版机位 · " + group.name, unique.map(([stamp, view]) => ({
             type: "remote-imageNode", label: group.name + " · " + view.name, width: 568, height: 300,
-            data: { scenePlate: { stageId: group.nodeId, stamp }, outputs: { image: { dataType: "IMAGE", value: { url: view.image.path, mimeType: view.image.mimeType } } } },
+            data: { scenePlate: { stageId: group.nodeId, stamp }, sceneDirecting: normalizeDirecting(view.directing),
+              outputs: { image: { dataType: "IMAGE", value: { url: view.image.path, mimeType: view.image.mimeType } } } },
           })), { columns: 3 });
           unique.forEach(([stamp], index) => plates.set(stamp, ids[index]!));
         }
@@ -203,6 +246,6 @@ export function useSceneLink(owner: string, doc: Readonly<Ref<ShotDocument>>, sa
     });
     return changed;
   }
-  return { groups, connectedStages, busy, count, stale, check, stamp, assets, plate, open, apply };
+  return { groups, connectedStages, busy, count, stale, check, stamp, assets, plate, directing, open, apply };
 }
 export type SceneLink = ReturnType<typeof useSceneLink>;

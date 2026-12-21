@@ -205,7 +205,7 @@
                 <button @click="switchStage('script')">查看正文</button>
               </div>
               <div v-if="scriptChanged" class="stepNotice">
-                <span>{{ shootingDraft?.source ? '正文已修改，当前拍摄稿仍对应旧版。' : '恢复的拍摄稿需要核对正文。' }}可重新转换，或手动核对后确认。</span>
+                <span>{{ shootingDraft?.source ? '正文已修改，原拍摄稿已保留。' : '恢复的拍摄稿需要核对正文。' }}可直接修改对应镜头，核对后点「已核对」。</span>
                 <button :disabled="locked || !sourceReady || !!session?.task" @click="confirmSource">已核对</button>
               </div>
               <p v-else-if="!sourceReady" class="lead">{{ outlineInScript ? '这集正文像全剧大纲，请先选择已写好正文的分集。' : '请先写好本集正文，再生成拍摄剧本。' }}</p>
@@ -218,7 +218,10 @@
                   <button :disabled="locked" @click="insert('△ ')">动作</button>
                   <button :disabled="locked" @click="insert('人物（语气）　')">对白</button>
                 </div>
-                <button v-if="selection.end > selection.start" @click="prompt('请帮我修改这个选段，要求是')"><icon-pencil :size="14" />选段改写</button>
+                <button v-if="target.text.trim() || session?.preview != null" class="localEdit" :disabled="locked || !!session?.task || composing"
+                  title="选中文字只改选段，也可直接描述要改的位置" @click="openLocalEdit">
+                  <icon-pencil :size="14" />{{ session?.preview != null ? '查看改稿' : selection.end > selection.start ? 'AI 只改选段' : 'AI 局部修改' }}
+                </button>
                 <small v-if="streaming">正在写入预览…</small>
                 <small v-else>{{ countText(text) }} 字</small>
                 <label title="正文字号"><icon-typography :size="15" /><select v-model="fontSize" aria-label="正文字号">
@@ -251,8 +254,10 @@
         <aside ref="chatPane" class="chatPane">
           <writingAssistant :key="session.key" :session="session" :target="target.title" :stage="stage" :directory="directory" :locked="locked" :stale="stale"
             :sourceScript="shooting && sourceReady ? current.text : undefined"
-            :context="context" :request="ai.generate" :onDraft="onDraft" :onChat="onChat" :onRecovery="onRecovery" :autoWrite="canAutoWrite" v-model:withContext="withContext" @close="showChat = false" @apply="applySuggestion" />
-          <div v-if="previewOnly" class="autoWrite"><icon-check :size="15" />先预览，再采用 <small>{{ shooting ? '只写入拍摄剧本' : '正文不会自动修改' }}</small></div>
+            :context="context" :request="ai.generate" :onDraft="onDraft" :onChat="onChat" :onRecovery="onRecovery" :autoWrite="canAutoWrite"
+            v-model:withContext="withContext" @close="showChat = false" @apply="applySuggestion" @locate="locate" @clearRange="clearRange" />
+          <div v-if="localChat(session)" class="autoWrite"><icon-check :size="15" />局部改稿 <small>核对后写入，保留其他内容</small></div>
+          <div v-else-if="previewOnly" class="autoWrite"><icon-check :size="15" />先预览，再采用 <small>{{ shooting ? '只写入拍摄剧本' : '正文不会自动修改' }}</small></div>
           <label v-else class="autoWrite"><input v-model="autoWrite" type="checkbox" :disabled="!!session.task" />对话自动写入 <small>{{ autoWrite ? '讨论不改稿，改稿可恢复' : '先预览，再采用' }}</small></label>
         </aside>
       </template>
@@ -283,7 +288,7 @@ import { IconBooks, IconCheck, IconChevronRight, IconChevronDown, IconDownload, 
 import { ElMessage, ElMessageBox } from "element-plus";
 import { useNodeAi } from "@lum/nodes-scaffold/nodeAi";
 import writingAssistant, { type WritingSession, type WritingStage } from "./writingAssistant.vue";
-import { conversionMode, type WritingRecovery } from "./writingAi";
+import { conversionMode, localChat, manuscriptOffset, type WritingRecovery } from "./writingAi";
 import { useWritingProject, type Chapter, type Draft } from "./useWritingProject";
 import { downloadDraft, readLocalDraft, writingHost, looksLikeOutline, type ImportDestination } from "./writingImport";
 import writingImportDialog from "./writingImportDialog.vue";
@@ -413,12 +418,12 @@ const canApprove = computed(() => !locked.value && !composing.value && !session.
   (stage.value === "outline" ? !!studio.value.outline.trim() : outlineApproved.value && !!settings.value.length
     && !studio.value.notes.some(n => status("note/" + n.id) === "生成中")));
 const stepHint = computed(() => {
-  if (shooting.value) return "拍摄稿按集独立保存，保留原正文。";
-  if (stage.value === "script") return "选中一段文字，可只改这一段。";
   if (session.value?.task) return "AI 正在生成，完整回复后再确认。";
   if (session.value?.preview != null) return "请先核对当前 AI 结果。";
+  if (shooting.value) return "选中一句或一镜即可局部修改，正文保持不变。";
+  if (stage.value === "script") return "可直接改字或选中一段让 AI 修改，已有拍摄稿会保留。";
   if (stage.value === "outline") return studio.value.outlineApproval && !outlineApproved.value
-    ? "大纲有改动，请重新确认。" : "确认故事走向后，拆解人物、剧情和场景。";
+    ? "大纲有改动，请重新确认。已有设定、正文和拍摄稿会保留。" : "确认故事走向后，拆解人物、剧情和场景。";
   return !settings.value.length ? "先完善至少一项设定。" : "共 " + settings.value.length + " 项设定，确认后仍可修改。";
 });
 const stream = ref<{ key: string; text: string }>();
@@ -474,8 +479,21 @@ watchEffect(() => {
 });
 function capture() {
   const field = editor.value;
-  if (!field || streaming.value || session.value?.task || session.value?.preview != null) return;
-  selection.value = { start: field.selectionStart, end: field.selectionEnd };
+  const original = target.value?.text;
+  if (!field || original === undefined || streaming.value || composing.value) return;
+  selection.value = {
+    start: manuscriptOffset(original, field.selectionStart),
+    end: manuscriptOffset(original, field.selectionEnd),
+  };
+  const s = session.value;
+  if (field.selectionEnd > field.selectionStart && s && !s.task && s.preview === null) s.wholeDraft = false;
+}
+function clearRange() {
+  const field = editor.value;
+  field?.setSelectionRange(field.selectionEnd, field.selectionEnd);
+  selection.value = { start: selection.value.end, end: selection.value.end };
+  const s = session.value;
+  if (s && !s.task && s.preview === null) s.wholeDraft = false;
 }
 function write(value: string, snapshot = "") {
   if (locked.value || !target.value || value === target.value.text) return;
@@ -501,25 +519,39 @@ type Change = { start: number; end: number; text: string };
 function locate(change: Omit<Change,"text">) {
   dialog.value = "";
   view.value = "edit";
+  const original = target.value;
   void nextTick(() => {
-    editor.value?.focus();
-    editor.value?.setSelectionRange(change.start, change.end);
+    const field = editor.value;
+    if (!original || !field || target.value?.id !== original.id || target.value.text !== original.text) return;
+    const offset = (index: number) => original.text.slice(0, index).replace(/\r\n/g, "\n").length;
+    field.focus();
+    field.setSelectionRange(offset(change.start), offset(change.end));
     capture();
   });
 }
 function revise(change: Change, reason: string) {
   const original = target.value?.text;
-  if (original === undefined || locked.value || change.start < 0 || change.end > original.length || change.start > change.end) return;
-  write(original.slice(0, change.start) + change.text + original.slice(change.end), reason);
-  locate({ start: change.start, end: change.start + change.text.length });
+  if (original === undefined || locked.value || change.start < 0 || change.end > original.length || change.start > change.end) return false;
+  const revised = original.slice(0, change.start) + change.text + original.slice(change.end);
+  write(revised, reason);
+  if (target.value?.text !== revised) return false;
+  const full = change.start === 0 && change.end === original.length;
+  locate({ start: change.start, end: full ? 0 : change.start + change.text.length });
+  return true;
 }
 function applySuggestion(change: Change) {
   const s = session.value;
-  if (locked.value || !s || stale.value) return;
-  revise(change, "采用" + s.mode + "前");
+  if (locked.value || !s || stale.value || composing.value || s.task || s.preview === null) return;
+  const selected = s.mode !== conversionMode && s.end > s.start;
+  const validRange = selected ? change.end === s.end && (change.start === s.start || change.start === s.end) : !localChat(s);
+  if (!validRange || !revise(change, "采用" + s.mode + "前")) {
+    s.message = "修改范围已变化，未写入。请重新选择要改的文字。";
+    return;
+  }
   if (shooting.value && shootingDraft.value && s.mode === conversionMode) shootingDraft.value.source = originStamp.value;
   s.preview = null;
-  s.message = "已写入，可从版本记录恢复。";
+  s.wholeDraft = false;
+  s.message = selected ? "仅更新了选段，可从版本记录恢复。" : "已写入，可从版本记录恢复。";
 }
 function onChat(turn: {key:string; question:string; answer:string}) {
   if (!disposed && sessions.get(turn.key)?.bookId === bookId.value) store.addTurn(turn.key, turn.question, turn.answer);
@@ -546,7 +578,8 @@ function onDraft(change: Change & {key:string; done:boolean; autoWrite:boolean})
   }
   write(value, "对话改稿前");
   s.preview = null;
-  s.message = "已写入" + (s.end > s.start ? "选段" : "稿件") + "，可在版本中查看原稿。";
+  s.wholeDraft = false;
+  s.message = "已写入稿件，可在版本中查看原稿。";
   selection.value = { start: 0, end: 0 };
 }
 const composing = ref(false);
@@ -562,6 +595,8 @@ function snapshot() {
 function restore(value: string) {
   if (locked.value) return;
   write(value, "恢复版本前");
+  selection.value = { start: 0, end: 0 };
+  if (session.value && !session.value.task && session.value.preview === null) session.value.wholeDraft = false;
   if (shooting.value && shootingDraft.value) shootingDraft.value.source = "";
   dialog.value = "";
 }
@@ -572,8 +607,18 @@ function prompt(hint: string) {
   showChat.value = true;
   focused.value = false;
   s.mode = "对话";
+  s.wholeDraft = false;
   s.instruction = [s.instruction, hint].filter(Boolean).join("\n");
   void nextTick(() => chatPane.value?.querySelector("textarea")?.focus());
+}
+function openLocalEdit() {
+  if (session.value?.preview != null) {
+    hideDrawer();
+    showChat.value = true;
+    focused.value = false;
+    return;
+  }
+  prompt("");
 }
 function bookStatus(id: string) {
   const entries = [...sessions.values()].filter(session => session.bookId === id);

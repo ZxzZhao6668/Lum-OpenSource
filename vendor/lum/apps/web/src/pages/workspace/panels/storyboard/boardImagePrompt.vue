@@ -1,9 +1,10 @@
 <template>
   <details class="imageRequest" @toggle="open=($event.target as HTMLDetailsElement).open">
     <summary>查看下次生图请求</summary>
+    <slot v-if="open" />
     <template v-if="preview?.result">
       <small>{{ preview.result.request.modelId }} · {{ preview.result.request.ratio }} · {{ preview.result.request.size || '默认分辨率' }} ·
-        {{ (preview.result.request.images?.length ?? 0) + (preview.result.guide ? 1 : 0) }} 张参考图{{ preview.result.guide ? '（含起幅构图）' : '' }}</small>
+        {{ (preview.result.request.images?.length ?? 0) + Number(!!preview.result.guide) + Number(preview.result.detail) }} 张参考图{{ preview.result.guide ? ' · 含起幅构图' : '' }}{{ preview.result.detail ? ' · 含选区细节' : '' }}</small>
       <p v-if="preview.excess" role="status">提示词超过模型上限 {{ preview.excess }} 字，请精简后再生成。</p>
       <pre>{{ preview.result.request.prompt }}</pre>
     </template>

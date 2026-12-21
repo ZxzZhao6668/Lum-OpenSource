@@ -37,6 +37,7 @@
               <el-button size="small" type="primary" :disabled="!canLock" @click="lock">{{ locked(entry) ? '更新定版' : '锁定机位' }}</el-button>
             </div>
             <p v-if="!canLock">在当前总览上取景，再生成或导入对应的成图。</p>
+            <p v-else-if="directingChanged" role="status">调度已修改。更新定版后，分配的镜头才会使用新调度。</p>
             <div v-if="stage.mode==='precise'" class="bar">
               <span>{{ guide ? '将附带白模图，仅参考构图和遮挡。' : '可从 TrumanMap 导出图片到画布。未选图时只用普通机位参考。' }}</span>
               <el-button size="small" @click="picking = entry.id">{{ guide?.label || '选白模构图' }}</el-button>
@@ -58,7 +59,7 @@
           </template>
         </div>
         <boardAssetEditor :key="entry.id" ref="inspector" :entry="entry" :parent="entry.kind==='camera' ? scene : undefined"
-          :project="work" :directory="directory" :shot="story.shots[0]!" :stageShots="stage.shots" :persist="save" :listCanvasImages="listImages"
+          :project="work" :directory="directory" :shot="story.shots[0]!" :stageShots="stage.shots" :stageCast="stage.cast" :persist="save" :listCanvasImages="listImages"
           @preview="preview=$event" @chooseCamera="addCamera" @close="entry===scene ? close() : select(scene)" />
       </div>
       <footer>
@@ -88,9 +89,11 @@ import useWorkspaceFiles from "@/lib/workspaceFiles";
 import mentionThumbnail from "@/components/agent/mentionThumbnail.vue";
 import type { ListCanvasImages } from "../canvas/canvasFiles";
 import { createBoardScene, createBoardShot, readBoardProjects, type BoardProject } from "./boardProject";
-import { adoptedRecord, newAssetEntry, importLegacyEntries, type AssetEntry, type AssetRecord } from "./boardAssetCatalog";
+import { adoptedRecord, newAssetEntry, importLegacyEntries, recordDirecting, type AssetEntry, type AssetRecord } from "./boardAssetCatalog";
 import { copyAssetImage } from "./boardAssetImages";
 import { cameraDirectionText } from "./boardCameraDirection";
+import { sameCameraView } from "./boardCameraFraming";
+import { withoutCast } from "./boardAssetRequest";
 import { provideAssetJobs } from "./boardAssetJobs";
 import boardAssetEditor from "./boardAssetEditor.vue";
 import boardImagePicker from "./boardImagePicker.vue";
@@ -110,9 +113,9 @@ const library = shallowRef<{ label: string; entry: AssetEntry; project: BoardPro
 function fail(cause: unknown) {
   error.value = cause instanceof Error ? cause.message : String(cause);
 }
-function adoptMedia(entry: AssetEntry, media: SceneMedia) {
+function adoptMedia(entry: AssetEntry, media: SceneMedia, source?: AssetRecord) {
   const record: AssetRecord = { id: crypto.randomUUID(), at: new Date().toISOString(), state: "ready", prompt: entry.prompt,
-    ids: [], image: { path:media.path, mimeType:media.mimeType } };
+    ids: [], image: { path:media.path, mimeType:media.mimeType }, directing: recordDirecting(source) };
   entry.records.unshift(record);
   entry.adopted = record.id;
 }
@@ -200,19 +203,26 @@ const canLock = computed(() => {
   return entry.value.kind === "camera" && current?.state === "ready" && isSceneImage(current.image)
     && !!current.capture && current.capture.source === overview.value?.id && !!entry.value.name.trim();
 });
+const directingChanged = computed(() => {
+  const view = locked(entry.value);
+  return view && JSON.stringify(view.directing) !== JSON.stringify(adoptedRecord(entry.value)?.directing);
+});
 async function lock() {
   const item = entry.value, current = adoptedRecord(item);
   if (!canLock.value || !current?.image || !current.capture) return;
   const capture = current.capture;
-  if (JSON.stringify(capture) !== JSON.stringify(item.capture)) {
+  if (!sameCameraView(capture, item.capture)) {
     if (!await ElMessageBox.confirm("采用图的拍摄参数和编辑区有差异。按采用图保存的原机位定版？", "核对机位").then(()=>true,()=>false)) return;
     if (entry.value !== item || current !== adoptedRecord(item) || !canLock.value) return;
   }
   const { box, point, target } = capture;
+  const directing = recordDirecting(current);
+  const direction = directing && capture.direction ? withoutCast(capture.direction) : capture.direction;
   const view: SceneView = {
     id: item.id, version: current.id, name: item.name, overviewId: capture.source, image: { ...current.image },
+    directing,
     capture: { box: [...box], point: [...point], target: [...target], lens: capture.direction?.lens ?? capture.lens },
-    instruction: [capture.direction ? cameraDirectionText(capture.direction, false) : "机位焦段 " + capture.lens + " mm", item.prompt].filter(Boolean).join("\n"),
+    instruction: [direction ? cameraDirectionText(direction, false) : "机位焦段 " + capture.lens + " mm", item.prompt].filter(Boolean).join("\n"),
   };
   stage.views = [...stage.views.filter(old => old.id !== item.id), view];
   const suggested = (item as AssetEntry & { suggestedShots?: string[] }).suggestedShots;
@@ -267,7 +277,8 @@ async function importScene(item: { project: BoardProject; entry: AssetEntry }) {
     const root = scene.value;
     root.name = item.entry.name;
     root.prompt = item.entry.prompt;
-    adoptMedia(root, selected.image);
+    root.sceneMode = item.entry.sceneMode;
+    adoptMedia(root, selected.image, selected);
     const source = root.adopted!;
     for (const child of item.project.assetCatalog ?? []) {
       if (child.kind !== "camera" || child.parentId !== item.entry.id) continue;
@@ -275,9 +286,10 @@ async function importScene(item: { project: BoardProject; entry: AssetEntry }) {
       const capture = result?.capture ?? child.capture;
       if (!result || !isSceneImage(result.image) || capture?.source !== selected.id) continue;
       const next = newAssetEntry("camera", child.name, root.id);
+      next.sceneMode = child.sceneMode;
       next.prompt = child.prompt;
       next.capture = { ...capture, source };
-      adoptMedia(next, result.image);
+      adoptMedia(next, result.image, result);
       next.records[0]!.capture = JSON.parse(JSON.stringify(next.capture));
       work.assetCatalog!.push(next);
     }

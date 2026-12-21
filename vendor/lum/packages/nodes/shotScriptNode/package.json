@@ -5,6 +5,8 @@
   "exports": {
     "./shotDirection": "./src/shotDirection.ts",
     "./shotData": "./src/shotData.ts",
+    "./assetTransfer": "./src/assetTransfer.ts",
+    "./assetNodes": "./src/assetNodes.ts",
     "./importOriginalScript": "./src/importOriginalScript.ts",
     "./writingSync": "./src/writingSync.ts",
     "./originalAnalysis": "./src/originalAnalysis.ts",

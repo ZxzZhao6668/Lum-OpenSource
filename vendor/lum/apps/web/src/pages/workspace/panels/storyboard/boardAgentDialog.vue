@@ -155,7 +155,9 @@ import { agentShotBaseline, agentShotBoundaries, describeStoryboardAgentAssets, 
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 import { applyStoryboardOperations, prepareStoryboardOperations, storyboardOperationContext, storyboardOperationInstruction } from "./boardAgentOperations";
 import { storeAssetBlob } from "./boardAssetImages";
-import { assetGenerationInput, assetImageOptions, assetScaleGuidance, cameraViewGuidance, characterSheetGuidance, sceneOverviewGuidance } from "./boardAssetRequest";
+import { assetGenerationInput, assetImageOptions, assetScaleGuidance, cameraViewGuidance, isolateAssetStyle, sceneGuidance, sceneOverviewGuidance } from "./boardAssetRequest";
+import { assetStyleText } from "@lum/node-shared/artStyle";
+import { characterSheetGuidance } from "./boardCharacter";
 import projectProgressCard from "@/components/agent/conversation/projectProgressCard.vue";
 import boardCrewReview from "./boardCrewReview.vue";
 import { runBoardCrew, type BoardCrewRole } from "./boardCrewWorkflow";
@@ -166,13 +168,20 @@ const emit = defineEmits<{ selectShot: [episodeId: string, shotId: string] }>();
 const { visible, scope, host, trigger } = useBoardAgent();
 const batch = useAssetBatch();
 const nodeAi = useNodeAi("故事板助手"), media = useMediaModels();
+function cleanAssetContext(work: BoardProject, target?: string) {
+  if (target === "assets") return true;
+  const entry = target?.startsWith("asset:") && work.assetCatalog?.find(asset => asset.id === target.slice(6));
+  return !!entry && isolateAssetStyle(work, entry);
+}
 function agentStyle(work: BoardProject, target?: string) {
   const art = boardArt(work, film.art(target));
-  return art.prompt || art.name || "";
+  const style = art.prompt || art.name || "";
+  return cleanAssetContext(work, target) ? assetStyleText(style) : style;
 }
 const ai = {
   generate(request: Parameters<typeof nodeAi.generate>[0], target?: string) {
-    const prompt = film.append(request.prompt, "script", undefined, undefined, target);
+    const prompt = cleanAssetContext(props.project, target) ? request.prompt :
+      film.append(request.prompt, "script", undefined, undefined, target);
     return nodeAi.generate({ ...request, prompt });
   },
 };
@@ -764,8 +773,8 @@ async function extract(state:Session,intent:Extract<BoardAgentIntent,{kind:"extr
     try {
       const { text } = await ai.generate({ ...model,directory:props.directory,signal,
         references,requireImageReferences:!!references.length,requireComplete:true,systemPrompt,
-        prompt:JSON.stringify({剧本:content,美术风格:agentStyle(props.project),提取要求:intent.source !== "pasted" ? request : undefined,已有资产:existing,
-          前批已识别资产:identified.size ? [...identified.values()] : undefined}) });
+        prompt:JSON.stringify({剧本:content,美术风格:agentStyle(props.project, "assets"),提取要求:intent.source !== "pasted" ? request : undefined,已有资产:existing,
+          前批已识别资产:identified.size ? [...identified.values()] : undefined}) }, "assets");
       signal.throwIfAborted();
       for (const draft of parseAgentAssets(text,kind)) {
         drafts.push(draft);
@@ -823,7 +832,7 @@ function promptTarget(target:BoardAgentScope,frameId?:string) {
     const { prompt, refs } = assetGenerationInput(props.project, entry, "draft", undefined, film.art("asset:" + entry.id));
     const style = agentStyle(props.project, "asset:" + entry.id);
     return { baseline:JSON.stringify([entry.id,prompt,refs,style]), current:entry.prompt, context:{prompt}, media:refs,
-      guidance:cameraViewGuidance, apply(text:string) { entry.prompt=text; } };
+      guidance:cameraViewGuidance + "\n" + sceneGuidance(entry), apply(text:string) { entry.prompt=text; } };
   }
   const parent = props.project.assetCatalog?.find(item => item.id===entry.parentId);
   const parentRecord = adoptedRecord(parent);
@@ -832,11 +841,12 @@ function promptTarget(target:BoardAgentScope,frameId?:string) {
   const media = [...assetReferences(entry),adoptedRecord(entry)?.image,parentRecord?.image,
     entry.kind==="look" ? (originalLook ?? adoptedRecord(associated))?.image : undefined]
     .filter((item):item is AssetMedia => !!item);
-  const context = {kind:entryLabels[entry.kind],name:entry.name,prompt:entry.prompt,voice:entry.voice,style:agentStyle(props.project, "asset:" + entry.id),
-    ...(entry.kind==="character" ? {sheetGuidance:characterSheetGuidance(entry)} : {}),
+  const context = {kind:entryLabels[entry.kind],name:entry.name,prompt:entry.prompt,style:agentStyle(props.project, "asset:" + entry.id),
+    sheetGuidance:characterSheetGuidance(entry,parent),
+    sceneGuidance:sceneGuidance(entry) || undefined,
     ...(parent ? {parent:parent.name,parentPrompt:parent.prompt} : {}),
     scaleGuidance:assetScaleGuidance(props.project,entry) || undefined};
-  const guidance=entry.kind==="scene" ? sceneOverviewGuidance : "";
+  const guidance=entry.kind==="scene" ? sceneOverviewGuidance + "\n" + sceneGuidance(entry) : "";
   return { baseline:JSON.stringify([context,media]), current:entry.prompt,context,media,guidance,apply(text:string) { entry.prompt=text; } };
 }
 
@@ -850,7 +860,7 @@ async function writeDraft(state:Session,target:BoardAgentScope,request:string,si
       ? '只修改选中时间段，保持起止秒数。输出 JSON 对象，字段是 scene、shotSize、camera、dialogue、cut、note，值均为字符串。'
       : '输出中文视频提示词，包含景别、动作、运镜、台词和切换，保留时间边界和现有 @素材名。只返回提示词。'
     : target.kind==="character"
-      ? '只写选中角色或妆造的资产提示词。角色定妆遵循资料中的 sheetGuidance，重点描述外观。独立妆造使用纯白底、柔光、正侧背全身三视图，锁定原角色的脸和体型。只返回提示词。'
+      ? '只写选中角色或妆造的外观提示词。遵循 sheetGuidance 的形态和范围，保留原型与辨识特征。只返回可编辑的描述和已有 @ 引用，版式与背景由应用添加。'
       : target.kind==="scene"
         ? '只写选中的片场或机位成图提示词。只返回提示词。'+current.guidance
         : '只写当前道具的提示词，描述结构、材质、比例、工艺和细节。只返回提示词。';
@@ -930,9 +940,9 @@ async function updateAssetPrompts(state: Session, kind: AgentAssetScope, request
     const { text } = await ai.generate({
       ...model,directory:props.directory,signal,requireComplete:true,
       references,requireImageReferences:!!references.length,systemPrompt:assetPromptBatchInstruction,
-      prompt:JSON.stringify({修改要求:request,美术风格:agentStyle(work),已有资产:entries,近期对话:conversation,
+      prompt:JSON.stringify({修改要求:request,美术风格:agentStyle(work, "assets"),已有资产:entries,近期对话:conversation,
         当前图片模型:imageModel ? {名称:imageModel.label,参考模式:imageModel.mode} : undefined}),
-    });
+    }, "assets");
     changes.push(...parseAssetPromptBatch(text, entries));
   }
   signal.throwIfAborted();

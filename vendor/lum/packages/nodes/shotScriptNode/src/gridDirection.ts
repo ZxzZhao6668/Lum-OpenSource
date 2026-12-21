@@ -1,4 +1,5 @@
 import { seconds } from "./originalLayout";
+import { assetCodePattern, originalAssetRefs } from "./originalAssetCatalog";
 import type { Shot } from "./shotData";
 import { frameTime, gridViewLabel, type GridFrame } from "./storyboardGrid";
 
@@ -33,9 +34,8 @@ function assetCodes(shot: Shot) {
   const names = shot.originalAssets;
   const codes = new Map<string, string>();
   if (!names?.length) return codes;
-  const line = /^(?:ASSETS|关联资产)\s*[:：](.*)$/im.exec(shot.description)?.[1];
-  const ids = line?.match(/\[?(?:CHR|SCN|PRP)[-_]\d+\]?/gi);
-  if (ids?.length !== names.length || new Set(ids).size !== names.length) return codes;
+  const ids = shot.description.split("\n").flatMap(line => originalAssetRefs(line).match(assetCodePattern) ?? []);
+  if (ids.length !== names.length || new Set(ids).size !== names.length) return codes;
   const source = shot.promptMode === "smart" ? (shot.videoPrompt + "\n" + shot.imagePrompt).replace(/\s/g, "") : "";
   ids.forEach((code, i) => {
     const label = "@" + names[i]!.replace(/\s/g, "");
@@ -45,7 +45,7 @@ function assetCodes(shot: Shot) {
 }
 
 function assetNames(codes: Map<string, string>, text: string) {
-  return text.replace(/\[?(?:CHR|SCN|PRP)[-_]\d+\]?/gi, (code, at) => {
+  return text.replace(assetCodePattern, (code, at) => {
     const name = codes.get(code);
     if (!name) return code;
     const rest = text.slice(at + code.length).trimStart();
@@ -93,7 +93,7 @@ function frameAction(shot: Shot, frame: GridFrame, codes: Map<string, string>) {
   // 导演时段常会省略主体，只补同一时段明确点名的资产。
   const source = [video, assetNames(codes, beat?.camera ?? ""), frame.from === 0 && shot.promptMode === "smart" ? shot.imagePrompt : ""].join("\n");
   const named = shot.originalAssets?.filter(name => source.includes("@" + name) && !action.includes(name)) ?? [];
-  const people = [...codes].filter(([code]) => /^\[?CHR/i.test(code));
+  const people = [...codes].filter(([code]) => /^\[?CHR?[-_]/i.test(code));
   if (people.length === 1 && !/(主观|空镜|画外|无人|不入画|轮廓|暗影|直影|几人|几名)/.test(acting)
     && /手(?!机|表|套)|指(?!示)|臂|腕|肩|眼|眨|唇|眉|下颌|呼吸|重心|腿|脚|膝|踝|上身|胸口|头颈|腰|背影|后跟/.test(acting)) {
     const [, person] = people[0]!;

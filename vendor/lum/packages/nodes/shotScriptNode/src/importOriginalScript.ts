@@ -139,13 +139,10 @@ export function importOriginalScript(source: string, name: string, options?: { o
     shot.imagePrompt = [result.style, header, sections.length ? body[sections[0]!.row] : "", ...firstFrame].filter(Boolean).join("\n");
     shot.videoPrompt = [result.style, header, body.join("\n")].filter(Boolean).join("\n\n");
     if (scene) shot.originalScene = scene;
-    const assetNames = originalAssetNames(body, catalog.assets, tag);
+    // 仅带时码的摘录可以没有字典，保留编号原文，不据此创建或绑定资产。
+    const assetNames = originalAssetNames(body, catalog.assets, tag, hasCuts && !timecodeOnly);
     if (assetNames.length) shot.originalAssets = assetNames;
     if (hasCuts) {
-      // 无镜号的摘录可能不带全稿资产字典。编号留在原稿、镜头表与提示词中，不据此创建或绑定资产。
-      if (!timecodeOnly && !catalog.assets.size && body.some(line => /^(?:关联资产|ASSETS)\s*[:：].*(?:CHR|SCN|PRP)[-_]\d+/i.test(headingText(line)))) {
-        throw Error(tag + " 引用了资产编号，请在第一镜之前补充 [ASSETS_REF] 资产字典");
-      }
       const clip = originalClip(shot, result.style, number);
       Object.assign(shot, technicalColumns(clip));
       shot.direction = originalDirection(clip);

@@ -5,6 +5,15 @@
         <component :is="icons[tab.kind]" :size="16" aria-hidden="true" />{{ tab.label }}<small>{{ catalog.filter(item => item.kind === tab.kind).length }}</small>
       </button>
       <div class="catalogActions">
+        <div v-if="assetBridge" class="assetTransfer" role="group" aria-label="本作品全部已采用图">
+          <small>全部已采用图</small>
+          <button type="button" :disabled="!!sending" title="用本作品全部已采用图补齐脚本中同类同名的缺图资产" @click="sendAssets('script')">
+            <icon-file-text :size="16" aria-hidden="true" />{{ sending === "script" ? "放入中…" : "一键放入脚本" }}
+          </button>
+          <button type="button" :disabled="!!sending" title="将本作品全部已采用图放入当前工作流画布" @click="sendAssets('canvas')">
+            <icon-layout-grid :size="16" aria-hidden="true" />{{ sending === "canvas" ? "放入中…" : "一键放入画布" }}
+          </button>
+        </div>
         <button v-if="!active" class="assetAgentButton" @click="openAgent"><icon-sparkles :size="15" /> AI 编剧</button>
         <button v-if="roots.length" class="createAsset" @click="addRoot"><icon-plus :size="15" />新增{{ entryLabels[category] }}</button>
       </div>
@@ -34,7 +43,7 @@
         </div>
       </div>
       <boardAssetEditor v-if="active" :key="active.id" ref="inspector" :entry="active" :parent="parent" :recordId="initialRecord" :listCanvasImages="listCanvasImages" :directory="directory" :project="project" :shot="shot" :persist="persist"
-        @close="editingId=''" @preview="preview" @reference="chooseReference" @chooseCamera="chooseCamera">
+        @close="editingId=''" @preview="preview" @reference="chooseReference" @chooseCamera="chooseCamera" @editCharacter="edit">
         <template #agent>
           <button type="button" @click="openAgent"><icon-sparkles :size="14" /> AI 编剧</button>
         </template>
@@ -42,6 +51,17 @@
     </div>
     <div ref="agentMount" class="agentMount"></div>
     <div class="drawerHandles"><button aria-pressed="true" @click="visible=false">资产中心</button><button @click="emit('tasks')">任务中心</button></div>
+  </el-dialog>
+  <el-dialog v-if="scriptTarget" :modelValue="true" title="选择接收资产图的脚本" width="min(460px, 94vw)" appendToBody @close="scriptTarget=undefined">
+    <section class="refPicker scriptPicker">
+      <p>画布「{{ scriptTarget.name }}」 · 仅补齐同类同名的缺图资产</p>
+      <div class="pickerList">
+        <button v-for="(script,index) in scriptTarget.scripts" :key="script.id" type="button" :disabled="!!sending" @click="sendAssets('script',script.id)">
+          <span>{{ index + 1 }}. {{ script.label || "脚本" }} · {{ script.id.slice(-6) }}</span>
+          <strong v-if="shot.scriptSource?.canvasPath === scriptTarget.canvasPath && shot.scriptSource.nodeId === script.id">本镜来源</strong>
+        </button>
+      </div>
+    </section>
   </el-dialog>
   <el-dialog v-model="pickerOpen" title="引用本作品资产" width="min(610px, 94vw)" appendToBody @closed="closedPicker">
     <section class="refPicker">
@@ -71,10 +91,10 @@
   </el-image-viewer>
 </template>
 <script setup lang="ts">
-import { computed, nextTick, onScopeDispose, ref, watch } from "vue";
+import { computed, inject, nextTick, onScopeDispose, ref, shallowRef, watch } from "vue";
 import axios from "axios";
 import { ElMessage, ElMessageBox } from "element-plus";
-import { IconUserSquare, IconBuildingCastle, IconBox, IconPlus, IconSparkles } from "@tabler/icons-vue";
+import { IconUserSquare, IconBuildingCastle, IconBox, IconPlus, IconSparkles, IconFileText, IconLayoutGrid } from "@tabler/icons-vue";
 import { getMediaMimeType } from "@lum/node-shared/mediaTypes";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 import saveFile from "@/lib/saveFile";
@@ -90,6 +110,7 @@ import { insertManualPromptReference } from "./boardAutoReferences";
 import type { BoardAsset, BoardProject, BoardShot } from "./boardProject";
 import type { BoardShotJobs } from "./boardFrameJobs";
 import { useBoardAgent } from "./boardAgentContext";
+import { boardAssetSource, type BoardAssetBridge } from "./boardAssetTransfer";
 
 const props=defineProps<{directory:string;project:BoardProject;shot:BoardShot;jobs:BoardShotJobs;referenceIds:string[];persist:()=>Promise<void>;listCanvasImages:ListCanvasImages;startPicker?:boolean;initialId?:string;initialRecord?:string}>();
 const visible=defineModel<boolean>({required:true}),emit=defineEmits<{tasks:[]}>();
@@ -111,6 +132,37 @@ const children=(item:AssetEntry)=>catalog.value.filter(c=>c.parentId===item.id);
 const icons={character:IconUserSquare,scene:IconBuildingCastle,prop:IconBox};
 const files=useWorkspaceFiles(props.directory), busy=computed(()=>props.jobs.active.has("importMedia")),error=ref(""),library=ref(false);
 const pickerOnly=ref(!!props.startPicker),pickerOpen=ref(pickerOnly.value),search=ref("");
+const assetBridge = inject<BoardAssetBridge>("boardAssetBridge");
+const scriptTarget = shallowRef<ReturnType<BoardAssetBridge["target"]>>();
+const sending = ref<"script" | "canvas">();
+watch([visible, () => props.directory, () => props.project], () => { scriptTarget.value = undefined; }, { flush: "sync" });
+async function sendAssets(destination: "script" | "canvas", scriptId?: string) {
+  if (!assetBridge || sending.value || !visible.value) return;
+  const selected = scriptTarget.value;
+  scriptTarget.value = undefined;
+  try {
+    const target = assetBridge.target();
+    if (!target) return ElMessage.warning("请先在工作流中打开目标画布，待加载完成后再放入图片。");
+    if (scriptId && (selected?.canvasPath !== target.canvasPath || !target.scripts.some(item => item.id === scriptId))) {
+      return ElMessage.warning("目标画布或脚本已切换，请重新选择。");
+    }
+    const source = boardAssetSource(props.project);
+    if (!source.images.length) return ElMessage.info("本作品还没有已采用的图片，请先在资产中心采用成图。");
+    if (destination === "script" && !scriptId) {
+      if (!target.scripts.length) return ElMessage.warning("请先在工作流画布「" + target.name + "」中添加脚本节点。");
+      if (target.scripts.length > 1) {
+        scriptTarget.value = target;
+        return;
+      }
+      scriptId = target.scripts[0]!.id;
+    }
+    sending.value = destination;
+    const summary = await assetBridge.send(props.directory, target.canvasPath, source, scriptId);
+    ElMessage.success(summary);
+  } catch (cause) {
+    ElMessage.error(cause instanceof Error ? cause.message : String(cause));
+  } finally { sending.value = undefined; }
+}
 watch([agentScope,agentMount],([target,mount])=>{
   if(visible.value && !pickerOnly.value && mount) agent.follow(target,mount);
 },{immediate:true,flush:"post"});
@@ -192,14 +244,14 @@ async function download(){
   const m=previewMedia.value;if(!m)return;
   try{await saveFile(new Blob([await files.read(m.path)],{type:m.mimeType}),m.path.split("/").at(-1)!);}catch(cause){ElMessage.error(String(cause));}
 }
-function chooseReference(entry:AssetEntry){
+function chooseReference(entry:AssetEntry, withPlan = false){
   if(entry.kind==="character" || entry.kind==="look"){
     const reference=characterReferenceAsset(props.project,entry);
     if(reference)void useRef(reference);
     else ElMessage.info("请先生成或导入"+entryLabels[entry.kind]+"图片");
     return;
   }
-  if(entry.kind==="scene"){
+  if(entry.kind==="scene" && !withPlan){
     const variants=children(entry);
     if(!variants.some(v=>adoptedRecord(v)?.ids.length)){
       const old=adoptedRecord(entry), media=old?.at===""?props.project.assets.find(a=>a.id===old.ids[0]):undefined;
@@ -210,7 +262,7 @@ function chooseReference(entry:AssetEntry){
     familyFilter.value=entry.id;search.value="";pickerOpen.value=true;return;
   }
   const id=adoptedRecord(entry)?.ids[0], asset=props.project.assets.find(a=>a.id===id);
-  if(asset)void useRef(asset);
+  if(asset)void useRef(asset, withPlan);
 }
 function closedPicker(){familyFilter.value="";if(pickerOnly.value) visible.value=false;}
 function syncFrameMode(shot: BoardShot, selecting = false) {
@@ -221,12 +273,13 @@ function syncFrameMode(shot: BoardShot, selecting = false) {
     video.workflow = last ? "both" : first ? "first" : "multi";
   }
 }
-async function useRef(asset:BoardAsset){
+async function useRef(asset:BoardAsset, withPlan = false){
   const shot=props.shot;
   const reference=selectedReference(asset) ?? asset;
   try {
     const wasKeyframe = shot.frames.first === reference.id || shot.frames.last === reference.id;
     bindShotAssets(props.project,shot,[reference.id]);
+    if (withPlan) shot.directedAsset = reference.id;
     if (wasKeyframe) syncFrameMode(shot);
     shot.prompt = insertManualPromptReference(props.project, shot, reference);
   } catch (cause) { ElMessage.warning(String(cause)); return; }
@@ -240,6 +293,7 @@ async function assignFrame(role:"first"|"last", id:string){
     syncFrameMode(shot, !!id);
   }
   if(id)shot.refs=shot.refs.filter(x=>x!==id);
+  if (id === shot.directedAsset) delete shot.directedAsset;
   try{await props.persist();}catch(cause){error.value=String(cause);}
 }
 function removableFamily(entry:AssetEntry) {
@@ -336,9 +390,16 @@ html[data-lum-theme] .el-dialog.boardAssetCenter {
       &:hover {color:var(--studio-ink);}
       &[aria-pressed="true"] {border-color:var(--studio-accent);color:var(--studio-accent);font-weight:650;}
     }
-    .catalogActions {display:flex;gap:8px;align-items:center;margin-left:auto;padding-bottom:8px;}
-    .assetAgentButton {white-space:nowrap;background:var(--studio-soft);border:1px solid var(--studio-line);border-radius:7px;padding:6px 10px;color:inherit;font-size:13px;}
-    .assetAgentButton:hover {border-color:var(--studio-muted);}
+    .catalogActions {display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-left:auto;padding-bottom:8px;min-width:0;}
+    .assetTransfer {
+      display:flex;align-items:center;gap:8px;flex-wrap:wrap;
+      small {color:var(--studio-muted);font-size:12px;}
+      button:disabled {cursor:wait;opacity:.65;}
+    }
+    .assetAgentButton,.assetTransfer button {
+      white-space:nowrap;background:var(--studio-soft);border:1px solid var(--studio-line);border-radius:7px;padding:6px 10px;color:inherit;font-size:13px;
+      &:hover:enabled {border-color:var(--studio-muted);}
+    }
   }
   .assetTabs .createAsset,.emptyCatalog .createAsset {
     display:inline-flex;align-items:center;gap:6px;padding:7px 12px;border:0;border-radius:7px;
@@ -427,9 +488,16 @@ html[data-lum-theme] .el-dialog.boardAssetCenter {
       .catalogActions:empty {display:none;}
     }
   }
+  @media (max-width:400px) {
+    .assetTabs .assetTransfer small {flex-basis:100%;}
+  }
 }
 .refPicker {
   display:grid;grid-template-columns:minmax(0,1fr);gap:12px;
+  &.scriptPicker {
+    p {margin:0;overflow-wrap:anywhere;}
+    strong {white-space:nowrap;color:var(--studio-accent);font-size:12px;}
+  }
   input,select,button {min-width:0;color:var(--studio-ink);background:var(--studio-soft);border:1px solid var(--studio-line);border-radius:7px;padding:8px;font:inherit;}
   button,summary {cursor:pointer;}
   input,select {background:var(--studio-paper);}

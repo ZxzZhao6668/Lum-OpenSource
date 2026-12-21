@@ -162,7 +162,7 @@
         </el-tooltip>
       </div>
     </div>
-    <floatingAgent ref="mainAgent" v-model="agentVisible" :studio="activePanel !== 'canvas'" :balanceVisible="showProviderBalances" :hasHostProjectTools="showProjectTools"
+    <floatingAgent ref="mainAgent" v-model="agentVisible" :canvasId="canvasPanelRef?.canvasId" :studio="activePanel !== 'canvas'" :balanceVisible="showProviderBalances" :hasHostProjectTools="showProjectTools"
       :inert="workspaceStore.projectLoadingVisible || switchingProject" @resize="agentSize = $event" />
     <settings ref="settingsDialog" v-model="settingsVisible" />
     <canvasGallery v-if="galleryVisible && canvasPanelRef" :key="workspaceStore.project?.directory" v-model="galleryVisible"
@@ -200,6 +200,9 @@ import { providerBalances, refreshProviderBalance, useProviderBalances } from "@
 import canvasPanel from "./panels/canvas/canvasHost.vue";
 import type { DocumentNodeOptions } from "./panels/canvas/canvasFiles";
 import { addBoardImageKey, addBoardRetakeKey } from "./panels/canvas/canvasFiles";
+import type { ReadAssetSources } from "@lum/node-shot-script/assetTransfer";
+import { readBoardProjects } from "./panels/storyboard/boardProject";
+import { boardAssetSource, checkAssetPictures, type BoardAssetBridge } from "./panels/storyboard/boardAssetTransfer";
 import workspaceMenu from "./components/workspaceMenu.vue";
 import floatingAgent from "./components/floatingAgent.vue";
 import canvasProjectTools from "./components/canvasProjectTools.vue";
@@ -248,7 +251,7 @@ provide<FilmMemoryAccess>(filmMemoryKey, {
   read: () => handbook.value?.read() ?? emptyFilmMemory(),
   open: () => handbook.value?.open(),
   direct: (target, label, image) => visualDirector.value?.open(target, label, image),
-  visual: (target, limit, skipArt) => visualDirector.value?.prompt(target, limit, skipArt) ?? "",
+  visual: (target, limit, skipArt, assetOnly) => visualDirector.value?.prompt(target, limit, skipArt, assetOnly) ?? "",
   art: target => visualDirector.value?.art(target),
 });
 const switchingProject = ref(false);
@@ -597,7 +600,7 @@ provide("openFeedbackAgent", async () => {
   if (!mainAgent.value) throw new Error("总 Agent 面板尚未就绪");
   await mainAgent.value.openFeedbackAgent();
 });
-provide("canvas", () => canvasPanelRef.value?.getCanvasContext());
+provide("canvas", (boundCanvasId?: string) => canvasPanelRef.value?.getCanvasContext(boundCanvasId));
 provide("openAgentScriptSetup", async () => {
   if (settingsVisible.value || !await switchPanel("canvas")) return;
   canvasPanelRef.value?.openScriptSetup();
@@ -927,6 +930,35 @@ function receiveWorkspacePanel(event: MessageEvent) {
 }
 onMounted(() => window.addEventListener("message",receiveWorkspacePanel));
 onScopeDispose(() => window.removeEventListener("message",receiveWorkspacePanel));
+
+provide<ReadAssetSources>("readBoardAssetSources", async (directory, signal, sourceId) => {
+  const check = () => {
+    signal.throwIfAborted();
+    if (switchingProject.value || workspaceStore.project?.directory !== directory) throw Error("项目已切换，请重新选择故事板。");
+  };
+  check();
+  const works = await readBoardProjects(directory, signal);
+  check();
+  // 正在编辑的作品可能还没完成防抖保存，优先使用同一项目内的实时采用状态。
+  const current = boardPanelRef.value?.handbookWork;
+  const list = current ? [current, ...works.filter(work => work.id !== current.id)] : works;
+  const sources = list.filter(work => sourceId === undefined || work.id === sourceId).map(boardAssetSource);
+  if (sources.length === 1) {
+    const source = sources[0]!;
+    source.images = await checkAssetPictures(directory, source.images, signal);
+    check();
+  }
+  return sources;
+});
+provide<BoardAssetBridge>("boardAssetBridge", {
+  target: () => switchingProject.value ? undefined : canvasPanelRef.value?.boardAssetTarget(),
+  send(directory, canvasPath, source, scriptId) {
+    const canvas = canvasPanelRef.value;
+    if (!canvas || switchingProject.value || workspaceStore.project?.directory !== directory ||
+      boardPanelRef.value?.handbookWork?.id !== source.id) throw Error("故事板作品或项目已切换，请重新放入。");
+    return canvas.sendBoardAssets(directory, canvasPath, source, scriptId);
+  },
+});
 
 provide(addBoardImageKey, async (directory, image, label) => {
   const canvas = canvasPanelRef.value;

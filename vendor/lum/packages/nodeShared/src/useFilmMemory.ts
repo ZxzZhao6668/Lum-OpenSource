@@ -8,7 +8,7 @@ export type FilmMemoryAccess = {
   read: () => FilmMemory;
   open: () => void;
   direct?: (target?: string, label?: string, image?: DirectionImage) => void;
-  visual?: (target?: string, limit?: number, skipArt?: boolean) => string;
+  visual?: (target?: string, limit?: number, skipArt?: boolean, assetOnly?: "scene" | "character") => string;
   art?: (target?: string) => ArtStyleId | undefined;
 };
 
@@ -44,5 +44,12 @@ export function useFilmMemory() {
     const visual = access.visual?.(target, Math.min(room, 1600), skipArt);
     return [prompt, context, visual].filter(Boolean).join("\n\n");
   }
-  return { ...access, append, art: access.art ?? (() => undefined), direct: access.direct ?? (() => access.open()) };
+  // 空场和原型设定图不能混入剧情、人物手册、全剧构图或偏好中的演员要求。
+  function appendAsset(prompt: string, modelId?: string, target?: string, kind: "scene" | "character" = "scene") {
+    if (!prompt.trim()) return prompt;
+    const room = Math.min(1200, filmPromptLimit(modelId) - prompt.length - 2);
+    const visual = access.visual?.(target, room, false, kind);
+    return visual ? prompt + "\n\n" + visual : prompt;
+  }
+  return { ...access, append, appendAsset, art: access.art ?? (() => undefined), direct: access.direct ?? (() => access.open()) };
 }

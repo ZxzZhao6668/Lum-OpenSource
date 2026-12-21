@@ -3,9 +3,9 @@ import { useFilmMemory } from "@lum/node-shared/useFilmMemory";
 import { useNodeAi, type NodeImageRequest, type NodeMediaModel } from "@lum/nodes-scaffold/nodeAi";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 import { isBoardAssetPath, type BoardProject } from "./boardProject";
-import { adoptedRecord, assetReferenceName, newAssetEntry, type AssetEntry, type AssetRecord, type AssetMedia, type CameraCapture } from "./boardAssetCatalog";
-import { attachCameraGuide, splitCharacterSheet, validateLookSheet } from "./boardAssetImages";
-import { createAssetImageRequest, newAssetGenerationRecord, prepareDirectedImage, type AssetImageSettings } from "./boardAssetRequest";
+import { adoptedRecord, assetReferenceName, newAssetEntry, setCameraCapture, type AssetEntry, type AssetRecord, type AssetMedia, type CameraCapture } from "./boardAssetCatalog";
+import { attachCameraGuide, markCameraImage, splitCharacterSheet, validateLookSheet } from "./boardAssetImages";
+import { assetDirection, castPlan, isolateAssetStyle, createAssetImageRequest, newAssetGenerationRecord, prepareDirectedImage, type AssetImageSettings } from "./boardAssetRequest";
 
 export async function finishAssetRecord(directory:string,project:BoardProject,e:AssetEntry,record:AssetRecord,image:AssetMedia,imported=false) {
   const present = () => project.assetCatalog?.some(entry => entry.id === e.id && (imported || entry.records.some(item => item.id === record.id)));
@@ -87,8 +87,11 @@ export function provideAssetJobs(directory:string,project:Ref<BoardProject|null>
     if (!work) throw new Error("分镜作品尚未打开");
     const target = "asset:" + entry.id;
     const request = createAssetImageRequest(work, entry, model, directory, settings, film.art(target));
-    return prepareDirectedImage(request, model, entry.kind === "camera" ? entry.capture?.direction : undefined,
-      film.append, entry.name + "\n" + entry.prompt, target);
+    const clean = isolateAssetStyle(work, entry);
+    const camera = entry.kind === "camera" && !castPlan(entry) ? entry.capture : undefined;
+    return prepareDirectedImage(request, model, camera ? assetDirection(entry) : undefined,
+      clean ? prompt => film.appendAsset(prompt, model.modelId, target, entry.kind === "character" || entry.kind === "look" ? "character" : "scene")
+        : film.append, entry.name + "\n" + entry.prompt, target, false, camera);
   }
   async function generateImages(entry: AssetEntry, model: NodeMediaModel, settings: AssetImageSettings, ownsCameraReservation = false) {
     const work = project.value;
@@ -100,15 +103,32 @@ export function provideAssetJobs(directory:string,project:Ref<BoardProject|null>
     }
     const count = settings.count ?? 1;
     if (!Number.isInteger(count) || count < 1 || count > 4) throw new Error("生图数量应为 1 到 4 张");
-    const { request, guide } = prepare(current, model, settings);
-    const capture = current.capture;
+    const { request, guide, detail } = prepare(current, model, settings);
+    const camera = current.kind === "camera" && !castPlan(current) ? current.capture : undefined;
+    const overview = () => adoptedRecord(work.assetCatalog?.find(item => item.id === current.parentId));
+    const original = camera && JSON.stringify(camera);
+    const sceneMode = current.sceneMode;
     const submitted: AssetRecord[] = [];
     const failures: string[] = [];
     generatingEntries.add(current.id);
     try {
-      if (guide) {
-        await attachCameraGuide(request, guide);
-        if (!live || project.value !== work || current.capture !== capture || current.capture?.direction !== guide) throw new Error("片场取景已变化，请重新确认");
+      if (guide) await attachCameraGuide(request, guide);
+      if (camera) {
+        const source = overview();
+        if (!source?.image || source.id !== camera.source) throw new Error("片场总览已变化，请重新确认取景");
+        // 旧版只保存了整幅标记图。按当时的机位和原图重建本次引用，保留已采用的历史版本。
+        const local = camera.crop && camera.overviewAspect ? camera :
+          { ...camera, ...await markCameraImage(useWorkspaceFiles(directory), source.image, camera) };
+        if (!live || project.value !== work || current.capture !== camera || original !== JSON.stringify(current.capture) ||
+            current.sceneMode !== sceneMode || castPlan(current) || overview()?.id !== camera.source) {
+          throw new Error("片场取景已变化，请重新确认");
+        }
+        if (local !== camera) setCameraCapture(current, local);
+        request.images = [local.marked, ...(request.images?.slice(1) ?? [])];
+        if (detail) {
+          if (!local.crop) throw new Error("缺少选区细节图，请重新取景");
+          request.images.push(local.crop);
+        }
       }
       // ACT: 每张图独立提交及恢复，后续图片仅在即将提交时进入生成记录。
       const planned = Array.from({ length: count }, () => newAssetGenerationRecord(current, request.prompt));

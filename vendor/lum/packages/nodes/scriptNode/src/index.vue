@@ -111,6 +111,7 @@
 
 <script setup lang="ts">
 import { useFilmMemory } from "@lum/node-shared/useFilmMemory";
+import { assetStyleText, characterViews, emptyPlateRule } from "@lum/node-shared/artStyle";
 const film = useFilmMemory();
 import { computed, inject, onScopeDispose, reactive, ref, watch } from "vue";
 import { useNodePersistence } from "@lum/nodes-scaffold/nodeDocument";
@@ -392,9 +393,10 @@ function openEntityDialog(kind: ScriptEntity["kind"]) {
 }
 function entityPrompt(entity: ScriptEntity, style: string) {
   const brief = entityBrief(entity);
-  const head = style.trim() ? `${style.trim()}。` : "";
-  if (entity.kind === "character") return `${head}角色设定图：${entity.name}。${brief}。角色三视图（正面、侧面、背面）加面部特写，全身站姿，纯白背景，造型清晰，无文字。`;
-  if (entity.kind === "scene") return `${head}场景概念图：${entity.name}。${brief}。不出现人物，广角全景，交代空间结构与光线氛围，无文字。`;
+  const art = entity.kind === "prop" ? style.trim() : assetStyleText(style);
+  const head = art ? `${art}。` : "";
+  if (entity.kind === "character") return `${head}角色设定图：${entity.name}。${brief}。${characterViews()}`;
+  if (entity.kind === "scene") return `${head}场景概念图：${entity.name}。${brief}。广角全景，交代空间结构与光线氛围。${emptyPlateRule}`;
   return `${head}道具设定图：${entity.name}。${brief}。单个道具多角度展示，纯白背景，材质细节清晰，无文字。`;
 }
 async function createEntityImages() {

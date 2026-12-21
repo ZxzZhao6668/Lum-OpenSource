@@ -68,7 +68,7 @@
         </div>
         <label>运镜要求<input v-model="draft.motion" maxlength="120" placeholder="例如，缓推后停住，视线始终跟随人物" /></label>
         <label class="guideOption"><input v-model="draft.guide" type="checkbox" />生图时附上起幅构图参考图</label>
-        <small role="status">{{ !draft.guide ? '仅通过文字提交画面要求。' : canAttach ? '将作为最后一张普通参考图提交，具体效果取决于模型。' : '模型未声明可接收更多图片或参考位已满，将只提交画面要求文字。' }}</small>
+        <small role="status">{{ !draft.guide ? '仅通过文字提交画面要求。' : canAttach ? '会额外提交起幅构图参考图，具体效果取决于模型。' : '模型未声明可接收更多图片或参考位已满，将只提交画面要求文字。' }}</small>
       </section>
     </div>
     <details class="directionSummary"><summary>查看画面要求</summary><p>{{ cameraDirectionText(draft) }}</p></details>
@@ -85,7 +85,7 @@ import { computed, ref, watchPostEffect } from "vue";
 import { cameraDirectionText, cameraLenses, depthOptions, drawCameraGuide, framingScales, newCameraDirection,
   validCameraDirection, type CameraDirection } from "./boardCameraDirection";
 
-const props = defineProps<{ ratio: string; disabled?: boolean; canAttach: boolean; lens?: number; size?: string }>();
+const props = defineProps<{ ratio: string; disabled?: boolean; canAttach: boolean; lens?: number; size?: string; emptyScene?: boolean }>();
 const direction = defineModel<CameraDirection>();
 const draft = ref<CameraDirection>();
 const screen = ref<HTMLCanvasElement>();
@@ -107,6 +107,7 @@ watchPostEffect(() => {
 });
 function begin() {
   draft.value = direction.value ? JSON.parse(JSON.stringify(direction.value)) : newCameraDirection(props.lens, props.size);
+  if (props.emptyScene && !direction.value && draft.value) draft.value.subjects = [];
   selected.value = draft.value?.subjects.length ? 0 : -1;
 }
 function apply(value?: CameraDirection) {
@@ -123,7 +124,7 @@ function addSubject() {
   const d = draft.value;
   if (!d || d.subjects.length >= 8) return;
   selected.value = d.subjects.length;
-  d.subjects.push({ name: "", shape: "人物", x: d.subjects.length % 2 ? 75 : 25, y: 50, scale: framingScales[d.framing] });
+  d.subjects.push({ name: "", shape: props.emptyScene ? "物体" : "人物", x: d.subjects.length % 2 ? 75 : 25, y: 50, scale: framingScales[d.framing] });
 }
 function removeSubject() {
   const d = draft.value;

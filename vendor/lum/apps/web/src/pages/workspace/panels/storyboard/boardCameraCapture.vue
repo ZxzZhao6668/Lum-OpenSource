@@ -6,11 +6,11 @@
           tabindex="0" role="group" aria-label="片场取景图" :aria-describedby="hintId"
           aria-description="按 Enter 开始或锁定朝向。方向键微调，锁定后按住 Shift 加方向键调整范围。"
           @pointerdown="start" @pointermove="move" @pointerup="finish" @pointercancel="cancel" @keydown="keyboard">
-          <img :src="url" alt="片场总览" draggable="false" @load="readAspect" />
+          <img ref="overviewImage" :src="url" alt="片场总览" draggable="false" @load="readAspect" />
           <svg viewBox="0 0 1000 1000" preserveAspectRatio="none" aria-hidden="true">
             <polygon v-if="frustum" :points="frustum.map(p=>p.map(n=>n*1000).join(',')).join(' ')" />
             <line v-if="target" :x1="point[0]*1000" :y1="point[1]*1000" :x2="target[0]*1000" :y2="target[1]*1000" />
-            <rect v-if="visibleBox" :x="visibleBox[0]*1000" :y="visibleBox[1]*1000" :width="visibleBox[2]*1000" :height="visibleBox[3]*1000" />
+            <rect v-if="visibleBox" :class="{ conflict:boxConflict }" :x="visibleBox[0]*1000" :y="visibleBox[1]*1000" :width="visibleBox[2]*1000" :height="visibleBox[3]*1000" />
           </svg>
           <button type="button" class="cameraAnchor positionAnchor" data-anchor="camera" :style="anchorStyle(point)"
             :aria-pressed="rotating" aria-label="相机位置" title="拖动移动，单击旋转" @click="toggleFromKeyboard">
@@ -20,7 +20,18 @@
             aria-label="镜头朝向" title="拖动调整方向"><icon-crosshair :size="15" aria-hidden="true" /></button>
         </div>
       </div>
-      <p :id="hintId" class="cameraHint" aria-live="polite">{{ hint }}</p>
+      <div :id="hintId" class="cameraHint">
+        <p v-if="view" class="viewSummary">{{ view.boxMode === "auto" ? "自动范围" : "指定范围" }} · {{ cameraViewSummary(view) }}</p>
+        <p :class="{ captureError:boxConflict }" aria-live="polite">{{ hint }}</p>
+        <button v-if="boxConflict && !gesture && !rotating && boxCenter" type="button" :disabled="busy" @click="setAim(boxCenter)">对准框中心</button>
+      </div>
+      <details v-show="view && ready && !boxConflict" class="referencePreview" @toggle="previewOpen=($event.target as HTMLDetailsElement).open">
+        <summary>预览取景参考 · {{ includeDetail ? '机位定位图和选区细节' : '机位定位图' }}</summary>
+        <div class="regions">
+          <canvas ref="markedPreview" aria-label="机位定位图"></canvas>
+          <canvas v-if="includeDetail" ref="cropPreview" aria-label="选区原图细节"></canvas>
+        </div>
+      </details>
       <p v-if="error" class="captureError" role="alert">{{ error }}</p>
       <div class="analysisControls">
         <label>分析范围
@@ -85,11 +96,11 @@
       <footer class="captureFooter">
         <div class="captureControls">
           <label>焦段 <select v-model.number="lens" :disabled="busy"><option v-for="mm in cameraLenses" :key="mm" :value="mm">{{ mm }} mm</option></select></label>
-          <boardCameraDirectionEditor :modelValue="direction" :lens="lens" :ratio="ratio" :disabled="captureLocked" :canAttach="canAttach"
+          <boardCameraDirectionEditor :modelValue="direction" :lens="lens" :ratio="ratio" :disabled="captureLocked" :canAttach="canAttach" :emptyScene="emptyScene"
             @update:modelValue="applyDirection" />
-          <button v-if="manualBox" type="button" :disabled="busy" @click="manualBox=undefined">清除框选</button>
+          <button v-if="manualBox" type="button" :disabled="busy || !!gesture" @click="manualBox=undefined">恢复自动范围</button>
         </div>
-        <button type="button" class="confirm" :disabled="!url || !ready || busy || !!gesture || queueBusy" @click="confirm">{{ busy ? '正在保存取景…' : '取景' }}</button>
+        <button type="button" class="confirm" :disabled="!canConfirm" @click="confirm">{{ busy ? '正在保存取景…' : '取景' }}</button>
       </footer>
       <small v-if="direction">画面要求随本次取景保存。批量新增机位各自使用 AI 建议。</small>
     </div>
@@ -100,41 +111,43 @@
 import { computed, onScopeDispose, ref, shallowRef, useId, watch } from "vue";
 import { IconCamera, IconCrosshair } from "@tabler/icons-vue";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
-import { markCameraImage, type CameraDraft } from "./boardAssetImages";
+import { cameraRegion, markCameraImage, type CameraDraft } from "./boardAssetImages";
+import { cameraViewSummary } from "./boardAssetRequest";
 import boardCameraDirectionEditor from "./boardCameraDirectionEditor.vue";
 import { cameraLenses, type CameraDirection } from "./boardCameraDirection";
 import type { AssetRecord, CameraCapture } from "./boardAssetCatalog";
 import type { CameraSuggestion } from "./boardCameraAnalysis";
-import { automaticCameraBox, cameraFrustum, cameraRectangle, clampFrameValue, moveCameraFraming, usableCameraAim,
+import { automaticCameraBox, cameraBoxContains, cameraFrustum, cameraRectangle, clampFrameValue, moveCameraFraming, restoredManualCameraBox, usableCameraAim,
   type CameraBox, type CameraPoint } from "./boardCameraFraming";
 
 const props=defineProps<{
   directory:string; overview:AssetRecord; previous?:CameraCapture;
-  ratio:string; canAttach:boolean;
+  ratio:string; canAttach:boolean; emptyScene?:boolean; canAddDetail:(direction?:CameraDirection)=>boolean;
   analyze:(shotId:string,signal:AbortSignal)=>Promise<CameraSuggestion[]>;
   analysisModels:{key:string;label:string}[]; analysisModel:string;
   analysisSceneLabel:string; analysisShots:{id:string;label:string;hasContent:boolean}[]; currentShotId:string;
   queueSuggestions:(suggestions:CameraSuggestion[],aspect:number)=>Promise<void>;
   imageModels:{key:string;label:string;disabled:boolean}[]; imageModel:string; imageModelAvailable:boolean; imageSizes:string[]; imageSize:string; imageCount:number;
 }>();
-const emit=defineEmits<{close:[];capture:[value:CameraCapture];selectModel:[key:string];selectImageModel:[key:string];selectImageSize:[size:string]}>();
+const emit=defineEmits<{close:[];capture:[value:CameraCapture, reason?:string];selectModel:[key:string];selectImageModel:[key:string];selectImageSize:[size:string]}>();
 const hintId=useId();
 const old=props.previous?.source===props.overview.id ? props.previous : undefined;
-const baseLens=ref(old?.lens ?? 35);
+const baseLens=ref(old?.direction?.lens ?? old?.lens ?? 35);
 const direction = ref<CameraDirection | undefined>(old?.direction && { ...old.direction });
 const lens = computed({
   get: () => direction.value?.lens ?? baseLens.value,
   set: mm => {
     if (direction.value) direction.value.lens = mm;
-    else baseLens.value = mm;
+    baseLens.value = mm;
   },
 });
 function applyDirection(value?: CameraDirection) {
+  if (value) baseLens.value = value.lens;
   direction.value = value;
 }
 const point=ref<CameraPoint>(old ? [...old.point] : [.5,.68]);
 const target=ref<CameraPoint|undefined>(old && usableCameraAim(old.point,old.target) ? [...old.target] : undefined);
-const manualBox=ref<CameraBox|undefined>(old ? [...old.box] : undefined);
+const manualBox=ref<CameraBox>();
 const rotating=ref(false), aspect=ref(16/9);
 const surface=ref<HTMLDivElement>(), url=ref(""), error=ref(""), busy=ref(false);
 const analysis=shallowRef<AbortController>(), suggestions=shallowRef<CameraSuggestion[]>([]), analysisError=ref("");
@@ -164,11 +177,33 @@ const frustum=computed(()=>target.value ? cameraFrustum(point.value,target.value
 const activeSuggestion=computed(()=>ready.value && !gesture.value ? suggestions.value.find(suggestion =>
   suggestion.lens===lens.value && sameMeasurements(point.value,suggestion.point) &&
   sameMeasurements(target.value,suggestion.target) && sameMeasurements(manualBox.value,suggestion.box)) : undefined);
-const visibleBox=computed(()=>boxDraft.value ?? manualBox.value ??
-  (activeSuggestion.value && frustum.value ? automaticCameraBox(frustum.value) : undefined));
-const hint=computed(()=>rotating.value ? "移动鼠标调整镜头朝向，点一下画面锁定。" :
-  ready.value ? "在图上拖出取景范围，或直接取景使用自动范围。" :
-    "拖动相机移动位置，单击相机后移动鼠标调整朝向。");
+const visibleBox=computed(()=>boxDraft.value ?? manualBox.value ?? (frustum.value && automaticCameraBox(frustum.value)));
+const boxConflict=computed(()=>!!target.value && !!visibleBox.value && !cameraBoxContains(visibleBox.value,target.value));
+const boxCenter=computed(()=>{
+  if (!manualBox.value) return;
+  const [x,y,width,height]=manualBox.value;
+  const center:CameraPoint=[x+width/2,y+height/2];
+  return usableCameraAim(point.value,center) ? center : undefined;
+});
+const view=computed<CameraDraft|undefined>(()=>imageReady.value && visibleBox.value && target.value ? {
+  box:[...visibleBox.value],boxMode:manualBox.value || boxDraft.value ? "manual" : "auto",
+  point:[...point.value],target:[...target.value],lens:lens.value,overviewAspect:aspect.value,
+  ...(direction.value && {direction:{...direction.value}}),
+} : undefined);
+const canConfirm=computed(()=>!!view.value && ready.value && !boxConflict.value && !busy.value && !gesture.value && !queueBusy.value);
+const previewOpen = ref(false);
+const overviewImage = ref<HTMLImageElement>();
+const markedPreview = ref<HTMLCanvasElement>(), cropPreview = ref<HTMLCanvasElement>();
+const includeDetail = computed(() => props.canAddDetail(direction.value));
+watch([view, ready, previewOpen, markedPreview, cropPreview, gesture], () => {
+  if (!previewOpen.value || !ready.value || boxConflict.value || gesture.value || !view.value || !overviewImage.value || !markedPreview.value) return;
+  cameraRegion(overviewImage.value, view.value, true, markedPreview.value);
+  if (cropPreview.value) cameraRegion(overviewImage.value, view.value, false, cropPreview.value);
+}, { flush: "post" });
+const hint=computed(()=>boxConflict.value ? "目标在取景框外。请将准星移入框内、重画范围，或恢复自动范围。" :
+  rotating.value ? "移动鼠标调整镜头朝向，点一下画面锁定。" :
+  ready.value ? (manualBox.value ? "指定范围已固定。可拖动准星调整朝向，或重新框选。" : "绿色取景框随焦段和朝向自动调整，也可在图上拖出指定范围。") :
+    "拖动相机移动位置，单击相机后移动鼠标调整朝向。默认离地 1.5 米平视，可在拍摄要求中另行指定。");
 
 const files=useWorkspaceFiles(props.directory);
 const image=props.overview.image!;
@@ -181,7 +216,7 @@ watch(analysisShotId,()=>{
   if (activeSuggestion.value) {
     point.value=old ? [...old.point] : [.5,.68];
     target.value=old && usableCameraAim(old.point,old.target) ? [...old.target] : undefined;
-    manualBox.value=old ? [...old.box] : undefined;
+    manualBox.value=restoredManualCameraBox(old,aspect.value);
     lens.value=old?.direction?.lens ?? old?.lens ?? 35;
   }
   analysisError.value="";
@@ -247,8 +282,9 @@ async function submitSuggestions() {
 
 function readAspect(event:Event) {
   const img=event.target as HTMLImageElement;
-  if (img.naturalHeight) {
+  if (img.naturalWidth && img.naturalHeight) {
     aspect.value=img.naturalWidth/img.naturalHeight;
+    if (!imageReady.value) manualBox.value=restoredManualCameraBox(old,aspect.value);
     imageReady.value=true;
   }
 }
@@ -264,7 +300,6 @@ function setPoint(location:CameraPoint) {
 }
 function setAim(location:CameraPoint) {
   if(!usableCameraAim(point.value,location)) return;
-  if(target.value?.[0]!==location[0] || target.value[1]!==location[1]) manualBox.value=undefined;
   target.value=location;
 }
 function toggleRotation() {
@@ -295,10 +330,10 @@ function move(event:PointerEvent) {
   current.moved=true;
   const location=cursor(event);
   if(current.action==="move") {
-    const next=moveCameraFraming(current.point,current.target,[location[0]-current.start[0],location[1]-current.start[1]]);
+    const next=moveCameraFraming(current.point,current.target,[location[0]-current.start[0],location[1]-current.start[1]],current.box);
     point.value=next.point;
     target.value=next.target;
-    manualBox.value=undefined;
+    manualBox.value=next.box;
   } else if(current.action==="range") boxDraft.value=cameraRectangle(current.start,location);
   else if(current.action==="place") {
     setPoint(current.start);
@@ -352,21 +387,21 @@ function keyboard(event:KeyboardEvent) {
     const origin=target.value ?? point.value;
     setAim([clampFrameValue(origin[0]+delta[0]),clampFrameValue(origin[1]+delta[1])]);
   } else {
-    const next=moveCameraFraming(point.value,target.value,delta);
+    const next=moveCameraFraming(point.value,target.value,delta,manualBox.value);
     point.value=next.point;
     target.value=next.target;
-    manualBox.value=undefined;
+    manualBox.value=next.box;
   }
 }
 async function confirm() {
-  if(!ready.value || !target.value || !frustum.value || busy.value || gesture.value || queueBusy.value) return;
+  const draft=view.value;
+  if(!canConfirm.value || !draft) return;
+  const reason=activeSuggestion.value?.reason;
   busy.value=true;
   error.value="";
   try {
-    const view:CameraDraft={box:manualBox.value ?? automaticCameraBox(frustum.value),point:[...point.value],target:[...target.value],lens:baseLens.value};
-    if (direction.value) view.direction = direction.value;
-    const images=await markCameraImage(files,image,view);
-    if(alive)emit("capture",{...view,source:props.overview.id,...images});
+    const images=await markCameraImage(files,image,draft);
+    if(alive)emit("capture",{...draft,source:props.overview.id,...images},reason);
   } catch(cause) {error.value=cause instanceof Error ? cause.message : String(cause);}
   finally {busy.value=false;}
 }
@@ -374,16 +409,17 @@ async function confirm() {
 
 <style scoped lang="scss">
 .cameraCapture {
-  display:grid;gap:10px;max-height:min(74dvh, calc(100dvh - 120px));overflow:auto;
+  display:grid;grid-template-columns:minmax(0,1fr);grid-auto-rows:max-content;gap:10px;max-height:min(74dvh, calc(100dvh - 120px));overflow:auto;
   .mapArea {display:grid;place-items:center;width:100%;min-height:96px;background:#141618;border-radius:8px;overflow:hidden;}
   .imageSurface {
     position:relative;max-width:100%;overflow:hidden;touch-action:none;cursor:crosshair;user-select:none;
     &.cameraDrag {cursor:grabbing;}
     &:focus-visible {outline:2px solid #b7ed64;outline-offset:-2px;}
-    img {display:block;width:auto;height:auto;max-width:100%;max-height:63dvh;pointer-events:none;}
+    img {display:block;width:auto;height:auto;max-width:100%;max-height:clamp(160px,calc(74dvh - 178px),63dvh);pointer-events:none;}
     svg {position:absolute;inset:0;width:100%;height:100%;pointer-events:none;}
     polygon {fill:rgba(175,237,99,.19);stroke:#b7ed64;stroke-width:1.5;vector-effect:non-scaling-stroke;}
     rect {fill:rgba(175,237,99,.12);stroke:#c6f480;stroke-width:2;vector-effect:non-scaling-stroke;}
+    rect.conflict {fill:rgb(245 108 108 / 14%);stroke:#ff8888;}
     line {stroke:#ffbf64;stroke-width:2;stroke-dasharray:5 4;vector-effect:non-scaling-stroke;}
   }
   .cameraAnchor {
@@ -396,7 +432,19 @@ async function confirm() {
     &.positionAnchor[aria-pressed="true"] {background:#ffbf64;color:#241b0d;}
   }
   .cameraHint,.captureError {margin:0;color:var(--lum-muted);font-size:12px;text-align:center;}
+  .cameraHint {
+    display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:3px 8px;
+    p {margin:0;line-height:1.5;}
+    .viewSummary {flex-basis:100%;color:var(--lum-text);font-weight:600;}
+    button {padding:2px 5px;border:0;border-radius:4px;background:var(--lum-glass-input);color:var(--lum-text);font:inherit;cursor:pointer;}
+  }
   .captureError {color:var(--el-color-danger);}
+  .referencePreview {
+    font-size:12px;color:var(--lum-muted);
+    summary {cursor:pointer;width:fit-content;}
+    .regions {display:flex;gap:10px;align-items:center;margin-top:8px;}
+    canvas {min-width:0;max-width:100%;flex:1;height:clamp(100px,20dvh,220px);object-fit:contain;border-radius:6px;background:#141618;}
+  }
   .captureFooter,.captureControls,.captureControls label,.analysisControls,.analysisControls label {display:flex;align-items:center;gap:8px;}
   .captureFooter {justify-content:space-between;flex-wrap:wrap;}
   .captureControls,.analysisControls {flex-wrap:wrap;color:var(--lum-muted);font-size:12px;}

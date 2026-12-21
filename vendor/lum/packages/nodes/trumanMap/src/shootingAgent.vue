@@ -6,7 +6,7 @@
     </header>
     <textarea ref="input" v-model="prompt" rows="2" maxlength="1600" :readonly="listening" aria-label="运镜要求" placeholder="描述运镜，例如：用 35 mm 云台跟拍，放慢移动速度" @keydown.ctrl.enter.prevent="generate" @keydown.meta.enter.prevent="generate" />
     <div class="agentTools">
-      <agentModelPicker :modelValue="modelKey" :models="pickerModels" :disabled="listening" @update:modelValue="emit('update:modelKey', $event)" @open="!models.length && emit('loadModels')" />
+      <agentModelPicker :modelValue="modelKey" v-model:thinking="thinking" :models="models" :disabled="listening || generating" @update:modelValue="emit('update:modelKey', $event)" @open="!models.length && emit('loadModels')" />
       <button type="button" :aria-pressed="listening" :title="listening ? '结束听写' : '语音输入'" aria-label="语音输入" @click="toggleVoice">
         <component :is="listening ? IconPlayerStop : IconMicrophone" :size="16" />
       </button>
@@ -32,8 +32,9 @@ import { createBrowserAsr, isBrowserAsrSupported, type NodeAiModel } from "@lum/
 import agentModelPicker from "./agentConversation/agentModelPicker.vue";
 import { shootingApertureValues, shootingLensValues, shootingMethodNames, shootingSettingsSchema } from "./shootingTakes";
 import type { ShootingCameraSettings } from "./shootingCamera";
+import type { AgentTextInput, ThinkingLevel } from "./singleAgent";
 
-type GenerateText = (input: { modelKey: string; systemPrompt: string; prompt: string; signal: AbortSignal }) => Promise<string>;
+type GenerateText = (input: AgentTextInput) => Promise<string>;
 const props = defineProps<{ generateText?: GenerateText; models: NodeAiModel[]; modelKey: string; state: ShootingCameraSettings }>();
 const emit = defineEmits<{ apply: [patch: Partial<ShootingCameraSettings>]; close: []; "update:modelKey": [value: string]; loadModels: [] }>();
 const input = ref<HTMLTextAreaElement>();
@@ -45,7 +46,7 @@ const generating = computed(() => !!request.value);
 const listening = ref(false);
 let voice: ReturnType<typeof createBrowserAsr> | undefined;
 let disposed = false;
-const pickerModels = computed(() => props.models.map(model => ({ ...model, reasoningLevels: [] })));
+const thinking = defineModel<ThinkingLevel | "">("thinking", { default: "" });
 const selected = computed(() => props.models.some(model => JSON.stringify([model.providerId, model.modelId]) === props.modelKey));
 const canGenerate = computed(() => !!props.generateText && selected.value && !!prompt.value.trim() && !listening.value && !generating.value);
 const hint = computed(() => {
@@ -90,7 +91,8 @@ async function generate() {
   proposal.value = undefined;
   try {
     const reply = await props.generateText({
-      modelKey: props.modelKey, systemPrompt, signal: controller.signal,
+      modelKey: props.modelKey, thinkingLevel: thinking.value || undefined, activityTitle: "白模预演 · 机位设计",
+      systemPrompt, signal: controller.signal,
       prompt: JSON.stringify({ current: props.state, direction: prompt.value.trim() }),
     });
     if (controller.signal.aborted || disposed) return;

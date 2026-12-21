@@ -7,7 +7,7 @@
   </teleport>
   <teleport :to="historyTarget">
     <boardVideoHistory ref="historyPanel" v-show="stage === 'video'" :video="video" :directory="directory" :busy="busy" :adopting="adopting" :actionError="error"
-      :shot="shot" :previousShot="previousShot" :assets="assets" :referenceIds="referenceIds" :tracking="jobs.tracking"
+      :shot="shot" :previousShot="previousShot" :assets="videoMedia.assets" :referenceIds="videoMedia.ids" :tracking="jobs.tracking"
       :persist="persist" @recover="recover" @adopt="adopt" />
     <section v-if="stage !== 'video'" class="frameHistory">
       <h3>图片生成记录</h3>
@@ -77,7 +77,7 @@
           <span v-else>随分镜更新</span>
         </div>
         <textarea id="boardVideoPrompt" v-model="generationPrompt" rows="5" :disabled="busy" placeholder="填写本镜的视频提示词" />
-        <small v-if="video.promptOverride !== undefined && shot.segments.some(frame => frame.direction || frame.directing)" role="status">当前使用独立视频提示词，导演设计和分格构图变更不会自动写入。恢复分镜提示词后可随分镜更新。</small>
+        <small v-if="video.promptOverride !== undefined && (directing || shot.segments.some(frame => frame.direction || frame.directing))" role="status">当前使用独立视频提示词，调度、导演设计和分格构图变更不会自动写入。恢复分镜提示词后可随分镜更新。</small>
       </div>
       <div class="actions">
         <button type="button" :disabled="busy" @click="film.direct('shot:' + shot.id, '当前分镜')">视觉导演</button>
@@ -179,6 +179,7 @@ import boardVideoHistory from "./boardVideoHistory.vue";
 import type { BoardShotJobs } from "./boardFrameJobs";
 import { storeAssetBlob } from "./boardAssetImages";
 import { compressVideoReference } from "./boardVideoReferenceCompression";
+import type { prepareShotVideoReferences } from "./boardFrameReferences";
 
 const props = defineProps<{
   jobs: BoardShotJobs; shot: BoardShot; referenceIds: string[]; directory: string; prompt: string; promptOverride?: string; ratio: string; persist: () => Promise<void>; assets: BoardAsset[]; addAsset: (asset: BoardAsset) => void;
@@ -187,19 +188,13 @@ const props = defineProps<{
   previousShot?: BoardShot;
   artId?: string;
   previousSceneShot?: BoardShot;
+  directing?: ReturnType<typeof prepareShotVideoReferences>["directing"];
   usePreviousTail: (workflow: "first" | "both") => Promise<void>;
 }>();
 type Edge = "first" | "last";
 type Stage = Edge | "video";
 props.shot.video ??= { ...createBoardVideoState(), workflow: props.shot.frames.last ? "both" : props.shot.frames.first ? "first" : "multi" };
 const video = computed(() => props.shot.video!);
-const generationPrompt = computed({
-  get: () => props.promptOverride ?? props.prompt,
-  set(text: string) {
-    if (text === props.prompt) delete video.value.promptOverride;
-    else video.value.promptOverride = text;
-  },
-});
 const ai = useNodeAi("视频提示词");
 const models = shallowRef<NodeMediaModel[]>([]);
 const modelKey = (item: NodeMediaModel) => JSON.stringify([item.providerId, item.modelId]);
@@ -224,6 +219,30 @@ const workflow = computed(() => {
   const legacy: BoardVideoWorkflow = props.shot.frames.last ? "both" : props.shot.frames.first ? "first" : "multi";
   const selected = video.value.workflow ?? legacy;
   return enabledTabs.value.includes(selected) ? selected : enabledTabs.value[0] ?? selected;
+});
+// 调度附图只在多模态提交时加入，不能作为独立的项目素材写入首尾帧。
+const videoMedia = computed(() => {
+  const roles = workflow.value === "multi" ? props.directing?.roles.filter(asset =>
+    props.promptOverride === undefined || props.promptOverride.includes("@" + asset.name)) : undefined;
+  if (!roles?.length) return { ids: props.referenceIds, assets: props.assets };
+  return { ids: [...props.referenceIds, ...roles.map(asset => asset.id)], assets: [...props.assets, ...roles] };
+});
+const directedPrompt = computed(() => {
+  const { directing, shot, prompt } = props;
+  if (!directing) return prompt;
+  const multi = workflow.value === "multi";
+  const priority = shot.segments.filter(frame => frame.directing || frame.direction).map(frame => frame.from + "–" + frame.to + " 秒");
+  return [prompt, multi && "调度原图 @" + directing.plate.name,
+    multi && directing.roles.length && "角色造型 " + directing.roles.map(asset => "@" + asset.name).join("、"),
+    directing.prompt, priority.length && "调度仅用于未指定构图的时间段。" + priority.join("、") + " 严格遵循已确认的逐格设计。"
+  ].filter(Boolean).join("\n");
+});
+const generationPrompt = computed({
+  get: () => props.promptOverride ?? directedPrompt.value,
+  set(text: string) {
+    if (text === directedPrompt.value) delete video.value.promptOverride;
+    else video.value.promptOverride = text;
+  },
 });
 const historyPanel = ref<InstanceType<typeof boardVideoHistory>>();
 const chosenStage = ref<Stage>();
@@ -375,7 +394,7 @@ const media = computed(() => {
     if (props.assets.some(asset => (asset.id === frames.first || asset.id === frames.last) && storyboardPreviewPaths.value.has(asset.path))) {
       throw Error("分镜图仅用作构图参考，请另选或上传符合成片风格的关键帧。");
     }
-    const data = boardVideoMedia({ ...shot, refs: workflow.value === "multi" ? props.referenceIds : [], frames }, props.assets);
+    const data = boardVideoMedia({ ...shot, refs: workflow.value === "multi" ? videoMedia.value.ids : [], frames }, videoMedia.value.assets);
     const imageRef = (card: (typeof cardChoices.value)[number]) => ({ path: card.frame.imagePath!, mimeType: "image/png" });
     data.images.push(...ordinaryCards.value.map(imageRef));
     return { data };
@@ -458,7 +477,7 @@ const submissionSources = computed(() => {
   if (workflow.value === "multi") {
     const counts = { image: 0, audio: 0, video: 0 };
     const labels = { image: "参考图", audio: "音频", video: "视频" };
-    for (const { asset, names } of boardVideoReferences({ ...props.shot, refs: props.referenceIds }, props.assets)) {
+    for (const { asset, names } of boardVideoReferences({ ...props.shot, refs: videoMedia.value.ids }, videoMedia.value.assets)) {
       const type = asset.mimeType.split("/")[0] as keyof typeof counts;
       const index = counts[type]++;
       sources.push({ asset: { ...asset }, names, role: { type, index }, label: labels[type] + " " + (index + 1) + " · " + asset.name });

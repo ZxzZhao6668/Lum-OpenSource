@@ -1,5 +1,5 @@
 import { z } from "@lum/nodes-scaffold/runtime";
-import { modelDetails, assetThemes, assetStates, assetItemTypes, assetBlueprintPacks, isPerson, primitiveShapes, type SceneDocument } from "./sceneDocument";
+import { modelDetails, assetThemes, assetStates, assetItemTypes, assetBlueprintPacks, isCastAsset, primitiveShapes, type SceneDocument } from "./sceneDocument";
 import { modelSchema } from "./modelGeometry";
 import { sceneShootingSchema } from "./shootingTakes";
 import { cameraTrackSchema, filmFormatKeys } from "./cameraDocument";
@@ -162,7 +162,7 @@ const documentSchema = z.strictObject({
     gravityEnabled: z.boolean().optional(),
     navigation: navigationSchema.optional(),
     actorBinding: actorBindingSchema.optional(),
-  }).refine(object => !object.actorBinding || isPerson(object.asset), "只有人物能绑定角色图")).refine(objects => new Set(objects.map(object => object.id)).size === objects.length, "场景物体 ID 不能重复"),
+  }).refine(object => !object.actorBinding || isCastAsset(object.asset), "只有人物或非人替身能绑定角色图")).refine(objects => new Set(objects.map(object => object.id)).size === objects.length, "场景物体 ID 不能重复"),
   objectGroups: z.array(z.strictObject({
     id: identifier,
     name: z.string().trim().min(1).max(160),

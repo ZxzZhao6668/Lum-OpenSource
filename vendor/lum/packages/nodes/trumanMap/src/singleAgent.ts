@@ -4,6 +4,14 @@ export type AgentContent = { type: "text"; text: string } | { type: "image"; dat
 export type AgentToolResult = { content: AgentContent[]; details: unknown };
 export type CreationImage = { name: string; dataUrl: string };
 export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+export type AgentTextInput = {
+  modelKey: string;
+  thinkingLevel?: ThinkingLevel;
+  activityTitle: string;
+  systemPrompt: string;
+  prompt: string;
+  signal: AbortSignal;
+};
 /** 宿主提问器（askUser）发来的提问，字段与宿主 QuestionRequest 一致；sessionId/callId 用来回答。 */
 export type AgentQuestionField = { field: string; title: string; type: "input" | "textarea" | "radio" | "checkbox" | "select" | "inputNumber" | "switch"; required?: boolean; options?: string[]; placeholder?: string };
 export type AgentQuestion = { sessionId: string; callId: string; title: string; question: string; options?: string[]; fields?: AgentQuestionField[] };
@@ -292,7 +300,7 @@ export async function runHolodeckAgent(input: {
     let compact = true;
     let attachImages = true;
     // ACT: 一轮里几十次工具调用会把上下文撑满：请宿主在接近上限时自动压缩较早的内容；旧宿主不认识这个字段时去掉重试。
-    let inRunCompaction = true;
+    let inRunCompaction = input.providerId !== "lum-codex";
     // 每一轮（含截断后的接续）用新的runId；同一会话的历史在宿主里保留。
     let runId = "";
     let runNumber = 0;

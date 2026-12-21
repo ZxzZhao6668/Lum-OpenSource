@@ -69,6 +69,7 @@ export interface BoardShot {
   duration: number;
   frames: { first: string; last: string };
   refs: string[];
+  directedAsset?: string;
   segments: BoardFrame[];
   previousTimeline?: { prompt?: string; imagePrompt?: string; segments: BoardFrame[]; pace?: BoardPace; cardRefs?: string[] };
   directorStories?: Partial<Record<DirectingMode, StoryDirecting>>;
@@ -142,6 +143,7 @@ function isShot(value: unknown, depth = 0): value is BoardShot {
   const { frames, refs, segments, pace, imagePrompt, previewImageStyle, video, canvasLink, mergedFrom, previousTimeline } = value;
   return object(frames) && typeof frames.first === "string" && typeof frames.last === "string" &&
     Array.isArray(refs) && refs.every(id => typeof id === "string") &&
+    (value.directedAsset === undefined || typeof value.directedAsset === "string") &&
     validDirectingVersions(value.directorStories, isStoryDirecting) &&
     validTimeline(segments, pace) &&
     (previousTimeline === undefined || object(previousTimeline) &&

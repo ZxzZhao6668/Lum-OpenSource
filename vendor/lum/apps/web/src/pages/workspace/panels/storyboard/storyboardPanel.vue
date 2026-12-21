@@ -92,12 +92,19 @@
                   </button>
                   <button v-if="referenceRequest" type="button" @click="referenceRequest.abort()">停止分析</button>
                   <span v-if="referenceStatus" role="status">{{ referenceStatus }}</span>
+                  <label v-if="sceneChoices.length" class="sceneChoice">本镜调度
+                    <select :disabled="shotBusy(shot)" :value="shot.directedAsset ?? ''" @change="selectDirecting(($event.target as HTMLSelectElement).value)">
+                      <option value="">仅引用图片</option>
+                      <option v-for="item in sceneChoices" :key="item.id" :value="item.id">{{ item.name }} · {{ item.plan.actors.length }} 个角色</option>
+                    </select>
+                    <small v-if="shot.directedAsset">已确认的逐格设计和独立视频提示词优先</small>
+                  </label>
                   <span v-if="videoReferences.byFrame.size">整条视频引用</span>
                   <span v-for="asset in selectedAssets" :key="asset.id" class="assetChip"><span :title="asset.name">@{{ asset.name }}</span> <button type="button" :aria-label="'移除引用 '+asset.name" @click="unreference(asset)">×</button></span>
                   <previousShotPanel v-if="previousShot" ref="previousShotControl" :previousShot="previousShot" :shot="shot" :referenceIds="videoReferences.refs" :assets="referenceMedia" :addAsset="addAsset" :directory="directory" :persist="persistCurrentWork" />
                 </template>
                 <template #settings>
-                  <boardVideo v-if="historyTarget && modeTarget && submitTarget" ref="videoControls" :key="project.id + '/' + shot.id" :jobs="frameJobs.forShot(shot)" :shot="shot" :referenceIds="videoReferences.refs" :promptOverride="videoReferences.override" :directory="directory" :ratio="project.ratio" :prompt="videoPrompt" :submitTarget="submitTarget"
+                  <boardVideo v-if="historyTarget && modeTarget && submitTarget" ref="videoControls" :key="project.id + '/' + shot.id" :jobs="frameJobs.forShot(shot)" :shot="shot" :referenceIds="videoReferences.refs" :directing="videoReferences.directing" :promptOverride="videoReferences.override" :directory="directory" :ratio="project.ratio" :prompt="videoPrompt" :submitTarget="submitTarget"
                     :artId="art.id" :historyTarget="historyTarget" :modeTarget="modeTarget" :assets="referenceMedia" :addAsset="addAsset" :persist="persistCurrentWork" :adoptVersion="adoptWorkVersion" :previousShot="previousShot" :previousSceneShot="previousSceneShot" :usePreviousTail="usePreviousTail" />
                 </template>
               </boardTimeline>
@@ -166,7 +173,7 @@ import { useBoardFrameJobs } from "./boardFrameJobs";
 import { provideAssetJobs } from "./boardAssetJobs";
 import boardAgentDialog from "./boardAgentDialog.vue";
 import { provideBoardAgent } from "./boardAgentContext";
-import { availableAssets, shotAssetOptions, bindShotAssets, resolvedBoardAssetReferences, createAssetFamily } from "./boardAssetCatalog";
+import { availableAssets, directedScenes, shotAssetOptions, bindShotAssets, resolvedBoardAssetReferences, createAssetFamily } from "./boardAssetCatalog";
 import type { WritingScriptContext } from "@lum/node-shot-script/shotData";
 import type { WritingBoardOptions, WritingBoardTarget } from "../writing/writingProduction";
 import { agentShotBaseline } from "./boardAgentStoryboard";
@@ -308,6 +315,13 @@ function addAsset(asset: BoardAsset) {
 }
 const selectableMedia=computed(()=>project.value?availableAssets(project.value,shot.value):[]);
 const videoReferences = computed(() => shot.value && prepareShotVideoReferences(shot.value, selectableMedia.value, project.value?.assetCatalog ?? [], timeline.value?.referenceLimit));
+const sceneChoices = computed(() => shot.value ? directedScenes(shot.value, project.value?.assetCatalog ?? []) : []);
+function selectDirecting(id: string) {
+  if (!shot.value) return;
+  if (id && sceneChoices.value.some(item => item.id === id)) shot.value.directedAsset = id;
+  else delete shot.value.directedAsset;
+  void persist().catch(fail);
+}
 const selectedAssets = computed(() => videoReferences.value?.refs.flatMap(id => referenceMedia.value.find(asset => asset.id === id) ?? []) ?? []);
 const listCanvasImages: ListCanvasImages = async (signal, canvasPath) => {
   const nodes = await props.readNodes(props.directory, { canvasPath, includeImageOutputs: true, signal });
@@ -428,6 +442,7 @@ async function autoReferenceAssets() {
 function unreference(asset: BoardAsset) {
   const item=shot.value;if(!item)return;
   item.refs=item.refs.filter(id=>id!==asset.id);
+  if (item.directedAsset === asset.id) delete item.directedAsset;
   if(!selectableMedia.value.some(a=>item.refs.includes(a.id) && a.name===asset.name)) {
     const names=selectableMedia.value.map(a=>a.name).concat(asset.name).filter(Boolean).sort((a,b)=>b.length-a.length);
     const strip=(s:string)=>removeInlinePromptReference(s,asset.name,names);
@@ -514,7 +529,7 @@ async function importWritingShots(target: WritingBoardTarget, nodeId: string, ch
   const ep = next ? createBoardEpisode(chapter.title.replace(/ · 拍摄剧本$/, "")) : work.episodes.find(item => item.id === target.episodeId);
   if (!ep) throw Error("目标集已变更，请重新选择。");
   const draft = importShotDocument(raw, work, chapter.title, origin);
-  const update = planScriptUpdate(ep, draft.scenes);
+  const update = planScriptUpdate(ep, draft.scenes, undefined, work.assetCatalog);
   if (!next && (update.conflicts.length || !initialPlaceholder(ep) && !linkedEpisode(ep, origin))) {
     openEpisode(ep);
     openScriptImport(origin);
@@ -963,6 +978,11 @@ defineExpose({flushSave,boardLoaded,importWritingAssets,writingBoardOptions,impo
     input {width:56px;padding:6px;color:var(--studio-ink);background:var(--studio-paper);border:1px solid var(--studio-line);border-radius:7px;font-variant-numeric:tabular-nums;}
   }
   .modeTarget {padding:0 16px 12px;min-height:32px;border-bottom:1px solid var(--studio-line);display:flex;align-items:end;}
+  .sceneChoice {
+    display:flex;align-items:center;flex-wrap:wrap;gap:6px;
+    select {max-width:180px;border-radius:6px;padding:4px;border:1px solid var(--studio-line);background:var(--studio-paper);color:var(--studio-ink);}
+    small {color:var(--studio-muted);}
+  }
   .assetChip {
     display:inline-flex;min-width:0;max-width:100%;align-items:center;gap:5px;padding:3px 6px;
     border:1px solid var(--studio-line);border-radius:6px;color:var(--studio-accent);background:var(--studio-tint);

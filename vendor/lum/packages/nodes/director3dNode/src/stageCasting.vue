@@ -2,7 +2,7 @@
   <details class="stageCasting" @toggle="toggle">
     <summary>
       <strong>角色绑定</strong>
-      <span>{{ uploading ? "上传中…" : cast?.reference?.name || (cast?.rig ? "已绑模型" : "资产图 · GLB") }}</span>
+      <span>{{ uploading ? "上传中…" : cast?.reference?.name || (referenceOnly ? "资产图" : cast?.rig ? "已绑模型" : "资产图 · GLB") }}</span>
     </summary>
     <div v-if="opened" class="controls">
       <div class="row">
@@ -34,7 +34,7 @@
         <button type="button" :disabled="disabled || uploading" @click="clearImage">解绑图片</button>
       </div>
       <p v-if="imageError" role="alert">{{ imageError }}</p>
-      <div class="model">
+      <div v-if="!referenceOnly" class="model">
         <strong>骨骼模型</strong>
         <div v-if="cast?.rig" class="row">
           <span class="fileLabel" :title="cast.fileName">{{ cast.fileName || '已绑定 GLB' }}</span>
@@ -48,7 +48,8 @@
         <p v-if="rigError" role="alert">{{ rigError }}</p>
         <p>请使用带人形骨骼、贴图内嵌的 GLB，最多 48 MiB。</p>
       </div>
-      <p class="hint">角色图用于核对造型。实时预览使用人偶。Blender 渲染时，已绑定的 GLB 跟随人物动作，「精细白模」使用粘土材质，「电影彩模」保留模型自带贴图。未绑定 GLB 时使用内置角色。</p>
+      <p v-if="referenceOnly" class="hint">角色图用于核对身份。非人替身沿用模型和走位轨道，不使用人形骨架。</p>
+      <p v-else class="hint">角色图用于核对造型。实时预览使用人偶。Blender 渲染时，已绑定的 GLB 跟随人物动作，「精细白模」使用粘土材质，「电影彩模」保留模型自带贴图。未绑定 GLB 时使用内置角色。</p>
     </div>
   </details>
 </template>
@@ -63,6 +64,7 @@ import type { StageCast } from "./stageOutput";
 type Reference = NonNullable<StageCast["reference"]>;
 const props = defineProps<{
   actorId: string;
+  referenceOnly?: boolean;
   cast?: StageCast;
   disabled: boolean;
   readImage: (image: Reference) => Promise<Blob>;

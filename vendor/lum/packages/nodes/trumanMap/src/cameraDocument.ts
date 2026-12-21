@@ -97,6 +97,7 @@ const shotFields = {
   front: z.number().int().min(0).max(1000000).optional(),
   // 镜头备注：这段镜头里的台词或画面说明；监看和全屏预演显示成字幕，镜头表写进备注栏。
   note: z.string().trim().min(1).max(500).optional(),
+  imageEstimate: z.boolean().optional(),
 };
 
 export const cameraShotSchema = z.strictObject({

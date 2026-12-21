@@ -31,9 +31,9 @@ import { applyHandheld, curveSteps, getCameraTrackingAt, filmAspect, filmFormats
 import type { CameraFraming, CameraPose, CameraTracking, PathPoint, SceneCamera } from "./cameraDocument";
 import { encodeCanvas } from "./exportBundle";
 import { createShotCastSampler } from "./shotCast";
-import { animateBlenderFrame, createBlenderFrame } from "./blenderFrame";
+import { animateBlenderFrame, createBlenderFrame, type BlenderFrame } from "./blenderFrame";
 import { createPerformanceOverlay, matchWalkSegments, type PerformanceLabel, type RouteWalk } from "./performanceOverlay";
-import { getClipRoute } from "./performanceClips";
+import { getClipRoute, transformTimes } from "./performanceClips";
 import { getPerformanceObjectIds, getPerformanceSubjectIds, getPerformanceTracks, type PerformanceTrack } from "./performanceDocument";
 import { getLifeGroups, type LifeAnchor, type LifeStatus } from "./lifeDocument";
 import { buildLifePlanningContext } from "./lifePlanning";
@@ -48,7 +48,7 @@ import { createRiggedPerson } from "./riggedPerson";
 import { createModelDetail } from "./modelDetail";
 import { createSceneBrushStroke } from "./sceneBrushStroke";
 import type { SceneBrushSettings, SceneBrushStatus } from "./sceneBrushAssets";
-import { defaultAtmosphere, getObjectGravityEnabled, isPerson, sharesSceneContent } from "./sceneDocument";
+import { defaultAtmosphere, getObjectGravityEnabled, isCastAsset, isPerson, sharesSceneContent } from "./sceneDocument";
 import type {
   EditorTool, EditorView, SceneAnchor, SceneAsset, SceneDocument, SceneObject, SceneTerrain, SceneWeather, SceneTime, Vector3Value,
 } from "./sceneDocument";
@@ -1918,11 +1918,15 @@ export function createSceneViewport(canvas: HTMLCanvasElement, options: Viewport
     if (!(duration >= .2 && duration <= 300)) throw new Error("Blender 整镜时长需在 0.2 至 300 秒之间");
     return sampleShots(async sample => {
       const initial = sample(cameraId, start);
-      const frame = captureBlenderFrame(cameraId, initial);
+      const frame: BlenderFrame = captureBlenderFrame(cameraId, initial);
+      const shot = document.cameras?.find(camera => camera.id === cameraId)?.shots?.find(item => item.start === start && item.end === end);
+      if (shot?.imageEstimate) frame.modelSnapshot.plans[0]!.name += " · 单图空间估算";
+      frame.cameraTimes = shot?.samples?.map(key => key.at * duration);
+      const anchors = new Set(document.life?.tracks?.flatMap(track => transformTimes(track, start, duration)));
       return animateBlenderFrame(frame, document.objects, id => subjectGroup(id)?.group, duration, seconds => {
         const pose = seconds ? sample(cameraId, Math.min(start + seconds, end - .001)) : initial;
         return { position: pose.position, target: pose.target, fov: getCameraFov(pose.focalLength) };
-      });
+      }, [...anchors]);
     });
   }
   function scanContinuity(cuts: { start: number; end: number; cameraId: string; number: number; crossesAxis: boolean }[]) {
@@ -2454,7 +2458,7 @@ export function createSceneViewport(canvas: HTMLCanvasElement, options: Viewport
       record.weather?.syncBounds();
     }
     record.group.visible = object.visible;
-    if (object.asset.kind === "primitive" && record.loadedSignature === record.signature && record.color !== object.color) {
+    if ((object.asset.kind === "primitive" || isCastAsset(object.asset)) && record.loadedSignature === record.signature && record.color !== object.color) {
       record.group.traverse(child => {
         if (!(child instanceof Mesh)) return;
         for (const material of Array.isArray(child.material) ? child.material : [child.material]) {
@@ -3343,7 +3347,8 @@ export function createSceneViewport(canvas: HTMLCanvasElement, options: Viewport
         if (assetCollisionShapes.size > 64) assetCollisionShapes.delete(assetCollisionShapes.keys().next().value!);
       }
       const shape = collisionShape(staging);
-      const next: SceneRecord = { group: staging, object: current, signature, loadedSignature: signature, token, color: object.color, transformSignature: "", fallSpeed: 0, resting: false, placementBounds: shape.bounds };
+      const color = object.asset.kind === "model" && isCastAsset(object.asset) ? "" : object.color;
+      const next: SceneRecord = { group: staging, object: current, signature, loadedSignature: signature, token, color, transformSignature: "", fallSpeed: 0, resting: false, placementBounds: shape.bounds };
       if (dragging && (record.group === transform.object || objectDrag?.id === object.id)) {
         staging.position.copy(record.group.position);
         staging.rotation.copy(record.group.rotation);

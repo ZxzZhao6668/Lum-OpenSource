@@ -1,5 +1,6 @@
 import { createAssetFamily, importLegacyEntries, newAssetEntry, type AssetEntry, type AssetTab } from "./boardAssetCatalog";
-import { assetScaleGuidance, cameraSetupDescription, characterSheetGuidance } from "./boardAssetRequest";
+import { assetDirection, assetScaleGuidance, cameraSetupDescription, sceneGuidance } from "./boardAssetRequest";
+import { characterSheetGuidance } from "./boardCharacter";
 import type { BoardProject } from "./boardProject";
 import { parseBoardReply } from "./boardTimelineModel";
 
@@ -28,12 +29,12 @@ const lookLimit = 12;
 
 export function extractionInstruction(scope: AgentAssetScope) {
   const rules = {
-    character: "提取实际出场的角色。角色提示词写年龄感、五官、身形和默认服装。画格、取景和影棚背景由角色资产图的版式确定，不写入人物外观描述。只在剧本明确出现额外妆造时填写 looks。妆造只写变化的服装、发型、妆容和配饰，角色身份与体型延续原设定。默认妆造由角色定妆图提供。",
-    scene: "按实际地点提取场景，同一地点的不同机位、镜头或时间段归为同一场景。提示词描述从斜上方看见的一个完整空间、可辨识的建筑及道路关系、门窗、陈设和环境。交付一张连续的大场景鸟瞰画面，室内可揭顶。不要要求设定板、分栏、多视图、标注或编造机位。",
+    character: "提取实际出场的角色，先确认物种或原型。人物按设定写年龄感、五官、身形和服装。动物、神兽、昆虫、机械等写轮廓、比例、附肢数量、材质、标志特征与自然姿态，不擅自拟人化。仅展示局部的角色保留原范围。不要把画格、取景和背景写进角色外观。只在剧本有额外妆造时填写 looks，仅写明确变化的造型元素，延续原形态。",
+    scene: "按实际地点提取场景，同一地点的不同机位、镜头或时间段归为同一场景。只描述空场环境，不写人物、动物、群演、站位、动作和台词。提示词描述从斜上方看见的一个完整空间、可辨识的建筑及道路关系、门窗、陈设和环境。交付一张连续的大场景鸟瞰画面，室内可揭顶。不要要求设定板、分栏、多视图、标注或编造机位。",
     prop: "只提取在剧情中具有辨识度或实际使用的道具。同一件物品反复出现时合并。提示词写形制、材质、颜色、年代感、磨损和关键细节。",
   };
   const samples = {
-    character: { kind: "character", name: "角色名", prompt: "人物定妆描述", looks: [{ name: "换装名", prompt: "造型描述" }] },
+    character: { kind: "character", name: "角色名", prompt: "原型与外观描述", looks: [{ name: "换装名", prompt: "造型描述" }] },
     scene: { kind: "scene", name: "场景名", prompt: "空间总览描述" },
     prop: { kind: "prop", name: "道具名", prompt: "道具外观描述" },
   };
@@ -157,6 +158,7 @@ type AssetPromptTarget = Pick<AssetEntry, "id" | "kind" | "name" | "parentId" | 
   parentName?: string;
   parentPrompt?: string;
   cameraSetup?: string;
+  sceneGuidance?: string;
   scaleGuidance?: string;
   sheetGuidance?: string;
   sameNameCount?: number;
@@ -169,9 +171,11 @@ const promptBatchTextLimit = 12000;
 const editedPromptLimit = 6000;
 
 export const assetPromptOptimizationGuidance = [
+  "场景、机位必须遵循各自的 sceneGuidance。空场只写环境和摄影要求，排除表演、人物与群像。不要把剧情中的角色写入空场。",
   "先确定这条生图提示词要呈现的主体、要改的内容和固定的画面条件。就地修正含糊、冲突或重复的描述。用紧凑自然语言写出能看见的材质、颜色、光线与构图，保留已有的关键细节。",
   "按指定美术风格描述可辨认的外观细节。手绘动画关注线条、造型比例和分色，立体动画关注体块、表面质感和受光，写实人像保留自然的肤色变化和肌理。角色的构图与背景遵循当前资产图版式。",
-  "人物保留身份、五官、年龄感、体型和服装。换装仅修改明确要求的造型元素，沿用原角色和视图布局。场景与机位保留地点、物件位置与空间结构；仅按照确认的机位取景。道具保留用途、轮廓、比例和辨识特征。只有用户明确要求时才改动对应内容，定妆、妆造、片场和机位的固定出图规范始终有效。",
+  "角色与妆造保留身份与原型，优先遵循 sheetGuidance 的形态要求。动物、神兽、昆虫、机械等沿用原有物种、结构和支撑方式，不擅自拟人化。换装仅修改明确要求的造型元素。场景与机位保留地点、物件位置与空间结构；仅按照确认的机位取景。道具保留用途、轮廓、比例和辨识特征。只有用户明确要求时才改动对应内容，定妆、妆造、片场和机位的固定出图规范始终有效。",
+  "保留已使用的 @参考图名称，除非用户明确要求移除。",
   "按提供的资料说明每张参考图参与的部分，例如人物身份、服装、空间布局、机位或色光。只把相关画面特征落实到本次提示词。画幅、分辨率、参考图和模型由应用现有设置决定。",
 ].join("\n");
 
@@ -207,9 +211,10 @@ export function prepareAssetPromptBatch(project: BoardProject, scope: AgentAsset
     const sameNameCount = nameCounts.get(nameKey(name))!;
     const target: AssetPromptTarget = { id, kind, name, parentId, prompt,
       parentName: parent?.name, parentPrompt: kind === "camera" ? undefined : parent?.prompt,
-      cameraSetup: kind === "camera" && entry.capture ? cameraSetupDescription(entry.capture) : undefined,
+      cameraSetup: kind === "camera" && entry.capture ? cameraSetupDescription(entry.capture, assetDirection(entry)) : undefined,
+      sceneGuidance: sceneGuidance(entry) || undefined,
       scaleGuidance: assetScaleGuidance(project, entry) || undefined,
-      sheetGuidance: kind === "character" ? characterSheetGuidance(entry) : undefined,
+      sheetGuidance: characterSheetGuidance(entry, parent),
       ...(sameNameCount > 1 ? { sameNameCount } : {}),
     };
     const length = JSON.stringify(target).length;
@@ -258,8 +263,9 @@ export function applyAssetPromptBatch(project: BoardProject, changes: AssetPromp
     const label = [target.parentName, target.name].filter(Boolean).join(" · ");
     if (!entry || entry.kind !== target.kind || entry.name !== target.name || entry.parentId !== target.parentId ||
       parent?.name !== target.parentName || (entry.kind !== "camera" && parent?.prompt !== target.parentPrompt) || entry.prompt !== target.prompt ||
-      (entry.kind === "camera" && entry.capture ? cameraSetupDescription(entry.capture) : undefined) !== target.cameraSetup ||
-      (entry.kind === "character" ? characterSheetGuidance(entry) : undefined) !== target.sheetGuidance ||
+      (entry.kind === "camera" && entry.capture ? cameraSetupDescription(entry.capture, assetDirection(entry)) : undefined) !== target.cameraSetup ||
+      (sceneGuidance(entry) || undefined) !== target.sceneGuidance ||
+      characterSheetGuidance(entry, parent) !== target.sheetGuidance ||
       (assetScaleGuidance(project, entry) || undefined) !== target.scaleGuidance || checked.has(target.id)) {
       throw new Error(`「${label}」已在其他操作中修改，请重新提交本次要求。`);
     }

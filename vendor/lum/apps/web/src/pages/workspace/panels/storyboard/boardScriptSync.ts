@@ -1,3 +1,5 @@
+import { shotStamp } from "@lum/node-shot-script/shotDirection";
+import type { AssetEntry, AssetRecord } from "./boardAssetCatalog";
 import { snapshotTimeline, type BoardEpisode, type BoardScene, type BoardShot } from "./boardProject";
 import { videoModelSettings } from "./boardVideoModel";
 import { frameFields, hasFrameDirection, hasFrameTask, suspendForPromptChange, suspendDirecting, type BoardFrame } from "./boardTimelineModel";
@@ -13,6 +15,7 @@ function shotBaseline(shot: BoardShot) {
   return {
     name: shot.name, prompt: shot.prompt, imagePrompt: shot.imagePrompt ?? "",
     duration: shot.duration, frames: { first: shot.frames.first, last: shot.frames.last },
+    directedAsset: shot.directedAsset,
     refs: [...shot.refs], scriptAssets: [...(shot.scriptAssets ?? [])], segments: shot.segments.map(frameBaseline),
   };
 }
@@ -43,6 +46,7 @@ export function isScriptSource(value: unknown): value is ScriptSource {
     && ["name", "prompt", "imagePrompt"].every(key => typeof b[key] === "string")
     && typeof b.duration === "number" && Number.isFinite(b.duration) && b.duration > 0
     && record(b.frames) && typeof b.frames.first === "string" && typeof b.frames.last === "string"
+    && (b.directedAsset === undefined || typeof b.directedAsset === "string")
     && [b.refs, b.scriptAssets].every(list => Array.isArray(list) && list.every(item => typeof item === "string"))
     && Array.isArray(b.segments) && b.segments.every((f, i, rows) => record(f) && typeof f.from === "number"
       && f.from === (rows[i - 1]?.to ?? 0) && typeof f.to === "number" && Number.isFinite(f.to) && f.to > f.from
@@ -50,7 +54,7 @@ export function isScriptSource(value: unknown): value is ScriptSource {
 }
 
 export type ScriptConflict = { key: string; label: string; local: string; source: string; locked?: boolean };
-type Choices = { conflicts: ScriptConflict[]; takeSource: ReadonlySet<string> };
+type Choices = { conflicts: ScriptConflict[]; takeSource: ReadonlySet<string>; imported: Map<string, AssetRecord> };
 
 function same(a: unknown, b: unknown) {
   return a === b || JSON.stringify(a) === JSON.stringify(b);
@@ -125,13 +129,28 @@ function mergeShot(local: BoardShot, incoming: BoardShot, choices: Choices) {
     }),
   } } : source;
   const prompt = merge("prompt", "视频提示词", base.prompt, local.prompt, incoming.prompt);
+  let refs: string[], directedAsset = local.directedAsset;
+  if (base.directedAsset !== incoming.directedAsset && local.directedAsset !== incoming.directedAsset) {
+    // 本地可能在原图上重排过角色，素材 ID 不会随之改变。调度与底图必须一起选择。
+    const record = local.directedAsset && choices.imported.get(local.directedAsset);
+    const modified = record && record.scriptDirecting && record.scriptDirecting.stamp !== shotStamp([record.directing]);
+    const conflict = modified || local.directedAsset !== base.directedAsset || !same(local.refs, base.refs);
+    const current = local.directedAsset ? "故事板调度和引用素材" : "故事板引用素材，未启用调度";
+    const next = incoming.directedAsset ? "脚本调度和引用素材" : "脚本引用素材，未启用调度";
+    const chosen = conflict && merge("directedAsset", "场景调度和引用素材", undefined, current, next) === current ? local : incoming;
+    refs = chosen.refs;
+    directedAsset = chosen.directedAsset;
+  } else {
+    refs = merge("refs", "引用素材", base.refs, local.refs, incoming.refs);
+    if (directedAsset && !refs.includes(directedAsset)) directedAsset = undefined;
+  }
   const merged = {
     ...local, ...timeline, scriptSource,
     name: merge("name", "镜头名", base.name, local.name, incoming.name),
     prompt,
     imagePrompt: imagePrompt || (local.imagePrompt === undefined && incoming.imagePrompt === undefined ? undefined : ""),
     scriptAssets: local.scriptAssets || incoming.scriptAssets || scriptAssets.length ? scriptAssets : undefined,
-    refs: merge("refs", "引用素材", base.refs, local.refs, incoming.refs),
+    refs, directedAsset,
     frames: {
       first: merge("first", "首帧", base.frames.first, local.frames.first, incoming.frames.first),
       last: merge("last", "尾帧", base.frames.last, local.frames.last, incoming.frames.last),
@@ -168,8 +187,12 @@ export function initialPlaceholder(episode: BoardEpisode) {
   return { scene, shot };
 }
 
-export function planScriptUpdate(episode: BoardEpisode, incoming: BoardScene[], takeSource: ReadonlySet<string> = new Set()) {
-  const choices: Choices = { conflicts: [], takeSource };
+export function planScriptUpdate(episode: BoardEpisode, incoming: BoardScene[], takeSource: ReadonlySet<string> = new Set(), catalog: AssetEntry[] = []) {
+  const imported = new Map<string, AssetRecord>();
+  for (const entry of catalog) for (const record of entry.records) {
+    if (record.scriptDirecting) for (const id of record.ids) imported.set(id, record);
+  }
+  const choices: Choices = { conflicts: [], takeSource, imported };
   const placeholder = incoming[0]?.shots[0]?.scriptSource && initialPlaceholder(episode);
   const scenes = placeholder ? [] : episode.scenes.map(scene => ({ ...scene, shots: [...scene.shots] }));
   const locations = new Map<string, Location>();

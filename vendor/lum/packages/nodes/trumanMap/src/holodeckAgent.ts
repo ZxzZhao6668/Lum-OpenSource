@@ -4,7 +4,7 @@ import { createAiSceneDraft, defaultHumanInstruction, heightFromPosition, localE
 import { treeBrushAssets } from "./sceneBrushAssets";
 import { readTerrain } from "./aiTerrain";
 import { getObjectBrushCapabilities } from "./aiPlacement";
-import { createSceneObject, getObjectGravityEnabled, isPerson, type SceneAnchor, type SceneAsset, type SceneDocument, type SceneObject } from "./sceneDocument";
+import { createSceneObject, getObjectGravityEnabled, isCastAsset, type SceneAnchor, type SceneAsset, type SceneDocument, type SceneObject } from "./sceneDocument";
 import { parseSceneDocument } from "./sceneValidation";
 import { modelSchema } from "./modelGeometry";
 import { getTerrainHeight, getTerrainWaterLevel, resizeTerrainWaterColors, terrainWaterColor } from "./terrainModel";
@@ -448,7 +448,7 @@ export function createHolodeckDraft(options: DraftOptions) {
         if (object.gravityEnabled === undefined && previous.gravityEnabled !== undefined) object.gravityEnabled = previous.gravityEnabled;
       }
       // 角色图和定位色由用户确认，AI 快照只能沿用同一个人物已有的绑定。
-      if (previous?.actorBinding && isPerson(object.asset)) {
+      if (previous?.actorBinding && isCastAsset(object.asset)) {
         object.actorBinding = { ...previous.actorBinding };
         object.color = previous.color;
       } else delete object.actorBinding;

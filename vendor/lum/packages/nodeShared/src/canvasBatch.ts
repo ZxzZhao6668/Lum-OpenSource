@@ -20,7 +20,7 @@ function previewWidth(type: string | undefined, ratio: unknown) {
 }
 
 /** 在来源节点右侧找一块空位，按网格放入一个分组；返回分组与子节点 ID。 */
-export function addGroupedNodes(flow: Flow, source: GraphNode, label: string, items: BatchItem[], options: { columns?: number; gap?: number; offsetY?: number; groupData?: Record<string, unknown> } = {}) {
+export function addGroupedNodes(flow: Flow, source: GraphNode | undefined, label: string, items: BatchItem[], options: { columns?: number; gap?: number; offsetY?: number; groupData?: Record<string, unknown> } = {}) {
   if (!flow.nodeTypes?.value?.canvasGroup) throw new Error("当前画布不支持分组");
   for (const type of new Set(items.map(item => item.type))) if (!flow.nodeTypes.value[type]) throw new Error(`请先启用节点插件：${type.replace(/^remote-/, "")}`);
   const columns = Math.max(1, Math.min(options.columns ?? 4, items.length));
@@ -30,8 +30,8 @@ export function addGroupedNodes(flow: Flow, source: GraphNode, label: string, it
   const rows = Math.ceil(items.length / columns);
   const width = columns * cellWidth + (columns - 1) * gap + 48;
   const height = rows * cellHeight + (rows - 1) * gap + 64;
-  const x = source.computedPosition.x + (source.dimensions.width || 420) + 120;
-  let y = source.computedPosition.y + (options.offsetY ?? 0);
+  const x = source ? source.computedPosition.x + (source.dimensions.width || 420) + 120 : 0;
+  let y = (source?.computedPosition.y ?? 80) + (options.offsetY ?? 0);
   // 空节点尚未加载媒体时，画布会按占位图缩小分组。后续批次还要避开成图占用的区域。
   const reserved = new Map<string, { width: number; height: number }>();
   for (const child of flow.getNodes.value) {

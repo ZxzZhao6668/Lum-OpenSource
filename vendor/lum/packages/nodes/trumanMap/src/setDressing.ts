@@ -6,7 +6,7 @@ import { usesNativeScale } from "./assetLibrary";
 import { getAssetItemType, getAssetPlacementScale } from "./assetMetadata";
 import { createModelGroup, type ModelDefinition } from "./modelGeometry";
 import { measureCollisionBounds } from "./sceneCollision";
-import { createSceneObject, isPerson, type SceneAsset, type SceneDocument, type SceneObject } from "./sceneDocument";
+import { createSceneObject, isCastAsset, isPerson, type SceneAsset, type SceneDocument, type SceneObject } from "./sceneDocument";
 import { disposeObject } from "./sceneResources";
 import { getTerrainHeight, worldSizeLimits } from "./terrainModel";
 
@@ -590,7 +590,7 @@ export function replaceObjectsAsset(objects: SceneObject[], ids: ReadonlySet<str
     const turn = oldFront && newFront ? angle(oldFront) - angle(newFront) : 0;
     const name = object.asset.name && object.name.includes(object.asset.name) ? object.name.replace(object.asset.name, asset.name).slice(0, 160) : object.name;
     const replaced = { ...object, asset, name, rotation: { ...object.rotation, y: Math.round(((object.rotation.y + turn + 540) % 360 - 180) * 100) / 100 } };
-    if (!isPerson(asset)) delete replaced.actorBinding;
+    if (!isCastAsset(asset)) delete replaced.actorBinding;
     return replaced;
   });
 }

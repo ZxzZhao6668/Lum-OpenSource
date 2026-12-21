@@ -1,6 +1,7 @@
 import { computed, type Ref } from "vue";
 import { useVueFlow } from "@vue-flow/core";
 import { addGroupedNodes, useNodeCaller } from "@lum/node-shared/canvasBatch";
+import { retimeDirecting } from "@lum/node-shared/sceneDirector";
 import { useNodePersistence } from "@lum/nodes-scaffold/nodeDocument";
 import { draftBlocking, resolveTracks } from "./shotBlocking";
 import { mentionedAssets, plainDescription, type ShotDocument } from "./shotData";
@@ -23,7 +24,10 @@ function makePlan(doc: ShotDocument, plate: SceneLink["plate"], ids?: string[]) 
       const stage = plan.shots[shot.id], scene = plan.scenes.find(item => item.id === stage?.sceneId);
       if (!stage || !scene) throw new Error("镜头走位资料不完整，请检查镜头 ID 和场景");
       if (!Number.isFinite(shot.duration) || shot.duration < 0.2) throw new Error("白模预演每镜至少 0.2 秒，请先调整镜头时长");
-      const routes = resolveTracks(plan, doc.shots, shot.id);
+      const selected = plate(shot), view = selected?.view;
+      const original = doc.blocking?.shots[shot.id]?.directing ?? selected?.directing;
+      const directing = original && retimeDirecting(original, shot.duration);
+      const routes = directing ? [] : resolveTracks(plan, doc.shots, shot.id);
       const marks = new Map(scene.marks.map(mark => [mark.id, mark.at]));
       for (const track of routes) marks.set(track.actor.id, track.points.at(-1)!);
       const people = routes.filter(({ route }) => route.visible).map(({ actor, route, points }) => {
@@ -32,7 +36,7 @@ function makePlan(doc: ShotDocument, plate: SceneLink["plate"], ids?: string[]) 
         return { id: actor.id, name: actor.name, assetId: asset?.id, points, facing: route.facing, look: marks.get(route.facing) };
       });
       // 手工走位里的画外人物必须保留画外状态。没有走位时，补入原稿明确列出却没在正文中出现的角色。
-      if (!doc.blocking?.shots[shot.id]) {
+      if (!directing && !doc.blocking?.shots[shot.id]) {
         const mentioned = mentionedAssets(shot.description, doc.assets, shot.originalAssets);
         for (const asset of mentioned) {
           if (asset.kind !== "character" || routes.some(track => track.actor.name === asset.name)) continue;
@@ -42,18 +46,34 @@ function makePlan(doc: ShotDocument, plate: SceneLink["plate"], ids?: string[]) 
       }
       const direction = shot.direction;
       const description = plainDescription(shot.description);
-      const selected = plate(shot), view = selected?.view;
       const focal = view?.capture?.lens;
-      // 鸟瞰图坐标属于图片空间。三维坐标沿用走位表，只带入已确认机位的焦距和可读场景描述。
+      // 原图调度与俯视走位使用不同坐标系。只传角色身份和调度参数，图片由预演端从保存的脚本核对。
+      const cast = directing?.actors.map(actor => {
+        const custom = actor.form === "human" && actor.keys.some(key => key.pose === "自定义");
+        const choices = doc.assets.filter(item => item.kind === "character" && (!actor.image || item.image?.path === actor.image.path));
+        const named = choices.filter(item => item.name === actor.name);
+        const asset = choices.find(item => item.id === (actor.assetId || actor.id))
+          ?? (actor.image ? choices[0] : undefined)
+          ?? (actor.assetId && named.length === 1 ? named[0] : undefined);
+        return {
+          id: actor.id, name: actor.name, assetId: asset?.id, form: actor.form, facing: "",
+          points: actor.keys.map(({ x, y, time, scale, depth, facing, action, hidden, pose, joints, gaze, attack, leftHand, rightHand, interaction, expression }) => ({
+            x, y, time, scale, depth, facing, hidden, pose, joints: custom ? joints : undefined,
+            action: [action, leftHand && "左手" + leftHand, rightHand && "右手" + rightHand, interaction, expression,
+              gaze && `看向(${Math.round(gaze.x)}%,${Math.round(gaze.y)}%)`, attack && `攻击目标(${Math.round(attack.x)}%,${Math.round(attack.y)}%)`].filter(Boolean).join("，").slice(0, 2000),
+          })),
+        };
+      });
       return {
         shotId: shot.id, duration: shot.duration, size: shot.shotSize, lens: focal ? focal + "mm" : direction?.lens || shot.lens || "",
-        camera: [view?.name, direction?.movement, shot.camera].filter(Boolean).join(" "), side: stage.camera, focus: stage.focus,
+        camera: [view?.name, directing?.motion || direction?.movement, shot.camera].filter(Boolean).join(" "), side: stage.camera, focus: stage.focus,
         sceneId: selected?.group.id.slice(0, 160) || (scene.id === "mainStage" && shot.originalScene ? shot.originalScene.trim().slice(0, 160) || scene.id : scene.id),
         scene: selected?.group.name || shot.originalScene || scene.name, environment: [direction?.environment || shot.lighting, view?.instruction].filter(Boolean).join(" "),
         description, action: [direction?.action, direction?.performance, stage.note, description].filter(Boolean).join(" ").slice(0, 8000),
         beats: (direction?.beats ?? []).map(({ from, to, acting, camera }) => ({ from, to, acting, camera })),
-        note: shot.dialogues.map(line => [line.speaker, line.text].filter(Boolean).join("：")).join(" ").slice(0, 500),
-        people,
+        note: [directing?.note, ...shot.dialogues.map(line => [line.speaker, line.text].filter(Boolean).join("："))].filter(Boolean).join(" ").slice(0, 500),
+        centers: directing?.camera,
+        people: cast ?? people,
       };
     }),
   };

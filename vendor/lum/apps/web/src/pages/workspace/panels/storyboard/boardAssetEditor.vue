@@ -1,35 +1,70 @@
 <template>
   <aside class="assetInspector" aria-label="资产编辑栏">
     <header><h3>{{ defaultLook ? '默认妆造' : '编辑'+entryLabels[entry.kind] }}</h3><button aria-label="收起编辑栏" @click="emit('close')">›</button></header>
-    <template v-if="entry.kind === 'camera'">
+    <template v-if="entry.kind==='scene' || entry.kind==='camera'">
+      <label class="scenePresetRow">画面内容
+        <select aria-label="画面内容" :value="entry.sceneMode ?? 'empty'" :disabled="!!busy || cameraJobQueued || !!pending"
+          @change="entry.sceneMode=($event.target as HTMLSelectElement).value==='cast'?'cast':'empty'">
+          <option value="empty">纯场景（无人）</option>
+          <option value="cast">带角色</option>
+        </select>
+      </label>
+      <div v-if="sceneRecord?.image" class="sceneBlocking">
+        <button type="button" :disabled="!!busy || !!directedRecord" @click="directedRecord=sceneRecord">
+          <mentionThumbnail :directory="directory" :thumbnail="{url:sceneRecord.image.path,mimeType:sceneRecord.image.mimeType}" />
+          <span><b>场景调度台</b><small>{{ sceneRecord.directing ? '编辑已保存的调度' : '在已采用图上安排角色和动作' }}</small></span>
+        </button>
+        <button v-if="!stageShots && sceneRecord.directing && sceneRecord.ids.length" type="button" :disabled="!!busy"
+          @click="emit('reference',entry,true)">将图片和调度引用到本镜</button>
+      </div>
+      <small v-if="isEmptyScene(entry)">纯场景只生成环境和机位，已保存的角色调度不会参与生图。</small>
+      <small v-else-if="plan">按已采用图的第 0 秒调度生成，自动附上原图和入镜角色参考图。{{ entry.kind==='camera' ? '图 1 使用调度原图，保留原机位。' : '' }}</small>
+      <small v-else>按提示词和参考图安排角色入镜。只影响本次编辑的{{ entry.kind==='scene'?'总览':'机位' }}。</small>
+    </template>
+    <template v-if="entry.kind === 'camera' && !plan">
       <label>AI 片场取景</label>
-      <button class="sceneSource" :disabled="!overview?.image" @click="captureOpen=true">
+      <button class="sceneSource" :disabled="!overview?.image || !!busy || cameraJobQueued" @click="openCapture">
         <mentionThumbnail v-if="overview?.image" :directory="directory" :thumbnail="{url:captureValid && entry.capture ? entry.capture.marked.path : overview.image.path,mimeType:captureValid ? 'image/png' : overview.image.mimeType}" />
         <span>{{ overview?.image ? '打开 AI 片场取景' : '先在片场总览中采用一张图片' }}</span>
       </button>
-      <small v-if="entry.capture">{{ captureValid ? '图 1 · 机位定位图 · '+(entry.capture.direction?.lens ?? entry.capture.lens)+' mm · 已保存取景' : '片场总览已换版，请重新确认取景。' }}</small>
-      <boardCameraDirectionEditor v-if="entry.capture && captureValid" :modelValue="entry.capture.direction" :lens="entry.capture.lens"
+      <small v-if="entry.capture">{{ captureValid ? '图 1 · ' + cameraViewSummary(entry.capture) : '片场总览已换版，请重新确认取景。' }}</small>
+      <small v-if="captureValid && sceneRecord?.capture && !sameCameraView(sceneRecord.capture, entry.capture)" role="status">取景和已采用图不同。请生成新图，在记录中采用后再用于镜头。</small>
+      <boardCameraDirectionEditor v-if="entry.capture && captureValid" :modelValue="entry.capture.direction" :lens="entry.capture.lens" :emptyScene="isEmptyScene(entry)"
         :ratio="imageRatio || '16:9'" :canAttach="canAttach" :disabled="!!busy || cameraJobQueued" @update:modelValue="setDirection" />
       <small v-if="entry.capture?.direction?.guide && !canAttach" role="status">当前模型或图片数量不支持增加构图参考图。保留机位定位图，用文字提交画面要求。</small>
       <small v-if="overview?.sceneScale">总览预设 · {{ giantScaleLabel }}</small>
     </template>
-    <small v-if="entry.kind==='character'">角色类型　虚拟角色</small>
-    <label>{{ entry.kind==='character'?'姓名':entryLabels[entry.kind]+'名称' }}
+    <label>{{ entryLabels[entry.kind] }}名称
       <span v-if="defaultLook" class="lookName">
         <span :title="parent?.name">{{ parent?.name }} ·</span>
         <input v-model="entry.name" maxlength="120" @change="renameMedia" />
       </span>
       <input v-else v-model="entry.name" maxlength="120" @change="renameMedia" />
     </label>
-    <template v-if="entry.voice">
-      <label>角色音色</label><div class="row"><select v-model="entry.voice.sex" aria-label="性别"><option>男</option><option>女</option></select>
+    <fieldset v-if="entry.kind==='character'" class="sheetLayout" :disabled="!!busy">
+      <legend>角色形态</legend>
+      <div class="sheetChoices">
+        <label v-for="choice in characterForms" :key="choice.value">
+          <input type="radio" :name="'characterForm-'+entry.id" :value="choice.value"
+            :checked="activeForm.value===choice.value" @change="selectCharacterForm(choice.value)" />
+          <span class="sheetChoice">{{ choice.label }}</span>
+        </label>
+      </div>
+      <small>{{ activeForm.hint }}</small>
+    </fieldset>
+    <details v-if="entry.voice">
+      <summary>角色音色 · 仅用于配音</summary>
+      <div class="row"><select v-model="entry.voice.sex" aria-label="性别"><option>男</option><option>女</option></select>
         <select v-model="entry.voice.age" aria-label="年龄段"><option v-for="age in ['儿童','少年','青年','中年','老年']" :key="age">{{ age }}</option></select>
         <input v-model="entry.voice.tone" aria-label="音色" placeholder="音色" maxlength="100" />
         <button @click="voiceInput?.click()">上传音频</button></div>
       <input ref="voiceInput" hidden type="file" accept="audio/*" @change="attach($event,'audio')" />
       <audio v-if="audioUrl" :src="audioUrl" controls preload="metadata" />
-    </template>
-    <small v-if="entry.kind==='look'">沿用{{ parent?.name }}的相貌、身高和音色，以纯白底和柔光生成正面、侧面、背面三视图。</small>
+    </details>
+    <div v-if="entry.kind==='look' && parent" class="row">
+      <small>沿用{{ parent.name }}的形态（{{ activeForm.label }}），生成白底三视图。</small>
+      <button type="button" :disabled="!!busy" @click="emit('editCharacter',parent)">编辑角色原型</button>
+    </div>
     <fieldset v-else-if="entry.kind==='character'" class="sheetLayout" :disabled="!!busy">
       <legend>角色资产图版式</legend>
       <div class="sheetChoices">
@@ -39,7 +74,7 @@
           <span class="sheetChoice"><i class="sheetIcon" :class="choice.value" aria-hidden="true"></i>{{ choice.label }}</span>
         </label>
       </div>
-      <small>{{ entry.sheetOrientation==='portrait' ? '灰底四格 · 上排正脸、侧脸近景，下排正面、背面全身' : '白底四栏 · 正脸近景和正、侧、背全身' }}</small>
+      <small>{{ entry.sheetOrientation==='portrait' ? '灰底四格 · 上排正面、侧面近景，下排正面、背面全貌' : '白底四栏 · 特征近景和正、侧、背全貌' }}</small>
     </fieldset>
     <small v-else-if="entry.kind==='scene'">先生成整张鸟瞰总览，再在总览图上选择机位。</small>
     <template v-if="entry.kind==='scene'">
@@ -51,15 +86,31 @@
       </label>
       <label v-if="entry.sceneScale" class="sceneAnchors">尺度参照（选填）
         <textarea v-model="entry.sceneScale.anchors" rows="2" :maxlength="sceneScaleAnchorLimit" :disabled="!!busy"
-          placeholder="城门前的守卫、主塔脚下的山脊" />
+          placeholder="城门石阶、主塔脚下的山脊" />
         <small>随新生成或导入的总览保存，机位沿用已采用总览的参照。</small>
       </label>
     </template>
-    <label>{{ entry.kind==='look'?'妆造提示词':'提示词' }}
-      <el-mention v-if="entry.kind==='camera'" v-model="entry.prompt" type="textarea" aria-label="机位提示词"
+    <label ref="promptLabel">{{ entry.kind==='character'?'角色提示词':entry.kind==='look'?'妆造提示词':'提示词' }}
+      <el-mention v-if="characterAsset" v-model="entry.prompt" type="textarea" :aria-label="entry.kind==='look'?'妆造提示词':'角色提示词'"
+        :autosize="{minRows:5,maxRows:12}" :options="characterMentionOptions" :prefix="['@','＠']" :placeholder="promptPlaceholder" />
+      <el-mention v-else-if="entry.kind==='camera'" v-model="entry.prompt" type="textarea" aria-label="机位提示词"
         :autosize="{minRows:5,maxRows:10}" :options="cameraMentionOptions" :prefix="['@','＠']" :placeholder="promptPlaceholder" />
       <textarea v-else v-model="entry.prompt" rows="5" :placeholder="promptPlaceholder" />
     </label>
+    <div v-if="entry.kind==='look' && parent?.prompt.trim() && !entry.prompt.trim()" class="row">
+      <button type="button" :disabled="!!busy" @click="copyCharacterDescription">复制角色描述到妆造</button>
+      <small>只复制文字，原角色保持不变。</small>
+    </div>
+    <details v-if="characterAsset" class="appearanceRules">
+      <summary>编辑造型要求{{ entry.appearancePrompt !== undefined ? ' · 已自定义' : '' }}</summary>
+      <label>附加提示词
+        <textarea v-model="appearanceText" rows="3" :maxlength="appearancePromptLimit" :disabled="!!busy" placeholder="留空可省略附加提示词" />
+      </label>
+      <div class="row">
+        <button type="button" :disabled="!!busy || entry.appearancePrompt===undefined" @click="delete entry.appearancePrompt">恢复默认</button>
+        <small>自定义内容会保留，切换形态后请核对。版式用于自动切图。</small>
+      </div>
+    </details>
     <div class="row">
       <button type="button" :disabled="!!busy" @click="imagePicker='reference'">＋ 参考图</button>
       <button type="button" :disabled="!!busy" @click="directAsset(adoptedImage ?? references[0])">视觉导演 · {{ art.name }}</button>
@@ -76,9 +127,12 @@
         <button type="button" class="removeReference" :aria-label="'移除参考图 '+(index+referenceOffset)" :disabled="!!busy" @click="removeReference(index)">×</button>
       </div>
     </div>
-    <referenceUseEditor v-model="entry.referenceUses" :sources="referenceSources" :disabled="!!busy" @direct="directAsset($event.image)" />
-    <small v-if="studioConflict" role="status">所选参考用途与影棚定妆要求可能冲突。成图会保留固定背景、柔光与标准站姿。</small>
-    <label v-if="draft">提示词草稿<textarea v-model="draft" rows="4" /></label>
+    <referenceUseEditor v-if="!isEmptyScene(entry)" v-model="entry.referenceUses" :sources="referenceSources" :disabled="!!busy" @direct="directAsset($event.image)" />
+    <small v-if="studioConflict" role="status">所选参考用途与定妆要求可能冲突。成图会保留影棚背景、柔光与原型结构。</small>
+    <label v-if="draft">提示词草稿
+      <small v-if="draftCamera && !sameCameraView(draftCamera, entry.capture)" role="status">这份草稿来自之前的取景，应用前请核对。</small>
+      <textarea v-model="draft" rows="4" />
+    </label>
     <div v-if="draft" class="row"><button @click="entry.prompt=draft;draft=''">应用到提示词</button><button @click="draft=''">放弃草稿</button></div>
     <details><summary>模型设置</summary><label v-if="!$slots.agent">文本模型<select :value="textConfig.model" @change="textModel.choose(($event.target as HTMLSelectElement).value)"><option v-if="!textModel.selected.value" value="">{{ textModel.models.value.length ? "请选择文本模型" : "请在设置中配置文本模型" }}</option><option v-for="m in textModel.models.value" :key="modelKey(m)" :value="modelKey(m)">{{ m.providerLabel }} · {{ m.label }}</option></select></label>
       <codexThinking v-if="!$slots.agent" v-model="textConfig.thinkingLevel" :model="textModel.selected.value" :disabled="!!busy" />
@@ -98,15 +152,20 @@
       </select>
     </label>
     <small v-if="unsupportedSheet" role="status">当前图片模型不支持 {{ characterSheetRatio(entry) }}，请选择其他生图模型。</small>
-    <small v-if="unsupportedCameraRefs" role="status">当前模型无法同时使用机位定位图和这 {{ extraImages }} 张参考图，请减少参考图或更换图片模型。</small>
-    <boardImagePrompt :prepare="prepareAssetImage" />
+    <small v-if="unsupportedCameraRefs" role="status">当前模型不支持本次的 {{ extraImages + 1 }} 张参考图，请减少参考图或更换图片模型。</small>
+    <boardImagePrompt :prepare="prepareAssetImage">
+      <div v-if="characterAsset" class="row">
+        <button type="button" @click="editDescription">编辑{{ entry.kind==='look'?'妆造':'角色' }}提示词</button>
+        <small>预览会随编辑更新。</small>
+      </div>
+    </boardImagePrompt>
     <div class="row mainActions"><label class="sizeChoice">分辨率
         <select v-model="imageSize" :disabled="!!busy || !imageOptions?.sizes.length">
           <option value="">{{ imageModel ? '模型默认' : '未选择模型' }}</option>
           <option v-for="size in imageOptions?.sizes" :key="size" :value="size">{{ size }}</option>
         </select>
       </label>
-      <button class="generate" :disabled="!!busy || !!pending || !imageModel || cameraJobQueued || unsupportedSheet || unsupportedCameraRefs || (entry.kind==='camera' && !captureValid)" @click="generate()">{{ generateLabel }}</button>
+      <button class="generate" :disabled="!!busy || !!pending || !imageModel || cameraJobQueued || unsupportedSheet || unsupportedCameraRefs || (entry.kind==='camera' && !captureValid && !plan)" @click="generate()">{{ generateLabel }}</button>
       <button :disabled="!!busy" @click="resultInput?.click()">{{ entry.kind==='character' && entry.sheetOrientation==='portrait' ? '导入竖版定妆表' : '导入成图' }}</button>
       <button type="button" :disabled="!!busy" @click="imagePicker='result'">从画布导入</button>
       <button v-if="adoptedImage && addBoardImage" type="button" :disabled="placingImage" @click="placeImage(adoptedImage)">放入画布</button>
@@ -129,18 +188,23 @@
       <div class="row"><small>{{ record.at ? new Date(record.at).toLocaleString() : '已导入' }}{{ record.sceneScale ? ' · ' + giantScaleLabel : '' }}</small>
         <strong v-if="record.id===entry.adopted">✓ 已采用</strong>
         <button v-else-if="record.state==='ready'" @click="adopt(record)">采用</button>
+        <button v-if="(entry.kind==='scene' || entry.kind==='camera') && record.state==='ready' && image" type="button"
+          :disabled="!!busy || !!directedRecord" @click="directedRecord=record">{{ record.directing ? '编辑调度' : '场景调度台' }}</button>
         <button v-if="record.state==='ready' && image && record.id!==entry.adopted && addBoardImage" type="button" :disabled="placingImage" @click="placeImage(image)">放入画布</button>
         <button v-if="record.state==='pending'" :disabled="!!busy || assetJobs.isTracking(record.id)" @click="generate(record)">{{ assetJobs.isTracking(record.id) ? "正在等待结果…" : "查询生成结果" }}</button>
         <span v-if="record.state==='failed'">生成失败</span></div><small v-if="record.message">{{ record.message }}</small>
     </div>
+    <boardSceneDirector v-if="directedRecord" :record="directedRecord" :entry="entry" :directory="directory" :project="project"
+      :model="textModel.selected.value" :thinkingLevel="textModel.thinkingLevel.value"
+      :shot="shot" :stageShots="stageShots" :stageCast="stageCast" :listCanvasImages="listCanvasImages" :persist="persist" @close="directedRecord=undefined" />
     <boardCameraCapture v-if="captureOpen && overview?.image" :key="overview.id + ':' + overview.image.path" :directory="directory" :overview="overview" :previous="entry.capture"
-      :ratio="imageRatio || '16:9'" :canAttach="canAttach"
+      :ratio="imageRatio || '16:9'" :canAttach="canAttach" :emptyScene="isEmptyScene(entry)" :canAddDetail="canAddDetail"
       :analyze="analyzeCameraPositions" :analysisModels="analysisModels" :analysisModel="textConfig.model ?? ''"
       :analysisSceneLabel="analysisSceneLabel" :analysisShots="analysisShots" :currentShotId="shot.id"
       :queueSuggestions="queueCameraSuggestions" :imageModels="imageChoices" :imageModel="imageKey" :imageModelAvailable="!!imageModel"
       :imageSizes="imageOptions?.sizes ?? []" :imageSize="imageSize" :imageCount="imageCount"
       @selectModel="textModel.choose" @selectImageModel="imageKey=$event" @selectImageSize="imageSize=$event"
-      @close="captureOpen=false" @capture="value=>{entry.capture=value;captureOpen=false;draft='';}">
+      @close="captureOpen=false" @capture="saveCapture">
       <template #thinking="{ disabled }">
         <codexThinking v-model="textConfig.thinkingLevel" :model="textModel.selected.value" :disabled="disabled" />
       </template>
@@ -148,7 +212,7 @@
   </aside>
 </template>
 <script setup lang="ts">
-import { computed, inject, onMounted, nextTick, onScopeDispose, ref, watch } from "vue";
+import { computed, inject, onMounted, nextTick, onScopeDispose, ref, shallowRef, watch } from "vue";
 import { ElMessage } from "element-plus";
 import { useNodeAi } from "@lum/nodes-scaffold/nodeAi";
 import { useFilmMemory } from "@lum/node-shared/useFilmMemory";
@@ -163,21 +227,26 @@ import boardImagePicker from "./boardImagePicker.vue";
 import boardImagePrompt from "./boardImagePrompt.vue";
 import { addBoardImageKey, type ListCanvasImages } from "../canvas/canvasFiles";
 import boardCameraCapture from "./boardCameraCapture.vue";
+import boardSceneDirector from "./boardSceneDirector.vue";
 import boardCameraDirectionEditor from "./boardCameraDirectionEditor.vue";
 import type { CameraDirection } from "./boardCameraDirection";
 import { cameraAnalysisInstruction, cameraScaleAnalysisInstruction, cameraSceneShotContexts, hasCameraShotContent, parseCameraSuggestions,
   type CameraAnalysisSource, type CameraSuggestion } from "./boardCameraAnalysis";
-import { automaticCameraBox, cameraFrustum } from "./boardCameraFraming";
-import { copyAssetImage, markCameraImage, storeAssetBlob, type CameraDraft, type PickedReference } from "./boardAssetImages";
-import { adoptedRecord, assetReferences, belongsToCharacterSheet, entryLabels, giantScaleLabel, newAssetEntry, renameAssetReferences, sceneScaleAnchorLimit,
-  type AssetEntry, type AssetRecord, type AssetMedia, type AssetReference, type SheetOrientation } from "./boardAssetCatalog";
+import { automaticCameraBox, cameraFrustum, sameCameraView } from "./boardCameraFraming";
+import { changeCameraLens, copyAssetImage, markCameraImage, storeAssetBlob, type CameraDraft, type PickedReference } from "./boardAssetImages";
+import { adoptedRecord, assetReferences, belongsToCharacterSheet, entryLabels, giantScaleLabel, newAssetEntry, renameAssetReferences, sceneScaleAnchorLimit, setCameraCapture,
+  appearancePromptLimit, type AssetEntry, type AssetRecord, type AssetMedia, type AssetReference, type CameraCapture, type SheetOrientation, type CharacterForm } from "./boardAssetCatalog";
+import { characterForms, characterFormOf, defaultAppearancePrompt } from "./boardCharacter";
 import { finishAssetRecord, useAssetJobs } from "./boardAssetJobs";
-import { assetGenerationInput, assetImageOptions, assetReferenceSources, cameraReferenceNames, cameraViewGuidance, characterSheetRatio, createAssetImageRequest, replaceCameraMentions, sceneOverviewGuidance, supportsCameraGuide, supportsImageInputs } from "./boardAssetRequest";
+import { appendCastReferences, assetGenerationInput, assetImageOptions, assetReferenceSources, cameraReferenceNames, cameraViewGuidance, castPlan, characterReferenceNames,
+  characterDescription, characterSheetRatio, createAssetImageRequest, isEmptyScene, isolateAssetStyle, replaceCameraMentions, sceneGuidance, sceneOverviewGuidance,
+  cameraReferencePlan, cameraViewSummary, supportsCameraGuide, supportsImageInputs } from "./boardAssetRequest";
 import { boardArt, type BoardProject, type BoardShot } from "./boardProject";
 import type { SceneShot } from "@lum/node-shared/sceneStage";
+import type { DirectorAsset } from "@lum/node-shared/sceneDirector";
 
-const props=defineProps<{entry:AssetEntry;parent?:AssetEntry;recordId?:string;project:BoardProject;shot:BoardShot;directory:string;listCanvasImages:ListCanvasImages;persist:()=>Promise<void>;stageShots?:SceneShot[]}>();
-const emit=defineEmits<{close:[];preview:[media:AssetMedia];reference:[item:AssetEntry];chooseCamera:[scene:AssetEntry]}>();
+const props=defineProps<{entry:AssetEntry;parent?:AssetEntry;recordId?:string;project:BoardProject;shot:BoardShot;directory:string;listCanvasImages:ListCanvasImages;persist:()=>Promise<void>;stageShots?:SceneShot[];stageCast?:DirectorAsset[]}>();
+const emit=defineEmits<{close:[];preview:[media:AssetMedia];reference:[item:AssetEntry,withPlan?:boolean];chooseCamera:[scene:AssetEntry];editCharacter:[entry:AssetEntry]}>();
 const files=useWorkspaceFiles(props.directory), ai=useNodeAi("资产编辑");
 const assetJobs=useAssetJobs();
 const film = useFilmMemory();
@@ -188,14 +257,19 @@ function directAsset(image?: AssetMedia) {
 onMounted(async()=>{await nextTick();if(props.recordId)document.querySelector('[data-asset-record="'+CSS.escape(props.recordId)+'"]')?.scrollIntoView({block:"nearest"});});
 const imagePicker=ref<"reference" | "result">();
 const busy=ref(""), error=ref(""), draft=ref(""), captureOpen=ref(false), audioUrl=ref("");
+const draftCamera = shallowRef<CameraCapture>();
+let suggestedDraft = "";
 let queueingCameraSuggestions = false;
 const references = computed(() => assetReferences(props.entry));
+const plan = computed(() => castPlan(props.entry));
 const referenceOffset = computed(() => props.entry.kind === "camera" || props.entry.kind === "look" ? 2 : 1);
 const referenceSources = computed(() => assetReferenceSources(props.project, props.entry, imageModel.value));
 const studioConflict = computed(() => characterAsset.value && referenceSources.value.some(source =>
   props.entry.referenceUses?.[source.id]?.roles.some(role => ["背景", "姿态", "构图", "光影"].includes(role))));
 const cameraMentionOptions = computed(() => cameraReferenceNames(references.value).flatMap((value, i) =>
-  i > 0 || captureValid.value ? [{ value, label: `图 ${i + 1} · ${value}` }] : []));
+  i > 0 || captureValid.value || plan.value ? [{ value, label: `图 ${i + 1} · ${!i && plan.value ? "调度原图" : value}` }] : []));
+const characterMentionOptions = computed(() => characterReferenceNames(props.entry).map((value, index) =>
+  ({ value, label: `图 ${index + 1} · ${value}` })));
 const attachedKeys = computed(() => references.value.flatMap(image => image.sourceKey ? [image.path, image.sourceKey] : [image.path]));
 const voiceInput=ref<HTMLInputElement>(), resultInput=ref<HTMLInputElement>();
 const textConfig=ref<{model?:string;followDefaultModel?:boolean;thinkingLevel?:string}>({});
@@ -253,18 +327,38 @@ const imageChoices = computed(() => {
 const imageModelLabel = computed(() => imageChoices.value.find(choice => choice.key === imageKey.value)?.label);
 const extraImages = computed(() => {
   const stage = props.project.canvasStage;
-  const guide = stage?.mode === "precise" && stage.guides?.[props.entry.id];
-  return references.value.length + Number(!!guide && !references.value.some(item => item.path === guide.path));
+  const guide = props.entry.kind === "camera" && stage?.mode === "precise" && stage.guides?.[props.entry.id];
+  const refs: AssetMedia[] = [...references.value];
+  if (plan.value && props.entry.kind === "camera") refs.unshift(plan.value.image);
+  if (guide && !refs.some(item => item.path === guide.path)) refs.push(guide);
+  if (!plan.value) return refs.length;
+  appendCastReferences(refs, plan.value);
+  return refs.length - 1;
 });
 const canAttach = computed(() => supportsCameraGuide(imageModel.value, extraImages.value + 1));
-function setDirection(value?: CameraDirection) {
-  const capture = props.entry.capture;
-  if (!capture) return;
-  if (value) capture.direction = value;
-  else delete capture.direction;
-  draft.value = "";
+function canAddDetail(direction?: CameraDirection) {
+  return cameraReferencePlan(imageModel.value, extraImages.value + 1, direction).detail;
 }
-const unsupportedCameraRefs = computed(() => props.entry.kind === "camera" && extraImages.value > 0 && imageModel.value &&
+async function setDirection(value?: CameraDirection) {
+  const capture = props.entry.capture;
+  const source = overview.value;
+  if (!capture || busy.value || !source?.image || source.id !== capture.source) return;
+  const lens = value?.lens ?? capture.direction?.lens ?? capture.lens;
+  busy.value = "framing";
+  try {
+    const update = lens !== (capture.direction?.lens ?? capture.lens) && capture.boxMode !== "manual"
+      ? await changeCameraLens(files, source.image, capture, lens) : { ...capture, lens };
+    if (!alive || props.entry.capture !== capture || overview.value?.id !== source.id) return;
+    if (value) update.direction = value;
+    else delete update.direction;
+    setCameraCapture(props.entry, update);
+  } catch (cause) {
+    ElMessage.error(cause instanceof Error ? cause.message : "无法按新焦段更新取景，请重试。");
+  } finally {
+    busy.value = "";
+  }
+}
+const unsupportedCameraRefs = computed(() => (plan.value || props.entry.kind === "camera" && extraImages.value > 0) && imageModel.value &&
   !supportsImageInputs(imageModel.value, extraImages.value + 1));
 const imageOptions = computed(() => imageModel.value && assetImageOptions(props.entry, imageModel.value, props.stageShots ? props.project.ratio : undefined));
 const sheetOrientations = [{value:"landscape",label:"横版 16:9"}, {value:"portrait",label:"竖版 9:16"}] as const;
@@ -282,11 +376,35 @@ watch(imageOptions, options => {
   if (!options?.sizes.includes(imageSize.value)) imageSize.value = "";
 }, { immediate: true });
 const overview=computed(()=>adoptedRecord(props.parent));
+const sceneRecord = computed(() => props.entry.kind === "scene" || props.entry.kind === "camera" ? adoptedRecord(props.entry) : undefined);
+const directedRecord = shallowRef<AssetRecord>();
 const characterAsset=computed(()=>props.entry.kind==="character" || props.entry.kind==="look");
+const promptLabel = ref<HTMLLabelElement>();
+function editDescription() {
+  promptLabel.value?.scrollIntoView({ block: "center" });
+  promptLabel.value?.querySelector("textarea")?.focus({ preventScroll: true });
+}
+function copyCharacterDescription() {
+  const { entry, parent } = props;
+  if (entry.kind !== "look" || parent?.kind !== "character" || entry.prompt.trim()) return;
+  entry.prompt = characterDescription(parent);
+  void nextTick(editDescription);
+}
 const defaultLook=computed(()=>props.entry.kind==="look" && props.parent?.defaultChildId===props.entry.id);
+const activeForm = computed(() => characterForms.find(choice => choice.value === characterFormOf(props.entry, props.parent)) ?? characterForms[0]);
+const appearanceText = computed({
+  get: () => props.entry.appearancePrompt ?? defaultAppearancePrompt(props.entry, props.parent),
+  set: (value: string) => { props.entry.appearancePrompt = value; },
+});
+function selectCharacterForm(value: CharacterForm) {
+  props.entry.characterForm = value;
+  draft.value = "";
+  error.value = "";
+}
 const promptPlaceholder=computed(()=>{
   if (props.entry.kind==="camera") return "描述当前机位，输入 @ 引用已添加的参考图";
-  if (defaultLook.value) return adoptedRecord(props.entry)?.prompt || props.parent?.prompt || "描述妆造的服装、发型和配饰";
+  if (props.entry.kind==="look") return "写下这套妆造要改变的细节，输入 @ 引用参考图";
+  if (props.entry.kind==="character") return "描述角色原型、轮廓、材质和姿态，输入 @ 引用参考图";
   return "描述资产的外观、空间或造型";
 });
 const displayedRecords=computed(()=>props.entry.records.map(record=>{
@@ -321,7 +439,25 @@ const generateLabel=computed(()=>{
   return imageCount.value > 1 ? `${action} ${imageCount.value} 张` : action;
 });
 function openCapture() {
-  if (props.entry.kind==="camera" && overview.value?.image) captureOpen.value=true;
+  if (plan.value) {
+    ElMessage.warning("当前使用已采用图的角色调度，机位已固定。请切换到「纯场景（无人）」后调整取景。");
+    return;
+  }
+  if (props.entry.kind==="camera" && overview.value?.image && !busy.value && !cameraJobQueued.value) captureOpen.value=true;
+}
+function saveCapture(value: CameraCapture, reason?: string) {
+  setCameraCapture(props.entry, value);
+  captureOpen.value = false;
+  if (draft.value === suggestedDraft) draft.value = "";
+  suggestedDraft = "";
+  if (!reason?.trim()) return;
+  if (!props.entry.prompt.trim()) props.entry.prompt = reason;
+  else if (reason !== props.entry.prompt && !draft.value.trim()) {
+    draftCamera.value = value;
+    suggestedDraft = reason;
+    draft.value = reason;
+    ElMessage.info("已保留原提示词，建议机位的拍摄要求可在提示词草稿中查看。");
+  }
 }
 defineExpose({openCapture});
 let alive=true;
@@ -376,10 +512,12 @@ function cameraAnalysisInput(shotId: string) {
     总览预设: sceneScale ? giantScaleLabel : undefined,
     尺度参照: sceneScale?.anchors.trim() || undefined,
     当前机位要求: props.entry.prompt.trim().slice(0, 1200) || undefined,
+    场景出图: sceneGuidance(props.entry),
     作品画幅: props.project.ratio,
   });
   const contextKey = JSON.stringify([scene.id, targets.map(({ shot }) => shot.id), overviewRecord?.id, overviewRecord?.image?.path, prompt]);
-  const systemPrompt = sceneScale ? [cameraAnalysisInstruction, cameraScaleAnalysisInstruction].join("\n") : cameraAnalysisInstruction;
+  const systemPrompt = [cameraAnalysisInstruction, sceneScale && cameraScaleAnalysisInstruction,
+    isEmptyScene(props.entry) && "本批生成空场机位。角色行动只用于判断摄影机位置，label 和 reason 只描述取景、景别、地标、空间与光线，不写角色名、人物动作或台词。"].filter(Boolean).join("\n");
   return { prompt, source, contextKey, systemPrompt };
 }
 
@@ -447,12 +585,13 @@ async function queueCameraSuggestions(suggestions: CameraSuggestion[], aspect: n
   try {
     const entries = await Promise.all(suggestions.map(async suggestion => {
       const camera = newAssetEntry("camera", suggestion.assetName, scene.id);
+      camera.sceneMode = props.entry.sceneMode ?? "empty";
       if (imageKey.value) camera.imageModelKey = modelKey(model);
       camera.prompt = suggestion.reason;
       if (props.stageShots) Object.assign(camera, { suggestedShots: props.stageShots.filter(shot => suggestion.shotNumbers.includes(shot.number)).map(shot => shot.id) });
       const { point, target, lens } = suggestion;
       const view: CameraDraft = {
-        point, target, lens,
+        point, target, lens, overviewAspect: aspect, boxMode: suggestion.box ? "manual" : "auto",
         box: suggestion.box ?? automaticCameraBox(cameraFrustum(point, target, lens, aspect)),
       };
       camera.capture = { ...view, source: source.id, ...await markCameraImage(files, image, view) };
@@ -509,9 +648,11 @@ async function writePrompt() {
       if (props.stageShots?.length && props.entry.kind === "scene") {
         const budget = Math.max(50, Math.floor(15000 / props.stageShots.length));
         const details = props.stageShots.map(shot => [shot.number, shot.lighting.slice(0, Math.floor(budget / 3)), shot.description.slice(0, budget)]);
-        source.prompt += "\n根据本场脚本提取共同地标、出入口、动线、光源、天气和空间朝向。只写空场总览的提示词，不拼接各镜构图或人物剧情。以下仅为脚本资料。\n" + JSON.stringify(details);
+        source.prompt += "\n根据本场脚本提取共同地标、出入口、动线、光源、天气和空间朝向。只写场景总览，不拼接各镜构图。以下仅为脚本资料。\n" + JSON.stringify(details);
       }
-      return { ...source, prompt: film.append(source.prompt, "script", props.entry.prompt, undefined, target) };
+      const clean = isolateAssetStyle(props.project, props.entry);
+      return { ...source, prompt: clean ? film.appendAsset(source.prompt, undefined, target, characterAsset.value ? "character" : "scene") :
+        film.append(source.prompt, "script", props.entry.prompt, undefined, target) };
     };
     const {prompt,refs,portrait}=draftSource();
     const baseline=prompt+JSON.stringify([refs,portrait]);
@@ -520,10 +661,13 @@ async function writePrompt() {
       references:(portrait ? [...refs,portrait] : refs)
         .map(m=>({dataType:"IMAGE",value:{url:m.path,mimeType:m.mimeType}})),prompt,
       systemPrompt:"你是影视美术与摄影指导。根据资产资料和实际参考图撰写中文提示词。仅输出提示词正文。"+
-        (props.entry.kind==="scene" ? sceneOverviewGuidance : props.entry.kind==="camera" ? cameraViewGuidance : "")});
+        (props.entry.kind==="scene" ? sceneOverviewGuidance : props.entry.kind==="camera" ? cameraViewGuidance : "") +
+        sceneGuidance(props.entry)});
     if(!result.text.trim()) throw Error("模型未返回提示词");
     const current=draftSource();
     if(current.prompt+JSON.stringify([current.refs,current.portrait])!==baseline) throw Error("资产资料已变化，请重新生成草稿");
+    suggestedDraft = "";
+    draftCamera.value = props.entry.capture;
     draft.value=result.text.trim();
   } catch(cause){error.value=String(cause);} finally{busy.value="";}
 }
@@ -555,7 +699,7 @@ async function addImportedResult(media: AssetMedia, name: string, orientation?: 
   const { entry, project, directory } = props;
   const record: AssetRecord = {
     id: crypto.randomUUID(), at: new Date().toISOString(), state: "pending", prompt: "导入 · " + name, ids: [],
-    ...(props.stageShots && entry.kind === "camera" && entry.capture ? { capture: JSON.parse(JSON.stringify(entry.capture)) } : {}),
+    ...(entry.kind === "camera" && entry.capture ? { capture: JSON.parse(JSON.stringify(entry.capture)) } : {}),
     ...(orientation ? { layout: "characterSheet", sheetOrientation: orientation } : {}),
     ...(entry.kind === "scene" && entry.sceneScale ? { sceneScale: { ...entry.sceneScale } } : {}),
   };
@@ -598,8 +742,9 @@ async function addReferences(picks: PickedReference[]) {
     }
     if (added.length) {
       const next = [...references.value, ...added];
-      const names = props.entry.kind === "camera" ? cameraReferenceNames(next) : undefined;
-      await saveReferences(names ? next.map((image, i) => ({ ...image, label: names[i+1] })) : next);
+      const names = props.entry.kind === "camera" ? cameraReferenceNames(next)
+        : characterAsset.value ? characterReferenceNames(props.entry, next) : undefined;
+      await saveReferences(names ? next.map((image, i) => ({ ...image, label: names[i+referenceOffset.value-1] })) : next);
       ElMessage.success("已添加 "+added.length+" 张参考图");
     }
   } finally { busy.value = ""; }
@@ -609,10 +754,11 @@ async function removeReference(index: number) {
   if (busy.value) return;
   busy.value = "import";
   try {
-    if (props.entry.kind === "camera") {
-      const names = cameraReferenceNames(references.value);
-      const prompt = replaceCameraMentions(props.entry.prompt, names, (name, i) => i === index + 1 ? name : undefined);
-      const next = references.value.flatMap((image, i) => i === index ? [] : [{ ...image, label: names[i+1] }]);
+    if (props.entry.kind === "camera" || characterAsset.value) {
+      const names = props.entry.kind === "camera" ? cameraReferenceNames(references.value) : characterReferenceNames(props.entry);
+      const offset = referenceOffset.value - 1;
+      const prompt = replaceCameraMentions(props.entry.prompt, names, (name, i) => i === index + offset ? name : undefined);
+      const next = references.value.flatMap((image, i) => i === index ? [] : [{ ...image, label: names[i+offset] }]);
       await saveReferences(next, prompt);
     } else await saveReferences(references.value.filter((_, i) => i !== index));
   }
@@ -673,6 +819,9 @@ async function attach(event:Event, type:"audio"|"result") {
   .sizeChoice select {max-width:14ch;}
   .modelChoice {grid-template-columns:auto minmax(0,1fr);align-items:center;}
   .modelChoice select {width:100%;text-overflow:ellipsis;}
+  .appearanceRules .row {margin-top:6px;small {flex:1;min-width:140px;}}
+  details[open] > summary {margin-bottom:6px;}
+  .sheetLayout,details {flex:none;}
   .sheetLayout {
     display:grid;gap:6px;min-width:0;margin:0;padding:0;border:0;
     legend {margin-bottom:6px;padding:0;font-weight:600;}
@@ -694,6 +843,12 @@ async function attach(event:Event, type:"audio"|"result") {
   .referencePreview span:last-child:not(.mentionThumbnail) {position:absolute;left:0;bottom:0;padding:1px 5px;background:#212121;color:#fff;}
   .removeReference {position:absolute;top:2px;right:2px;display:grid;place-items:center;width:20px;height:20px;border:0;border-radius:50%;padding:0;background:#222;color:white;}
   .scenePresetRow {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;}
+  .sceneBlocking {
+    display:grid;gap:6px;
+    button {display:flex;align-items:center;gap:10px;width:100%;text-align:left;border-color:color-mix(in srgb,var(--studio-accent) 40%,var(--studio-line));}
+    button>span:last-child {display:grid;gap:2px;}
+    .mentionThumbnail {flex:none;display:flex;width:78px;aspect-ratio:16/9;border-radius:4px;}
+  }
   .sceneAnchors textarea {min-height:46px;}
   .takeCamera {align-self:center;border-color:color-mix(in srgb,var(--studio-accent) 45%,var(--studio-line));}
   .generate {

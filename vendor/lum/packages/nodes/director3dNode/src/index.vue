@@ -296,7 +296,7 @@ nodeTools.register({ name: "readPrevis", description: "读取三维预演场景�
   if (requestId && !pending) throw new Error("请求已取消或过期");
   const visible = pending?.draft ?? (externalBaseline.value ? editorSnapshot.value : currentSnapshot());
   const actorReferences = loadStageOutput(data.value.previsOutput).cast.flatMap(actor => {
-    if (!actor.reference || !visible.scene.objectList.some(item => item.threeJsonId === actor.id && item.objType === "mannequin")) return [];
+    if (!actor.reference || !visible.scene.objectList.some(item => item.threeJsonId === actor.id && (item.objType === "mannequin" || item.stageRole === "character"))) return [];
     const image = terrainReferenceSchema.safeParse({ path: actor.reference.path, mimeType: actor.reference.mimeType, label: actor.reference.name.slice(0,150) });
     if (!image.success) return [];
     return [{ objectId: actor.id, sourceKey: actor.reference.id, kind: "image", entityKind: "character", label: image.data.label, image: { path: image.data.path, mimeType: image.data.mimeType } }];

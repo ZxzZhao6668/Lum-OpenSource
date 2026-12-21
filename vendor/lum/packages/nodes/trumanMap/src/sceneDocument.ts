@@ -179,9 +179,14 @@ export function isPerson(asset: SceneAsset) {
   return asset.shape === "person" || asset.shape === "seatedPerson" || asset.shape === "kneelingPerson" || asset.shape === "riggedPerson";
 }
 
+// 非人替身与人物共用身份和定位色，仍按原模型渲染，不套用人体骨架。
+export function isCastAsset(asset: SceneAsset) {
+  return isPerson(asset) || asset.itemType === "动物" && !!asset.tags?.includes("非人替身");
+}
+
 const castColors = ["#b8433b", "#3f6fb5", "#d29a2e", "#4f8a4a", "#7d54a6", "#2f9aa0", "#e462a2", "#f37a29", "#86c832", "#57baf0"];
 export function nextActorColor(objects: SceneObject[], exceptId?: string) {
-  const used = new Set(objects.filter(item => item.id !== exceptId && isPerson(item.asset)).map(item => item.color.toLowerCase()));
+  const used = new Set(objects.filter(item => item.id !== exceptId && isCastAsset(item.asset)).map(item => item.color.toLowerCase()));
   const available = castColors.find(color => !used.has(color));
   if (available) return available;
   // 常用配色用完后，以奇数为步长遍历 RGB，跳过过暗或接近灰色的衣色。

@@ -13,82 +13,93 @@
         <button v-for="(item, i) in document.shots" :key="item.id" type="button" :class="{ active: item.id === shot.id }"
           :aria-current="item.id === shot.id ? 'step' : undefined" :disabled="busy" @click="selectShot(i)">
           <span><b>镜 {{ String(i + 1).padStart(2, '0') }}</b><small>{{ item.duration }}s</small></span>
+          <span v-if="conflicts.has(item.id)" class="conflict">原图与定版不符</span>
           <span class="excerpt">{{ item.description || item.shotSize }}</span>
         </button>
       </nav>
-      <main class="editingPane">
+      <main ref="editingPane" class="editingPane">
         <div class="shotTitle"><h3>镜 {{ shotIndex + 1 }} · {{ shot.shotSize }}</h3><p>{{ shot.description || '尚未填写镜头描述' }}</p></div>
         <fieldset class="shotSettings" :disabled="busy"><legend>镜头设置</legend>
           <label>场景<select :value="stage.sceneId" @change="switchScene(valueOf($event))"><option v-for="item in draft.scenes" :key="item.id" :value="item.id">{{ item.name }}</option></select></label>
           <button type="button" :disabled="draft.scenes.length >= 300" @click="addScene">＋ 场景</button>
           <label>衔接<select :value="stage.cut ? 'cut' : 'continue'" @change="alter(() => stage!.cut = valueOf($event) === 'cut')"><option value="continue">连续</option><option value="cut">跳切</option></select></label>
-          <label>机位<select :value="stage.camera" @change="alter(() => stage!.camera = valueOf($event) as ShotStage['camera'])"><option v-for="camera in cameras" :key="camera.id" :value="camera.id">{{ camera.name }}</option></select></label>
-          <label>取景中心<select :value="stage.focus" @change="alter(() => stage!.focus = valueOf($event))"><option value="">场景中心</option><option v-for="item in targets" :key="item.id" :value="item.id">{{ item.name }}</option></select></label>
         </fieldset>
-        <blockingViews :tracks="tracks" :scene="scene" :stage="stage" :shot="shot" :time="progress" :actorId="track?.actor.id || ''" :markId="mark?.id || ''"
-          :pointIndex="pointIndex" :disabled="busy" @choose="choose" @beginMove="checkpoint" @move="movePoint" />
-        <div class="playBar">
-          <button type="button" class="playButton" :disabled="busy" @click="togglePlay"><icon-player-pause v-if="playing" :size="16" /><icon-player-play v-else :size="16" />{{ playing ? '暂停' : '播放' }}</button>
-          <input aria-label="当前镜头播放时间" type="range" min="0" max="1" step="0.001" :disabled="busy" :value="progress" @input="scrub" />
-          <span>{{ (progress * shot.duration).toFixed(1) }} / {{ shot.duration }} 秒</span>
-        </div>
-        <fieldset class="entityPanel" :disabled="busy"><legend>场景与人物</legend>
-          <div class="entityRow">
-            <label>场景名称<input :key="scene.id" :value="scene.name" maxlength="80" @change="rename($event, scene!)" /></label>
-            <label>编辑对象<select :value="track?.actor.id || mark?.id || ''" @change="selectEntity(valueOf($event))"><option v-if="!targets.length" value="">未添加</option>
-              <optgroup v-if="scene.actors.length" label="人物"><option v-for="item in scene.actors" :key="item.id" :value="item.id">{{ item.name }}</option></optgroup>
-              <optgroup v-if="scene.marks.length" label="固定地标"><option v-for="item in scene.marks" :key="item.id" :value="item.id">{{ item.name }}</option></optgroup>
-            </select></label>
-            <button type="button" :disabled="scene.actors.length >= 48" @click="addEntity('actor')">＋ 人物</button>
-            <button type="button" :disabled="scene.marks.length >= 48" @click="addEntity('mark')">＋ 地标</button>
+        <blockingDirector :key="shot.id" :shot="shot" :number="shotIndex + 1" :scene="scene" :stage="stage"
+          :assets="document.assets" :frameChoices="frameChoices" :plate="plate" :previous="previousDirecting"
+          :disabled="busy" :readFrame="readFrame" :directory="directory" :model="model" :thinking="thinking"
+          @pause="pause" @change="changeDirecting" />
+        <details class="overhead" :open="playing || !usingImage">
+          <summary>俯视站位与走位<span v-if="usingImage">当前采用原图调度，俯视设置仅作参考</span></summary>
+          <fieldset class="shotSettings" :disabled="busy">
+            <label>机位<select :value="stage.camera" @change="alter(() => stage!.camera = valueOf($event) as ShotStage['camera'])"><option v-for="camera in cameras" :key="camera.id" :value="camera.id">{{ camera.name }}</option></select></label>
+            <label>取景中心<select :value="stage.focus" @change="alter(() => stage!.focus = valueOf($event))"><option value="">场景中心</option><option v-for="item in targets" :key="item.id" :value="item.id">{{ item.name }}</option></select></label>
+          </fieldset>
+          <blockingViews :tracks="tracks" :scene="scene" :stage="stage" :shot="shot" :time="progress" :actorId="track?.actor.id || ''" :markId="mark?.id || ''"
+            :pointIndex="pointIndex" :disabled="busy" @choose="choose" @beginMove="checkpoint" @move="movePoint" />
+          <div class="playBar">
+            <button type="button" class="playButton" :disabled="busy" @click="togglePlay"><icon-player-pause v-if="playing" :size="16" /><icon-player-play v-else :size="16" />{{ playing ? '暂停' : '播放' }}</button>
+            <input aria-label="当前镜头播放时间" type="range" min="0" max="1" step="0.001" :disabled="busy" :value="progress" @input="scrub" />
+            <span>{{ (progress * shot.duration).toFixed(1) }} / {{ shot.duration }} 秒</span>
           </div>
-          <div v-if="track || mark" class="entityRow">
-            <label>{{ mark ? '地标名称' : '人物姓名' }}<input :key="(mark || track?.actor)?.id" :value="(mark || track?.actor)?.name" maxlength="80" @change="rename($event, (mark || track?.actor)!)" /></label>
-            <template v-if="track">
-              <label class="check"><input type="checkbox" :checked="track.actor.locked" @change="setLock" />固定站位</label>
-              <label class="check"><input type="checkbox" :checked="track.route.visible" @change="alter(() => editRoute().visible = checkedOf($event))" />本镜入画</label>
-              <label>朝向<select :value="track.route.facing" @change="alter(() => editRoute().facing = valueOf($event))">
-                <option value="">未指定</option><option v-for="option in facingOptions" :key="option.id" :value="option.id">{{ option.name }}</option>
+          <fieldset class="entityPanel" :disabled="busy"><legend>场景与人物</legend>
+            <div class="entityRow">
+              <label>场景名称<input :key="scene.id" :value="scene.name" maxlength="80" @change="rename($event, scene!)" /></label>
+              <label>编辑对象<select :value="track?.actor.id || mark?.id || ''" @change="selectEntity(valueOf($event))"><option v-if="!targets.length" value="">未添加</option>
+                <optgroup v-if="scene.actors.length" label="人物"><option v-for="item in scene.actors" :key="item.id" :value="item.id">{{ item.name }}</option></optgroup>
+                <optgroup v-if="scene.marks.length" label="固定地标"><option v-for="item in scene.marks" :key="item.id" :value="item.id">{{ item.name }}</option></optgroup>
               </select></label>
-            </template>
+              <button type="button" :disabled="scene.actors.length >= 48" @click="addEntity('actor')">＋ 人物</button>
+              <button type="button" :disabled="scene.marks.length >= 48" @click="addEntity('mark')">＋ 地标</button>
+            </div>
+            <div v-if="track || mark" class="entityRow">
+              <label>{{ mark ? '地标名称' : '人物姓名' }}<input :key="(mark || track?.actor)?.id" :value="(mark || track?.actor)?.name" maxlength="80" @change="rename($event, (mark || track?.actor)!)" /></label>
+              <template v-if="track">
+                <label class="check"><input type="checkbox" :checked="track.actor.locked" @change="setLock" />固定站位</label>
+                <label class="check"><input type="checkbox" :checked="track.route.visible" @change="alter(() => editRoute().visible = checkedOf($event))" />本镜入画</label>
+                <label>朝向<select :value="track.route.facing" @change="alter(() => editRoute().facing = valueOf($event))">
+                  <option value="">未指定</option><option v-for="option in facingOptions" :key="option.id" :value="option.id">{{ option.name }}</option>
+                </select></label>
+              </template>
+            </div>
+            <div v-if="currentPoint" class="entityRow">
+              <label v-if="track && !track.actor.locked">路径点<select v-model.number="pointIndex"><option v-for="(_, i) in track.points" :key="i" :value="i">{{ i === 0 ? '起点' : i === track.points.length - 1 ? '终点' : '拐点 ' + i }}</option></select></label>
+              <span v-else>{{ mark ? '地标位置' : '固定位置' }}</span>
+              <label v-for="axis in axes" :key="axis">{{ axis === 'x' ? 'X' : 'Y' }}<input class="coordinate" type="number" min="0" max="100" step="0.1" :value="currentPoint[axis]" @change="setCoordinate(axis, $event)" /></label>
+              <template v-if="track && !track.actor.locked">
+                <button type="button" :disabled="track.route.via.length >= 16" @click="addVia">＋ 拐点</button>
+                <button v-if="pointIndex > 0 && pointIndex < track.points.length - 1" type="button" @click="removeVia">移除拐点</button>
+                <button v-if="pointIndex === 0 && stage.routes[track.actor.id]?.start" type="button" @click="alter(() => delete editRoute().start)">恢复自动起点</button>
+                <button v-if="pointIndex === track.points.length - 1 && stage.routes[track.actor.id]?.end" type="button" @click="alter(() => delete editRoute().end)">恢复自动终点</button>
+              </template>
+            </div>
+            <p class="hint">拖动俯视图上的起点、终点或拐点可修改路径。连续镜头继承前镜终点。固定人物和地标的位置会影响同场所有镜头。</p>
+          </fieldset>
+          <div class="suggestion">
+            <div><strong>调度依据</strong><p>{{ stage.note || '初始站位和机位由分镜文字推测，请结合实际场景校正。' }}</p></div>
+            <div v-if="suggest" class="suggestActions">
+              <label class="check"><input v-model="useImage" type="checkbox" :disabled="busy" />参考分镜图</label>
+              <button v-if="!analyzing" type="button" :disabled="saving" title="使用所选文本模型分析俯视走位，建议可撤销" @click="analyze">AI 分析俯视走位</button>
+              <button v-else type="button" @click="abortSuggestion">取消分析</button>
+            </div>
           </div>
-          <div v-if="currentPoint" class="entityRow">
-            <label v-if="track && !track.actor.locked">路径点<select v-model.number="pointIndex"><option v-for="(_, i) in track.points" :key="i" :value="i">{{ i === 0 ? '起点' : i === track.points.length - 1 ? '终点' : '拐点 ' + i }}</option></select></label>
-            <span v-else>{{ mark ? '地标位置' : '固定位置' }}</span>
-            <label v-for="axis in axes" :key="axis">{{ axis === 'x' ? 'X' : 'Y' }}<input class="coordinate" type="number" min="0" max="100" step="0.1" :value="currentPoint[axis]" @change="setCoordinate(axis, $event)" /></label>
-            <template v-if="track && !track.actor.locked">
-              <button type="button" :disabled="track.route.via.length >= 16" @click="addVia">＋ 拐点</button>
-              <button v-if="pointIndex > 0 && pointIndex < track.points.length - 1" type="button" @click="removeVia">移除拐点</button>
-              <button v-if="pointIndex === 0 && stage.routes[track.actor.id]?.start" type="button" @click="alter(() => delete editRoute().start)">恢复自动起点</button>
-              <button v-if="pointIndex === track.points.length - 1 && stage.routes[track.actor.id]?.end" type="button" @click="alter(() => delete editRoute().end)">恢复自动终点</button>
-            </template>
-          </div>
-          <p class="hint">拖动俯视图上的起点、终点或拐点可修改路径。连续镜头继承前镜终点。固定人物和地标的位置会影响同场所有镜头。</p>
-        </fieldset>
+          <div v-if="analysisError" class="analysisError" role="alert">{{ analysisError }}</div>
+        </details>
         <fieldset class="frameSettings" :disabled="busy"><legend>本镜参考帧</legend>
           <label v-for="field in frameFields" :key="field">{{ field === 'startFrame' ? '首帧' : '尾帧' }}
             <select :value="stage[field]?.url || ''" @change="setFrame(field, valueOf($event))">
               <option value="">自动（沿用连线或文字）</option>
-              <option v-if="stage[field] && !frameChoices?.some(item => item.url === stage![field]!.url)" :value="stage[field]!.url">{{ stage[field]!.url }}</option>
-              <option v-for="item in frameChoices" :key="item.url" :value="item.url">{{ item.label }}</option>
+              <option v-if="stage[field] && !referenceFrames.has(stage[field]!.url)" :value="stage[field]!.url">{{ stage[field]!.url }}</option>
+              <option v-for="item in referenceFrames.values()" :key="item.url" :value="item.url">{{ item.label }}</option>
             </select>
           </label>
         </fieldset>
-        <div class="suggestion">
-          <div><strong>调度依据</strong><p>{{ stage.note || '初始站位和机位由分镜文字推测，请结合实际场景校正。' }}</p></div>
-          <div v-if="suggest" class="suggestActions">
-            <label class="check"><input v-model="useImage" type="checkbox" :disabled="busy" />参考分镜图</label>
-            <button v-if="!analyzing" type="button" :disabled="saving" title="使用所选文本模型分析本镜，建议可撤销" @click="analyze">AI 分析本镜</button>
-            <button v-else type="button" @click="abortSuggestion">取消分析</button>
-          </div>
-        </div>
-        <div v-if="analysisError" class="analysisError" role="alert">{{ analysisError }}</div>
       </main>
     </div>
     <p v-else>请先在镜头表添加镜头。</p>
     <template #footer>
+      <span v-if="conflicts.size" class="conflict" role="alert">{{ conflicts.size }} 镜原图与定版机位不符，请先移除对应镜头的旧调度。</span>
       <el-button :disabled="saving" @click="close">取消</el-button>
-      <el-button type="primary" :loading="saving" :disabled="!shot || busy" @click="apply">确认并同步</el-button>
+      <el-button type="primary" :loading="saving" :disabled="!shot || busy || !!conflicts.size" @click="apply">确认并同步</el-button>
     </template>
   </el-dialog>
 </template>
@@ -97,13 +108,18 @@
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { ElButton, ElDialog } from "element-plus";
 import { IconArrowBackUp, IconPlayerPause, IconPlayerPlay, IconX } from "@tabler/icons-vue";
+import type { NodeAiModel } from "@lum/nodes-scaffold/nodeAi";
+import type { SceneDirecting } from "@lum/node-shared/sceneDirector";
+import blockingDirector from "./blockingDirector.vue";
 import blockingViews from "./blockingViews.vue";
 import type { ActorRoute, BlockingPlan, Point, ShotStage, StageFrame, StageScene } from "./blockingTypes";
-import type { ShotDocument } from "./shotData";
+import type { Shot, ShotAsset, ShotDocument } from "./shotData";
 import { pointAt, resolveTracks } from "./shotBlocking";
 
 const props = defineProps<{
-  document: ShotDocument; initial: BlockingPlan; saving: boolean; frameChoices?: (StageFrame & { label: string })[];
+  document: ShotDocument; initial: BlockingPlan; saving: boolean; frameChoices?: (StageFrame & { label: string; directing?: SceneDirecting })[];
+  getPlate: (shot: Shot) => { asset: ShotAsset; directing?: SceneDirecting } | undefined;
+  readFrame: (path: string) => Promise<Blob>; directory: () => Promise<string>; model?: NodeAiModel; thinking?: string;
   suggest?: (plan: BlockingPlan, shotId: string, signal: AbortSignal, useImage?: boolean) => Promise<BlockingPlan>;
 }>();
 const emit = defineEmits<{ close: []; apply: [plan: BlockingPlan] }>();
@@ -127,6 +143,25 @@ const busy = computed(() => props.saving || analyzing.value);
 const shot = computed(() => props.document.shots[shotIndex.value]);
 const stage = computed(() => shot.value && draft.value.shots[shot.value.id]);
 const scene = computed(() => draft.value.scenes.find(item => item.id === stage.value?.sceneId));
+const editingPane = ref<HTMLElement>();
+const referenceFrames = computed(() => new Map((props.frameChoices ?? []).map(item => [item.url, item])));
+const plate = computed(() => shot.value && props.getPlate(shot.value));
+const usingImage = computed(() => !!(stage.value?.directing || plate.value?.directing));
+const conflicts = computed(() => {
+  const ids = new Set<string>();
+  for (const item of props.document.shots) {
+    const saved = draft.value.shots[item.id]?.directing;
+    const fixed = saved && props.getPlate(item);
+    if (fixed && saved?.image.path !== fixed.asset.image?.path) ids.add(item.id);
+  }
+  return ids;
+});
+const previousDirecting = computed(() => {
+  const item = props.document.shots[shotIndex.value - 1];
+  if (!item || conflicts.value.has(item.id)) return;
+  const prev = draft.value.shots[item.id];
+  if (prev && prev.sceneId === stage.value?.sceneId) return prev.directing ?? props.getPlate(item)?.directing;
+});
 const targets = computed(() => scene.value ? [...scene.value.actors, ...scene.value.marks] : []);
 const tracks = computed(() => shot.value ? resolveTracks(draft.value, props.document.shots, shot.value.id) : []);
 const track = computed(() => tracks.value.find(item => item.actor.id === selected.value));
@@ -189,6 +224,7 @@ function selectShot(i: number) {
   if (busy.value) return;
   pause();
   shotIndex.value = i;
+  editingPane.value?.scrollTo({ top: 0 });
   progress.value = 0;
   pointIndex.value = 0;
   analysisError.value = "";
@@ -301,8 +337,16 @@ function removeVia() {
   if (!track.value || pointIndex.value <= 0 || pointIndex.value >= track.value.points.length - 1) return;
   alter(() => { editRoute().via.splice(pointIndex.value - 1, 1); pointIndex.value--; });
 }
+function changeDirecting(value?: SceneDirecting) {
+  const current = stage.value;
+  if (!current) return;
+  alter(() => {
+    if (value) current.directing = value;
+    else delete current.directing;
+  });
+}
 function setFrame(field: typeof frameFields[number], url: string) {
-  const frame = props.frameChoices?.find(item => item.url === url);
+  const frame = referenceFrames.value.get(url);
   alter(() => {
     if (frame) stage.value![field] = { url: frame.url, mimeType: frame.mimeType };
     else delete stage.value![field];
@@ -336,7 +380,7 @@ function close() {
   emit("close");
 }
 function apply() {
-  if (busy.value) return;
+  if (busy.value || conflicts.value.size) return;
   pause();
   emit("apply", clone(draft.value));
 }
@@ -344,6 +388,7 @@ onBeforeUnmount(() => { pause(); abortSuggestion(); });
 </script>
 
 <style lang="scss" scoped>
+.conflict { color: var(--el-color-danger); font-size: 12px; margin-right: 8px; }
 .editorHeader {
   display: flex; align-items: center; gap: 6px;
   div { display: flex; align-items: baseline; gap: 12px; margin-right: auto; }
@@ -379,6 +424,11 @@ onBeforeUnmount(() => { pause(); abortSuggestion(); });
   .editingPane {
     overflow: auto; min-width: 0; padding: 0 8px 6px 0;
     > * + * { margin-top: 10px; }
+    .overhead {
+      summary { cursor: pointer; font-weight: 600; font-size: 13px; padding: 5px 0; }
+      summary span { margin-left: 9px; font-weight: 400; font-size: 12px; color: var(--el-text-color-secondary); }
+      > * + * { margin-top: 10px; }
+    }
     .shotTitle { display: flex; align-items: baseline; gap: 10px; h3 { flex: none; } p { overflow-wrap: anywhere; line-height: 1.5; } }
     fieldset {
       min-width: 0; margin-left: 0; margin-right: 0; border: 1px solid var(--el-border-color); border-radius: 5px; padding: 7px 10px 10px;

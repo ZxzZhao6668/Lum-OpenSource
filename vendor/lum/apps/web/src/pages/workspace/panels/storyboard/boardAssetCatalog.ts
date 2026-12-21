@@ -1,5 +1,6 @@
 import type { ShotAsset } from "@lum/node-shot-script/shotData";
 import { validReferenceUses, type ReferenceUses } from "@lum/node-shared/referenceUse";
+import { normalizeDirecting, type SceneDirecting } from "@lum/node-shared/sceneDirector";
 import { cameraLenses, validCameraDirection, type CameraDirection } from "./boardCameraDirection";
 import { isFrameDirecting } from "./boardDirecting";
 import type { BoardAsset, BoardProject, BoardShot } from "./boardProject";
@@ -11,6 +12,8 @@ export const viewLabels = ["正面", "侧面", "背面"] as const;
 export type AssetKind = keyof typeof entryLabels;
 export type AssetTab = typeof assetTabs[number]["kind"];
 export type SheetOrientation = "landscape" | "portrait";
+export type CharacterForm = "auto" | "human" | "nonhuman";
+export const appearancePromptLimit = 2000;
 export type AssetMedia = Pick<BoardAsset, "path" | "mimeType">;
 export type AssetReference = AssetMedia & { label?: string; sourceKey?: string };
 export const giantScaleLabel = "巨物与宏大场景";
@@ -20,6 +23,8 @@ export type SceneScale = { anchors: string };
 export interface CameraCapture {
   source: string;
   box: [number, number, number, number];
+  boxMode?: "auto" | "manual";
+  overviewAspect?: number;
   point: [number, number];
   target: [number, number];
   lens: number;
@@ -30,10 +35,15 @@ export interface CameraCapture {
 export interface AssetRecord {
   id: string; at: string; state: "pending" | "ready" | "failed"; prompt: string;
   image?: AssetMedia; sheet?: AssetMedia; layout?: "characterSheet"; standard?: "whiteStudio"; ids: string[]; message?: string; capture?: CameraCapture;
+  directing?: SceneDirecting;
+  scriptDirecting?: { key: string; stamp: string };
   sceneScale?: SceneScale; sheetOrientation?: SheetOrientation;
 }
 export interface AssetEntry {
   id: string; kind: AssetKind; name: string; prompt: string; records: AssetRecord[];
+  sceneMode?: "empty" | "cast";
+  characterForm?: CharacterForm;
+  appearancePrompt?: string;
   imageModelKey?: string;
   referenceUses?: ReferenceUses;
   parentId?: string; defaultChildId?: string; adopted?: string; reference?: AssetMedia; references?: AssetReference[]; capture?: CameraCapture;
@@ -50,6 +60,32 @@ export function newAssetEntry(kind: AssetKind, name: string, parentId?: string):
     ...(kind === "character" ? { voice: { sex: "男", age: "青年", tone: "自然" } } : {}) };
 }
 export function adoptedRecord(entry?: AssetEntry) { return entry?.records.find(r => r.id === entry.adopted); }
+export function setCameraCapture(entry: AssetEntry, capture: CameraCapture) {
+  const previous = entry.capture?.marked.path;
+  const uses = entry.referenceUses;
+  if (previous && previous !== capture.marked.path && uses?.[previous]) {
+    uses[capture.marked.path] = uses[previous];
+    delete uses[previous];
+  }
+  entry.capture = capture;
+}
+export function recordDirecting(record?: { image?: AssetMedia; directing?: unknown }) {
+  if (!record?.image || !record.directing) return;
+  const plan = normalizeDirecting(record.directing);
+  if (plan && plan.image.path === record.image.path && plan.image.mimeType === record.image.mimeType) return plan;
+}
+// 镜头绑定的是成图版本。切换资产中心的采用图，已有镜头继续用原版本。
+export function directedScenes(shot: BoardShot, catalog: AssetEntry[]) {
+  const bound = new Set(shot.refs);
+  return catalog.flatMap(entry => {
+    if (entry.kind !== "camera" && entry.kind !== "scene") return [];
+    return entry.records.flatMap(record => {
+      const id = record.directing && record.ids.find(value => bound.has(value));
+      const plan = id && recordDirecting(record);
+      return id && plan ? [{ id, name: entry.name, plan }] : [];
+    });
+  });
+}
 export function belongsToCharacterSheet(look: AssetRecord, character: AssetRecord) {
   return character.layout === "characterSheet" && character.state === "ready" && !!character.sheet &&
     (look.sheet ? look.sheet.path === character.sheet.path : !!look.at && look.at === character.at && look.prompt === character.prompt);
@@ -176,6 +212,7 @@ export function prepareScriptAssets(project: BoardProject, imported: ShotAsset[]
       }
       const family = createAssetFamily(source.kind, label);
       entry = family[0]!;
+      if (source.kind === "character" && source.characterForm) entry.characterForm = source.characterForm;
       assetCatalog.push(...family);
       if (!reference) addedCount++;
     }
@@ -256,6 +293,7 @@ export function bindShotAssets(project:BoardProject,shot:BoardShot,ids:string[])
   if(refs.length>64)throw Error("每镜最多可引用 64 个素材");
   for(const edge of ["first","last"] as const)if(ids.includes(shot.frames[edge]))shot.frames[edge]="";
   shot.refs=refs;
+  if (shot.directedAsset && !refs.includes(shot.directedAsset)) delete shot.directedAsset;
 }
 export function assetReferenceName(project:BoardProject,entry:AssetEntry,index:number,wholeLook=false) {
   const parent=project.assetCatalog?.find(e=>e.id===entry.parentId);
@@ -311,6 +349,8 @@ export function validAssetCatalog(value: unknown, assets: Set<string>): boolean 
   const validOrientation = (value: unknown) => value === "portrait" || value === "landscape";
   const coords = (a: unknown, n: number): a is number[] => Array.isArray(a) && a.length === n && a.every(v => Number.isFinite(v) && v >= 0 && v <= 1);
   const capture = (c: unknown) => obj(c) && typeof c.source === "string" && coords(c.box, 4) && c.box[2]! > 0 && c.box[3]! > 0 &&
+    (c.boxMode === undefined || c.boxMode === "auto" || c.boxMode === "manual") &&
+    (c.overviewAspect === undefined || (typeof c.overviewAspect === "number" && Number.isFinite(c.overviewAspect) && c.overviewAspect > 0)) &&
     c.box[0]! + c.box[2]! <= 1.00001 && c.box[1]! + c.box[3]! <= 1.00001 && coords(c.point, 2) && coords(c.target, 2) &&
     cameraLenses.includes(Number(c.lens)) && validCameraDirection(c.direction) &&
     media(c.marked) && (c.crop===undefined || media(c.crop)) && (c.composite===undefined || media(c.composite));
@@ -319,6 +359,9 @@ export function validAssetCatalog(value: unknown, assets: Set<string>): boolean 
     if (!obj(e) || typeof e.id !== "string" || !e.id || keys.has(e.id) || typeof e.kind !== "string" || !Object.hasOwn(entryLabels, e.kind) ||
       typeof e.name !== "string" || typeof e.prompt !== "string" || !Array.isArray(e.records) ||
       (e.imageModelKey !== undefined && typeof e.imageModelKey !== "string") ||
+      (e.sceneMode !== undefined && (!(e.kind === "scene" || e.kind === "camera") || (e.sceneMode !== "empty" && e.sceneMode !== "cast"))) ||
+      (e.characterForm !== undefined && (e.kind !== "character" || (e.characterForm !== "auto" && e.characterForm !== "human" && e.characterForm !== "nonhuman"))) ||
+      (e.appearancePrompt !== undefined && ((e.kind !== "character" && e.kind !== "look") || typeof e.appearancePrompt !== "string" || e.appearancePrompt.length > appearancePromptLimit)) ||
       !validReferenceUses(e.referenceUses) ||
       !sceneScale(e.sceneScale, e.kind) || (e.sheetOrientation !== undefined && (e.kind !== "character" || !validOrientation(e.sheetOrientation))) ||
       (e.reference !== undefined && !media(e.reference)) ||
@@ -333,6 +376,10 @@ export function validAssetCatalog(value: unknown, assets: Set<string>): boolean 
       if (!obj(r) || typeof r.id !== "string" || ids.has(r.id) || typeof r.at !== "string" || typeof r.prompt !== "string" ||
         !Array.isArray(r.ids) || !r.ids.every(id => typeof id === "string" && assets.has(id)) ||
         !["pending","ready","failed"].includes(String(r.state)) || (r.image !== undefined && !media(r.image)) ||
+        (r.directing !== undefined && ((e.kind !== "camera" && e.kind !== "scene") || r.state !== "ready" ||
+          !recordDirecting({ image: r.image as AssetMedia, directing: r.directing }))) ||
+        (r.scriptDirecting !== undefined && (!obj(r.scriptDirecting) || typeof r.scriptDirecting.key !== "string" ||
+          typeof r.scriptDirecting.stamp !== "string")) ||
         (r.sheet !== undefined && !media(r.sheet)) || (r.layout !== undefined && r.layout !== "characterSheet") ||
         (r.sheetOrientation !== undefined && (!validOrientation(r.sheetOrientation) || (e.kind !== "character" && e.kind !== "look"))) ||
         (r.standard !== undefined && r.standard !== "whiteStudio") || (r.state === "ready" && (!r.ids.length || !r.image)) ||

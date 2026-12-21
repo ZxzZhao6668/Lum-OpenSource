@@ -5,6 +5,10 @@
   "type": "module",
   "exports": {
     "./sceneStage": "./src/sceneStage.ts",
+    "./sceneDirector": "./src/sceneDirector.ts",
+    "./sceneDirector.vue": "./src/components/sceneDirector.vue",
+    "./imageDirector.vue": "./src/components/imageDirector.vue",
+    "./useSceneDirector": "./src/useSceneDirector.ts",
     "./mediaUpload": "./src/components/mediaUpload.vue",
     "./mediaPanel": "./src/components/mediaPanel.vue",
     "./mediaUpgrade": "./src/components/mediaUpgrade.vue",

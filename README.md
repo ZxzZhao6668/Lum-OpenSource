@@ -4,7 +4,9 @@ Lum 把剧本写作、分镜和三维白模预演放在同一套创作工具中�
 
 [使用教程](docs/user-guide.md) · [反馈与联系](docs/contact.md) · [设备互联](docs/device-link.md) · [插件投稿](marketplace/README.md) · [画布作品库](canvas-gallery/README.md) · [仓库统计](docs/repository-stats.md)
 
-当前版本为 **1.0.42**。从首页进入画布项目后，在顶部切换工作流、故事板、写作和文档。工作流可将原稿送入脚本节点，再单向导入故事板。导演手册可记录美术风格、人物和场景设定。
+当前版本为 **1.0.49**。从首页进入画布项目后，在顶部切换工作流、故事板、写作和文档。工作流可将原稿送入脚本节点，再单向导入故事板。导演手册可记录美术风格、人物和场景设定。
+
+在 **工作流 → AI 片场 → 选区取景** 中指定摄影机位置和朝向，展开 **预览取景参考** 查看定位图和可用的选区细节图。生成场景后，选中合适的版本再安排角色站位和移动路线。[查看取景步骤](docs/user-guide.md#在-ai-片场取景)
 
 画布 Agent 支持连接已在本机登录的 Codex。切换画布或会话时，未发送的草稿暂存在当前工作区内，刷新或关闭前请保存重要内容。使用白模预演的参考图功能时，请在片场选择支持看图的模型。
 
@@ -14,10 +16,10 @@ Lum 把剧本写作、分镜和三维白模预演放在同一套创作工具中�
 
 ## Windows 安装包
 
-Lum 1.0.42 · Windows x64。可在「设置 → 关于」检查更新。建议先备份重要项目，保存未发送的内容，再升级主程序。新版内置 16 个节点，包含 AI 片场。Windows 安装包未签名，请核对下方 SHA-256。
+Lum 1.0.49 · Windows x64。可在「设置 → 关于」检查更新。建议先备份重要项目，保存未发送的内容，再升级主程序。新版内置 16 个节点，包含 AI 片场。Windows 安装包未签名，请核对下方 SHA-256。
 
-- [下载 1.0.42 安装包（GitHub）](https://github.com/ZxzZhao6668/Lum-OpenSource/releases/download/v1.0.42/Lum-Setup-1.0.42-x64.exe) · [查看版本说明](https://github.com/ZxzZhao6668/Lum-OpenSource/releases/tag/v1.0.42)
-- SHA-256 `38d4d61bcd082806bc6e0f8f51b4f1c778a6a1a1ee9e5a9d30a7442f19b9f505`
+- [下载 1.0.49 安装包（GitHub）](https://github.com/ZxzZhao6668/Lum-OpenSource/releases/download/v1.0.49/Lum-Setup-1.0.49-x64.exe) · [查看版本说明](https://github.com/ZxzZhao6668/Lum-OpenSource/releases/tag/v1.0.49)
+- SHA-256 `b706e2ced254322e81b5a368791094ded36662f65014573c47b8146a1f9980cc`
 
 视频节点支持直接使用 A7W FlashVSR 超分。选中已有视频后即可选择分辨率档位、码率，并查看该档单价。[超分配置与操作说明](docs/flashvsr.md)
 

@@ -21,3 +21,19 @@ export function artPrompt(id?: string) {
   const style = artStyles.find(item => item.id === id);
   return style ? style.name + " · " + style.prompt : "";
 }
+
+// 资产制作只借用色光、材质等风格。场面调度、演员与服化道留给正式分镜。
+export function assetStyleText(text: string) {
+  return text.split(/[，,。；;\n]+/u).map(part => part.trim()).filter(part => part &&
+    !/人物|角色|主角|男女|人群|人像|演员|人影|群演|军阵|军队|士兵|将士|天兵|官兵|人形|脸|眼神|五官|肤|衣|发丝|发束|甲胄|盔甲|金甲|服装|动作|站姿|表情|肢体|面部|长翎|飘带|披风|[＠@]|\b(?:humans?|people|persons?|actors?|army|soldiers?|portraits?|costumes?)\b/iu.test(part)
+  ).join("，");
+}
+
+export const emptyPlateRule = "纯环境空镜，仅绘制场地与固定陈设。前中远景均无人，移除角色、群像、动物及其倒影并补全遮挡处的背景。忽略其他描述与参考图中的表演和站位。不添加文字或标记。";
+
+export function characterViews(form?: "auto" | "human" | "nonhuman") {
+  const shape = form === "human" ? "保持人形比例，正面、侧面、背面全身站姿加面部特写" :
+    form === "nonhuman" ? "非人形，保持原物种或机械结构、肢体数量和自然姿态，禁止拟人化或套用人体骨架。正侧背完整形态加标志性局部特写" :
+      "依据描述保留原物种、结构和自然姿态，非人角色不拟人化。正侧背完整形态加标志性局部特写";
+  return shape + "，同一主体，纯白背景，无文字。";
+}

@@ -28,7 +28,7 @@ export function originalField(line: string) {
 export function mixedAudio(content: string) {
   const dialogues: { value: ShotDialogue; text: string }[] = [];
   const sounds: string[] = [], performance: string[] = [];
-  const speakers = /(?:\d{1,3}[:：]\d\d[:：]\d\d(?:\.\d+)?\s*)?(?:\[?CHR[-_]\d+\]?\s*)?([（(][^()（）\n]{1,160}[）)])?\s*@?([\p{L}\d·]{1,40})\s*([（(][^()（）\n]{1,160}[）)])?\s*[:：]\s*((?:“[^”\n]+”|「[^」\n]+」|"[^"\n]+")(?:[、\s]*(?:“[^”\n]+”|「[^」\n]+」|"[^"\n]+"))*)/giu;
+  const speakers = /(?:\d{1,3}[:：]\d\d[:：]\d\d(?:\.\d+)?\s*)?(?:\[?CHR?[-_]\d+\]?\s*)?([（(][^()（）\n]{1,160}[）)])?\s*@?([\p{L}\d·]{1,40})\s*([（(][^()（）\n]{1,160}[）)])?\s*[:：]\s*((?:“[^”\n]+”|「[^」\n]+」|"[^"\n]+")(?:[、\s]*(?:“[^”\n]+”|「[^」\n]+」|"[^"\n]+"))*)/giu;
   let end = 0;
   for (const match of content.matchAll(speakers)) {
     const sound = content.slice(end, match.index).trim().replace(/^[；;\s]+|[；;\s]+$/g, "");

@@ -33,6 +33,23 @@
             <option value="moving">跟随运镜</option>
           </select>
         </label>
+        <label class="gridModel">生图模型
+          <select :value="draft.imageModel" :disabled="editingBlocked || modelsLoading" :title="imageOptions.label" @change="setImageModel">
+            <option value="auto">{{ modelsLoading ? '正在读取模型…' : defaultImageModel ? '默认 · ' + defaultImageModel.label : '暂无默认图片模型' }}</option>
+            <option v-if="draft.imageModel !== 'auto' && !imageOptions.selected" :value="draft.imageModel" disabled>已选模型不可用，请重选</option>
+            <optgroup v-for="group in imageGroups" :key="group.id" :label="group.label">
+              <option v-for="item in group.models" :key="modelKey(item)" :value="modelKey(item)">{{ group.label }} · {{ item.label }}</option>
+            </optgroup>
+          </select>
+        </label>
+        <label class="gridSize">分辨率
+          <input v-if="imageOptions.customSize" v-model.trim="customSize" maxlength="64" placeholder="模型默认" :disabled="editingBlocked || modelsLoading" />
+          <select v-else v-model="draft.imageSize" :disabled="editingBlocked || modelsLoading || !imageOptions.sizes.length && draft.imageSize === 'auto'">
+            <option value="auto">{{ imageOptions.defaultSize ? '默认（' + imageOptions.defaultSize + '）' : '模型默认' }}</option>
+            <option v-if="imageOptions.invalidSize" :value="draft.imageSize" disabled>请重选分辨率</option>
+            <option v-for="size in imageOptions.sizes" :key="size" :value="size">{{ size }}</option>
+          </select>
+        </label>
         <div class="gridStats">
           <div role="status">
             <span v-if="jobs.size + analyses.size">{{ jobs.size + analyses.size }} 镜处理中 · </span>
@@ -216,6 +233,10 @@
 import { computed, onScopeDispose, reactive, ref, watch } from "vue";
 import { ElButton, ElDialog, ElImageViewer, ElMessage, ElMessageBox } from "element-plus";
 import { IconRefresh } from "@tabler/icons-vue";
+import type { NodeMediaModel } from "@lum/nodes-scaffold/nodeAi";
+import { groupNodeModels } from "@lum/node-shared/groupNodeModels";
+import { modelKey } from "@lum/node-shared/useMediaModels";
+import { gridImageOptions, gridOutputMatches } from "./gridImageSettings";
 import type { Shot } from "./shotData";
 import { frameTime, gridBatchLimit, gridFrames, gridHasContent, gridIntervals, gridShotDuration, gridTransitionLabel, gridViewLabel, normalizeGrid } from "./storyboardGrid";
 import type { GridBeat, GridFrame, GridInterval, GridSettings, GridShotSettings, GridView } from "./storyboardGrid";
@@ -231,10 +252,14 @@ const props = defineProps<{
   busy: boolean;
   allowGenerate: boolean;
   available: Record<string, 'ready' | 'created'>;
-  chain: Record<string, { confirmed?: boolean; linked?: boolean; imagePath?: string; camera?: CameraMode; pending?: boolean; issue?: string }>;
+  chain: Record<string, { confirmed?: boolean; linked?: boolean; imagePath?: string; camera?: CameraMode; pending?: boolean; issue?: string; output?: Record<string, unknown> }>;
   jobs: ReadonlyMap<string, { progress: string; camera: CameraMode; counts?: { completed: number; total: number } }>;
   readFrame: (key: string) => Promise<Blob | undefined>;
   model: string;
+  imageModels: NodeMediaModel[];
+  defaultImageModel?: NodeMediaModel;
+  modelsLoading: boolean;
+  projectRatio: string;
   stale: (shot: Shot) => boolean;
   suggest: (shotId: string, interval: GridInterval | "ai", signal: AbortSignal) => Promise<GridBeat[]>;
 }>();
@@ -263,6 +288,16 @@ function newBeat(time: number, view: GridView = "main"): GridBeat {
 }
 
 const draft = ref(normalizeGrid(props.grid, props.shots));
+const imageGroups = computed(() => groupNodeModels(props.imageModels));
+const imageOptions = computed(() => gridImageOptions(draft.value, props.imageModels, props.defaultImageModel, props.projectRatio));
+const customSize = computed({
+  get: () => draft.value.imageSize === "auto" ? "" : draft.value.imageSize,
+  set(value: string) { draft.value.imageSize = value || "auto"; },
+});
+function setImageModel(event: Event) {
+  draft.value.imageModel = (event.target as HTMLSelectElement).value;
+  if (imageOptions.value.invalidSize || imageOptions.value.customSize) draft.value.imageSize = "auto";
+}
 const continuous = ref(true);
 const camera = ref<CameraMode>("auto");
 const normalized = computed(() => persistedSettings(draft.value));
@@ -369,6 +404,10 @@ watch(saved, (next, previous) => {
   const local = normalized.value;
   if (local.interval === previous.interval) draft.value.interval = next.interval;
   if (local.adaptive === previous.adaptive) draft.value.adaptive = next.adaptive;
+  if (local.imageModel === previous.imageModel && local.imageSize === previous.imageSize) {
+    draft.value.imageModel = next.imageModel;
+    draft.value.imageSize = next.imageSize;
+  }
   for (const { id } of props.shots) {
     const before = JSON.stringify(previous.shots[id]);
     if (JSON.stringify(next.shots[id]) === before || JSON.stringify(local.shots[id]) !== before) continue;
@@ -448,6 +487,8 @@ function goToPage(index: number) {
 
 function frameStatus(frame: GridFrame) {
   const status = props.available[frame.key];
+  const entry = props.chain[frame.key];
+  if (status === "created" && entry?.output && !entry.pending && !gridOutputMatches(imageOptions.value.output, entry.output)) return;
   return status && savedFrames.value.get(frame.key) === JSON.stringify(frame) ? status : undefined;
 }
 
@@ -754,6 +795,9 @@ function save() {
 async function request(selectedFrames: GridFrame[], run: boolean, replace = false, wholeShot = false) {
   if (!selectedFrames.length || !props.allowGenerate || editingBlocked.value) return;
   const grid = normalized.value;
+  if (props.modelsLoading) return ElMessage.info("正在读取图片模型，请稍后重试。");
+  if (!imageOptions.value.selected && (run || grid.imageModel !== "auto")) return ElMessage.warning("请先选择可用的宫格生图模型。");
+  if (imageOptions.value.invalidSize) return ElMessage.warning("所选模型不支持该分辨率，请重新选择。");
   const keys = selectedFrames.map(frame => frame.key);
   const mode = continuous.value ? camera.value : undefined;
   const index = frames.value.findIndex(frame => frame.key === keys[0]);
@@ -761,7 +805,7 @@ async function request(selectedFrames: GridFrame[], run: boolean, replace = fals
   if (mode && (chainBlocked.value || (replace ? keys.length !== 1 : keys.some((key, i) => key !== upcoming.value[i]?.key)))) return;
   const standalone = !!mode && replace && index > linkedCount.value;
   if (run) {
-    const revision = () => JSON.stringify([normalized.value, selectedId.value, mode ? frames.value.map(frame => props.chain[frame.key]) : keys.map(key => props.chain[key])]);
+    const revision = () => JSON.stringify([normalized.value, imageOptions.value.output, selectedId.value, mode ? frames.value.map(frame => props.chain[frame.key]) : keys.map(key => props.chain[key])]);
     const before = revision();
     let title = "确认生成分镜图";
     let action = "开始生成";
@@ -786,7 +830,7 @@ async function request(selectedFrames: GridFrame[], run: boolean, replace = fals
     }
     confirming.value = true;
     try {
-      await ElMessageBox.confirm(`${plan}模型供应商可能按用量扣费。`, title, {
+      await ElMessageBox.confirm(`${plan}将使用「${imageOptions.value.label}」。模型供应商可能按用量扣费。`, title, {
         type: 'warning', confirmButtonText: action, cancelButtonText: '取消',
       });
     } catch {
@@ -823,11 +867,14 @@ async function exportSheets() {
 .gridDialog { color: var(--el-text-color-primary); }
 .gridToolbar { display: flex; gap: 12px 18px; align-items: end; flex-wrap: wrap; padding-bottom: 14px; border-bottom: 1px solid var(--el-border-color-lighter); }
 .gridToolbar label, .cueEditor label { display: flex; flex-direction: column; gap: 5px; min-width: 0; font-size: 12px; }
-.gridToolbar select, .cueEditor input, .cueEditor select, .cueEditor textarea, .cueTabs button {
+.gridToolbar .gridModel { flex: 1 1 190px; max-width: min(290px, 100%); }
+.gridToolbar .gridSize { width: min(124px, 100%); }
+.gridToolbar select { max-width: 100%; text-overflow: ellipsis; }
+.gridToolbar :is(select, input), .cueEditor input, .cueEditor select, .cueEditor textarea, .cueTabs button {
   box-sizing: border-box; min-height: 30px; min-width: 0; padding: 5px 8px; border: 1px solid var(--el-border-color);
   border-radius: 5px; background: var(--el-bg-color); color: var(--el-text-color-primary); font: inherit;
 }
-.gridToolbar select:focus-visible, .cueEditor :is(input, select, textarea):focus-visible, .cueTabs button:focus-visible {
+.gridToolbar :is(select, input):focus-visible, .cueEditor :is(input, select, textarea):focus-visible, .cueTabs button:focus-visible {
   outline: 2px solid var(--el-color-primary); outline-offset: 1px;
 }
 .gridStats { display: grid; gap: 7px; margin-left: auto; padding: 5px 0; font-size: 12px; color: var(--el-text-color-regular); font-variant-numeric: tabular-nums; }

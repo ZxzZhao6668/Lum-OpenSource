@@ -1,3 +1,5 @@
+import type { DirectorAsset, SceneDirecting } from "./sceneDirector";
+
 export type SceneMedia = { path: string; mimeType: string };
 export function isSceneImage(media?: SceneMedia | null): media is SceneMedia {
   return !!media && typeof media.path === "string" && media.path.startsWith("assets/") && !/[:\\?#\u0000-\u001f]/.test(media.path)
@@ -11,6 +13,7 @@ export type SceneShot = {
 };
 export type SceneView = {
   id: string; name: string; version: string; overviewId: string; image: SceneMedia; instruction: string;
+  directing?: SceneDirecting;
   capture?: { point: [number, number]; target: [number, number]; lens: number; box: [number, number, number, number] };
 };
 
@@ -21,6 +24,7 @@ export type SceneStage = {
   mode: "normal" | "precise";
   ratio?: string;
   shots: SceneShot[];
+  cast?: DirectorAsset[];
   project?: unknown;
   overview?: SceneMedia;
   overviewId?: string;

@@ -1,7 +1,7 @@
 import { BackSide, Color, DoubleSide, FrontSide, Line, Mesh, MeshBasicMaterial, MeshStandardMaterial, Points, SphereGeometry, Vector3, WebGLRenderTarget } from "three";
 import type { Material, Object3D, PerspectiveCamera, Scene, WebGLRenderer } from "three";
 import { getFilmSize } from "./cameraDocument";
-import { isPerson, type SceneObject } from "./sceneDocument";
+import { isCastAsset, type SceneObject } from "./sceneDocument";
 
 type CastPoint = Pick<SceneObject, "id" | "name" | "color"> & { x: number; y: number };
 export type ShotCastMember = CastPoint & { start: number; end: number };
@@ -9,7 +9,7 @@ export type ShotCastMember = CastPoint & { start: number; end: number };
 // 在白模帧的机位和演绎姿态还原前画一张编号图。每个人偶一个编号，布景写黑色并参与深度测试。
 // ACT: 长边 384 像素，至少露出 3 个采样像素才计入，极远的群演和只露一丝的边缘会略过。
 export function createShotCastSampler(renderer: WebGLRenderer, scene: Scene, records: Iterable<{ object: SceneObject; group: Object3D }>, aspect: number) {
-  const people = Array.from(records).filter(({ object }) => object.visible && isPerson(object.asset));
+  const people = Array.from(records).filter(({ object }) => object.visible && isCastAsset(object.asset));
   if (!people.length) return;
   const { width, height } = getFilmSize(384, aspect);
   const target = new WebGLRenderTarget(width, height);
@@ -56,6 +56,7 @@ export function createShotCastSampler(renderer: WebGLRenderer, scene: Scene, rec
   function sample(camera: PerspectiveCamera): CastPoint[] {
     const previous = renderer.getRenderTarget(), background = scene.background;
     try {
+      for (const actor of actors) actor.head.setFromMatrixPosition(actor.group.matrixWorld);
       paint(scene);
       scene.background = black;
       renderer.setRenderTarget(target);

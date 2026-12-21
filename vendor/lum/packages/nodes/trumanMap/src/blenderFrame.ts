@@ -1,7 +1,7 @@
 import { isStageMesh, stageMeshLimits, type StageMesh, type StageMeshPart } from "@lum/node-shared/stageMesh";
 import { Box3, Color, Euler, InstancedMesh, Matrix4, Mesh, Quaternion, SkinnedMesh, Vector3, type Object3D } from "three";
 import { getAssetItemType } from "./assetMetadata";
-import type { EditorView, SceneObject, Vector3Value } from "./sceneDocument";
+import { isCastAsset, type EditorView, type SceneObject, type Vector3Value } from "./sceneDocument";
 import { isPersonShape } from "./stageDirector";
 
 function vector({ x, y, z }: Vector3Value) {
@@ -212,7 +212,8 @@ export function createBlenderFrame(objects: SceneObject[], getGroup: (id: string
       const pose = actorPose(group, position, object.asset.shape);
       return { ...common, ...transform, stageRole: "character", objType: "mannequin", geometry: {}, position: vector(position), pose };
     }
-    const stageRole = ["建筑", "构件", "植物", "岩石"].includes(kind) ? "environment" : "prop";
+    const stageRole = isCastAsset(object.asset) ? "character" : ["建筑", "构件", "植物", "岩石"].includes(kind) ? "environment" : "prop";
+    if (stageRole === "character") actors++;
     const mesh = copyMesh(group, remaining, object.color);
     if (mesh.parts.length) {
       if (mesh.reason) warnings.push(`「${common.name}」部分细节已简化（${mesh.reason}）`);
@@ -232,7 +233,7 @@ export function createBlenderFrame(objects: SceneObject[], getGroup: (id: string
   const { camera, controls } = cameraView(view);
   const cast = visible.flatMap((source, index) => {
     const target = objectList[index]!;
-    return target.objType === "mannequin" && source.actorBinding
+    return target.stageRole === "character" && source.actorBinding
       ? [{ id: target.threeJsonId, reference: { ...source.actorBinding } }] : [];
   });
   const sceneConfig = { scene: { background: "#e8edef" }, camera, controls, lights: [
@@ -247,15 +248,25 @@ export function createBlenderFrame(objects: SceneObject[], getGroup: (id: string
     triangles: stageMeshLimits.scene.triangles - remaining.triangles, warnings };
 }
 
-export type BlenderFrame = ReturnType<typeof createBlenderFrame> & { width: number; height: number; mist: boolean };
+export type BlenderFrame = ReturnType<typeof createBlenderFrame> & { width: number; height: number; mist: boolean; cameraTimes?: number[] };
+
+// 在容量内保留手动标记时刻，其余样本仍按原采样率补齐。
+function sampleTimes(times: number[], anchors: number[], limit: number) {
+  if (!anchors.length) return times.length <= limit ? times : Array.from({ length: limit }, (_, i) => times[Math.round(i * (times.length - 1) / (limit - 1))]!);
+  const required = [...new Set([times[0]!, ...anchors, times.at(-1)!])].sort((a, b) => a - b);
+  const pool = required.length >= limit ? required : times.filter(time => !required.includes(time));
+  const count = Math.min(pool.length, required.length >= limit ? limit : limit - required.length);
+  const selected = Array.from({ length: count }, (_, i) => pool[count === 1 ? Math.floor(pool.length / 2) : Math.round(i * (pool.length - 1) / (count - 1))]!);
+  return required.length >= limit ? selected : [...required, ...selected].sort((a, b) => a - b);
+}
 
 // 一条连续运镜对应一个机位和一个剪辑段，避免旧版导入逻辑把每个取样点当作独立机位。
 export function blenderSnapshot(frame: BlenderFrame) {
   const snapshot = frame.modelSnapshot;
   if (!frame.wholeShot) return snapshot;
   const plan = snapshot.plans[0]!, frames = plan.cameraFrames;
-  const count = Math.min(60, frames.length);
-  const keyframes = Array.from({ length: count }, (_, i) => frames[Math.round(i * (frames.length - 1) / (count - 1))]!);
+  const times = new Set(sampleTimes(frames.map(key => key.time), frame.cameraTimes ?? [], 60));
+  const keyframes = frames.filter(key => times.has(key.time));
   const cameraId = crypto.randomUUID();
   const state = {
     version: 1, cameras: [{ id: cameraId, name: plan.name, view: frames[0]!.view, keyframes }],
@@ -267,7 +278,7 @@ export function blenderSnapshot(frame: BlenderFrame) {
 // 只在首帧复制网格。后续取样使用实际演绎人偶，动画与手工编辑共用同一套 Blender 预演轨道。
 export async function animateBlenderFrame(
   frame: BlenderFrame, objects: SceneObject[], getGroup: (id: string) => Object3D | undefined,
-  duration: number, sample: (seconds: number) => EditorView,
+  duration: number, sample: (seconds: number) => EditorView, anchors: number[] = [],
 ) {
   const plan = frame.modelSnapshot.plans[0]!;
   const visible = objects.filter(object => object.visible);
@@ -281,9 +292,14 @@ export async function animateBlenderFrame(
   }
   plan.duration = duration;
   plan.cameraFrames = [];
-  for (let i = 0; i <= keys; i++) {
+  const regular = Array.from({ length: keys + 1 }, (_, i) => i === keys ? duration : duration * i / keys);
+  const marked = [...anchors, ...(frame.cameraTimes ?? [])];
+  const times = sampleTimes(regular, marked, 120);
+  if (marked.some(time => !times.includes(time))) frame.warnings.push("走位和取景时刻超过 120 帧，已按时间抽样");
+  frame.cameraTimes = frame.cameraTimes?.filter(time => times.includes(time));
+  if ((frame.cameraTimes?.length ?? 0) > 60) frame.warnings.push("取景中心超过 60 帧，机位编辑器将按时间抽样");
+  for (const [i, time] of times.entries()) {
     if (i && i % 8 === 0) await new Promise<void>(resolve => setTimeout(resolve, 0));
-    const time = i === keys ? duration : duration * i / keys;
     const view = cameraView(sample(time));
     plan.cameraFrames.push({ time, view, easing: "linear" });
     frame.modelSnapshot.scene.objectList.forEach((target, index) => {
@@ -304,13 +320,15 @@ export async function animateBlenderFrame(
   const changed = (a?: Vector3Value, b?: Vector3Value) => a && b && Math.max(Math.abs(a.x-b.x), Math.abs(a.y-b.y), Math.abs(a.z-b.z)) > .00001;
   for (const track of tracks.values()) {
     const first = track.frames[0]!;
-    if (track.frames.length !== keys + 1) throw new Error("人物骨架在镜头中发生变化，请分段复制");
+    if (track.frames.length !== times.length) throw new Error("人物骨架在镜头中发生变化，请分段复制");
     if (track.frames.some(key => changed(first.position, key.position) || changed(first.rotation, key.rotation) || changed(first.scale, key.scale))) plan.tracks.push(track);
   }
   if (plan.tracks.length > 200) throw new Error("动作轨道超过 200 条，请隐藏次要演员后重试");
   const limit = Math.floor(12000 / plan.tracks.length);
-  if (keys + 1 > limit) for (const track of plan.tracks) {
-    track.frames = Array.from({ length: limit }, (_, index) => track.frames[Math.round(index * keys / (limit - 1))]!);
+  if (times.length > limit) {
+    const keep = new Set(sampleTimes(times, anchors.filter(time => times.includes(time)), limit));
+    if (anchors.some(time => !keep.has(time))) frame.warnings.push("整镜动作超过总帧数限制，已减少走位采样");
+    for (const track of plan.tracks) track.frames = track.frames.filter(key => keep.has(key.time));
   }
   frame.wholeShot = true;
   return frame;

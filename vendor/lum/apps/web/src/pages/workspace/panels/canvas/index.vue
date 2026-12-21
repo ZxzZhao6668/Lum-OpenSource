@@ -220,6 +220,9 @@ import { finishGroupDrag, fitGroupBounds, getSelectionTree } from "./selectionNo
 import type { NodeOutput } from "@lum/nodes-scaffold/values";
 import type { WritingScriptContext } from "@lum/node-shot-script/shotData";
 import type { WritingSyncHandler, WritingSyncSummary } from "@lum/node-shot-script/writingSync";
+import type { AssetPicture, AssetSource, RegisterAssetHandler, ScriptAssetHandler, PlaceAssetImages } from "@lum/node-shot-script/assetTransfer";
+import { checkAssetPictures } from "../storyboard/boardAssetTransfer";
+import { placeAssetNodes } from "@lum/node-shot-script/assetNodes";
 import { validateConnection, type NodeConnectionFeedback, type NodeHandle } from "@lum/nodes-scaffold/connection";
 import { assertNodesRemovable, setNodeRemovalGuard, useNodeEvent } from "@lum/nodes-scaffold/nodeEvent";
 import { enhancementOccupiesSlot, enhancementPlanHasDependents } from "@lum/node-shared/videoEnhancement";
@@ -1017,11 +1020,73 @@ async function adoptBoardVideo(
     }
   });
 }
+const scriptAssetHandlers = new Map<string, ScriptAssetHandler>();
+provide<RegisterAssetHandler>("registerScriptAssetHandler", (nodeId, handler) => {
+  scriptAssetHandlers.set(nodeId, handler);
+  return () => { if (scriptAssetHandlers.get(nodeId) === handler) scriptAssetHandlers.delete(nodeId); };
+});
+
+let placingAssets = false;
+async function placeImages(images: AssetPicture[], title: string, verifyTarget: () => void, ownerId?: string) {
+  const directory = project.value?.directory, path = canvasId.value, signal = canvasController.signal;
+  const owner = ownerId ? findNode(ownerId) : undefined;
+  if (!directory || !path || /^virtualStages\//i.test(path)) throw Error("请先打开普通工作流画布。");
+  if (placingAssets) throw Error("正在放入资产图，请稍后重试。");
+  const check = () => {
+    signal.throwIfAborted();
+    verifyTarget();
+    if (project.value?.directory !== directory || canvasId.value !== path || savePaused || !canvasReady.value ||
+      ownerId && (!owner || owner.type !== "remote-shotScriptNode" || findNode(ownerId) !== owner)) {
+      throw Error("画布或脚本已切换，请返回原画布核对。");
+    }
+    if (!availableNodes.value.some(item => item.type === "remote-imageNode")) throw Error("请先启用基础图片节点。");
+  };
+  check();
+  placingAssets = true;
+  try {
+    const checked = await checkAssetPictures(directory, images, signal);
+    check();
+    await flushCanvasSave();
+    check();
+    let result: ReturnType<typeof placeAssetNodes>;
+    await canvasHistory.batch(async () => {
+      result = placeAssetNodes(flow, checked, title, owner);
+      if (!result.added) return;
+      await nextTick();
+      await waitForControlValue(() => canvasReady.value ? true : undefined, AbortSignal.any([signal, AbortSignal.timeout(60000)]));
+      check();
+      await flushCanvasSave();
+      check();
+    });
+    return result!;
+  } finally { placingAssets = false; }
+}
+provide<PlaceAssetImages>("placeScriptAssetImages", (images, ownerId, title) => placeImages(images, title, () => {
+  if (!props.active) throw Error("请返回脚本所在画布后重试。");
+}, ownerId));
+
+async function receiveBoardAssets(source: AssetSource, scriptId: string | undefined, verifyTarget: () => void) {
+  if (!scriptId) {
+    const { nodes, added, skipped } = await placeImages(source.images, source.title, verifyTarget);
+    if (!nodes.size) throw Error("没有可用的资产图，请检查原图是否已移动或删除。");
+    return "新增 " + added + " 张，已有 " + (nodes.size - added) + " 张" + (skipped ? "，失效 " + skipped + " 张" : "");
+  }
+  const handler = scriptAssetHandlers.get(scriptId);
+  const directory = project.value?.directory, signal = canvasController.signal;
+  if (!directory || !handler || !canvasReady.value || savePaused) throw Error("请先检查脚本插件版本，等待脚本加载完成。");
+  const images = await checkAssetPictures(directory, source.images, signal);
+  verifyTarget();
+  if (scriptAssetHandlers.get(scriptId) !== handler || findNode(scriptId)?.type !== "remote-shotScriptNode" || savePaused) {
+    throw Error("脚本已变化，请重新选择。");
+  }
+  return handler(images, signal);
+}
+
 async function addStageOutput(output:VirtualStageOutput, prepare?: () => Promise<void>) {
   validateVirtualStageOutput(output);
   return addMediaOutput(output, prepare);
 }
-async function addMediaOutput(output: { kind: "image" | "video"; label: string; url: string; mimeType: string; boardRetake?: import("./canvasFiles").BoardRetake }, prepare?: () => Promise<void>) {
+async function addMediaOutput(output: { kind: "image" | "video"; label: string; url: string; mimeType: string; boardAssetImage?: boolean; boardRetake?: import("./canvasFiles").BoardRetake }, prepare?: () => Promise<void>) {
   if(!canvasReady.value || savePaused)throw new Error("目标画布尚未就绪，请稍后重新导出");
   const type=`remote-${output.kind}Node`;
   if(!availableNodes.value.some(node=>node.type===type))throw new Error("请先启用基础图片/视频节点");
@@ -1034,7 +1099,7 @@ async function addMediaOutput(output: { kind: "image" | "video"; label: string; 
     await prepare?.();
     signal.throwIfAborted();
     if (project.value?.directory !== directory || canvasId.value !== target) throw new Error("目标画布已切换，请重新导出");
-    addNodes({id,type,position:{x,y:80},data:{label:output.label,...(output.boardRetake ? {boardRetake:output.boardRetake} : {}),outputs:{[output.kind]:{dataType:output.kind.toUpperCase(),value:{url:output.url,mimeType:output.mimeType}}}}});
+    addNodes({id,type,position:{x,y:80},data:{label:output.label,...(output.boardAssetImage ? {boardAssetImage:true} : {}),...(output.boardRetake ? {boardRetake:output.boardRetake} : {}),outputs:{[output.kind]:{dataType:output.kind.toUpperCase(),value:{url:output.url,mimeType:output.mimeType}}}}});
     await nextTick();await waitForControlValue(()=>canvasReady.value?true:undefined,AbortSignal.any([signal,AbortSignal.timeout(60000)]));
     if(project.value?.directory!==directory || canvasId.value!==target)throw new Error("画布已切换，输出节点保留在原目标画布");
     await flushCanvasSave();
@@ -1144,7 +1209,7 @@ async function verifySceneImage(request: {groupId: string; nodeId: string}, read
   return { ...context, ...source, fingerprint, ...(readMedia ? {blob:new Blob([bytes])} : {}) };
 }
 
-defineExpose({ adoptBoardVideo, captureGallery, openScriptSetup, adoptionContext, verifyAdoption, verifySceneImage, canvasId, canvasReady, getCanvasContext, importWritingMaterials, importStorySources, closePrevisEditors, addStageOutput, addMediaOutput, addNodeAtPointer, readDocumentNode, saveDocumentNode, mountDocumentNode, observeDocumentNode, prepareCanvasDelete, flushSave: flushCanvasSave, cancelSave: cancelCanvasSave,
+defineExpose({ receiveBoardAssets, adoptBoardVideo, captureGallery, openScriptSetup, adoptionContext, verifyAdoption, verifySceneImage, canvasId, canvasReady, getCanvasContext, importWritingMaterials, importStorySources, closePrevisEditors, addStageOutput, addMediaOutput, addNodeAtPointer, readDocumentNode, saveDocumentNode, mountDocumentNode, observeDocumentNode, prepareCanvasDelete, flushSave: flushCanvasSave, cancelSave: cancelCanvasSave,
   addLibtvImport, sendWritingChapter, writingScriptId,
   openNodeSearch: () => nodeSearchRef.value?.open(),
   focusRelations,

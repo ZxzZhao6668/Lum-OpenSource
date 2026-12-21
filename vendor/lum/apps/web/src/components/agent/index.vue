@@ -24,6 +24,7 @@
       v-show="item.key === conversationKey"
       :key="item.key"
       :ref="instance => setConversationRef(item, instance)"
+      :currentConversation="item.key === conversationKey && (!suspended || !!codexCanvasId)"
       :active="visible && item.key === conversationKey"
       :initialSession="item.session"
       :initialModel="item.initialModel"

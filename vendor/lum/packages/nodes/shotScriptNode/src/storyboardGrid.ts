@@ -1,3 +1,4 @@
+import { directionPrompt, retimeDirecting, type SceneDirecting } from "@lum/node-shared/sceneDirector";
 import type { BlockingPlan } from "./blockingTypes";
 import { pointAt, projectPoint, resolveTracks } from "./shotBlocking";
 import { originalShotMaxDuration, type Shot } from "./shotData";
@@ -20,7 +21,13 @@ export type GridBeat = {
 };
 
 export type GridShotSettings = { interval?: GridInterval; timing?: "segments"; analysisSource?: string; beats: GridBeat[] };
-export type GridSettings = { interval: GridInterval; adaptive?: true; shots: Record<string, GridShotSettings> };
+export type GridSettings = {
+  interval: GridInterval;
+  adaptive?: true;
+  imageModel: string;
+  imageSize: string;
+  shots: Record<string, GridShotSettings>;
+};
 
 export type GridFrame = Omit<GridBeat, "time" | "transition"> & {
   key: string;
@@ -102,7 +109,13 @@ export function normalizeGrid(value: unknown, shots: readonly Shot[]): GridSetti
       beats,
     };
   }
-  return { interval: gridInterval(raw.interval) ?? defaultInterval, ...(raw.adaptive === true && { adaptive: true }), shots: settings };
+  return {
+    interval: gridInterval(raw.interval) ?? defaultInterval,
+    ...(raw.adaptive === true && { adaptive: true }),
+    imageModel: cleanText(raw.imageModel, 1024) || "auto",
+    imageSize: cleanText(raw.imageSize, 128) || "auto",
+    shots: settings,
+  };
 }
 
 export function gridHasContent(shot: Shot, grid: GridSettings): boolean {
@@ -179,10 +192,12 @@ export function gridVideoTimeline(frames: GridFrame[]): string {
 }
 
 export function gridFrameBlocking(
-  plan: BlockingPlan | undefined, shots: readonly Shot[], shot: Shot, frame: GridFrame,
+  plan: BlockingPlan | undefined, shots: readonly Shot[], shot: Shot, frame: GridFrame, source?: SceneDirecting,
 ): string {
   const angleNote = frame.view === "main" ? "" : shotReverseShot;
   const stage = plan && Object.hasOwn(plan.shots, shot.id) ? plan.shots[shot.id] : undefined;
+  const layout = source ?? stage?.directing;
+  if (layout) return [directionPrompt(retimeDirecting(layout, shot.duration), frame.from), angleNote].filter(Boolean).join("\n");
   const scene = stage && plan?.scenes.find(scene => scene.id === stage.sceneId);
   if (!plan || !stage || !scene) return angleNote;
 

@@ -10,7 +10,7 @@
       </template>
       <el-form class="modelOptions" labelPosition="top" @submit.prevent>
         <el-form-item label="模型">
-          <el-select :modelValue="selected ? modelValue : ''" filterable :disabled="disabled" :teleported="false" :loading="loading" placeholder="选择模型" aria-label="选择模型" :noDataText="loading ? '读取模型…' : '请先在 Lum 设置中添加文本模型'" @update:modelValue="select">
+          <el-select :modelValue="selected ? modelValue : ''" filterable :disabled="disabled" :teleported="false" popperClass="sceneModelList" :loading="loading" placeholder="选择模型" aria-label="选择模型" :noDataText="loading ? '读取模型…' : '请先在 Lum 设置中添加文本模型'" @update:modelValue="select">
             <el-option-group v-for="group in groups" :key="group.id" :label="group.label">
               <el-option v-for="model in group.models" :key="model.key" :label="model.label" :value="model.key">
                 <modelLabel :label="model.label" :providerId="model.providerId" :modelId="model.modelId" />
@@ -51,7 +51,11 @@ const thinking = defineModel<ThinkingLevel | "">("thinking", { default: "" });
 const visible = ref(false);
 const radioName = useId();
 const labels: Record<ThinkingLevel, string> = { off: "关闭", minimal: "最小", low: "低", medium: "中", high: "高", xhigh: "极高", max: "最高" };
-const keyed = computed(() => props.models.map(model => ({ ...model, key: JSON.stringify([model.providerId, model.modelId]) })));
+const keyed = computed(() => props.models.map(model => ({
+  ...model,
+  key: JSON.stringify([model.providerId, model.modelId]),
+  label: model.providerId === "lum-codex" && !/codex/i.test(model.label) ? `Codex · ${model.label}` : model.label,
+})));
 const selected = computed(() => keyed.value.find(model => model.key === modelValue.value));
 const groups = computed(() => {
   const map = new Map<string, { id: string; label: string; models: typeof keyed.value }>();
@@ -60,7 +64,7 @@ const groups = computed(() => {
     if (group) group.models.push(model);
     else map.set(model.providerId, { id: model.providerId, label: model.providerLabel || model.providerId, models: [model] });
   }
-  return [...map.values()];
+  return [...map.values()].sort((a, b) => Number(b.id === "lum-codex") - Number(a.id === "lum-codex"));
 });
 const levels = computed(() => (selected.value?.reasoningLevels ?? []).filter((level): level is ThinkingLevel => Object.hasOwn(labels, level)));
 const options = computed(() => [{ label: "默认", value: "" as ThinkingLevel | "" }, ...levels.value.map(value => ({ label: labels[value], value }))]);
@@ -101,6 +105,12 @@ defineExpose({ open });
     .officialTag { display: none; }
     .dot, .reasoningLabel { flex-shrink: 0; color: var(--el-text-color-secondary); }
   }
+}
+
+// 嵌套的玻璃浮层无法再次模糊底下的场景标签，模型菜单单独使用主题实色。
+html[data-lum-theme] body .el-popper.is-light:is(.agentModelPopover, .sceneModelList) {
+  background: var(--lum-surface);
+  backdrop-filter: none;
 }
 
 .agentModelPopover {

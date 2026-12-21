@@ -11,7 +11,13 @@
     <div class="targetBar">
       <icon-file-text :size="15" aria-hidden="true" />
       <strong :title="targetLabel">{{ targetLabel }}</strong>
-      <span>{{ sourceLabel }}</span>
+      <select v-if="mode === '对话' && session.text.trim() && !hasSelection && !busy && preview === null" class="scopePicker"
+        :value="session.wholeDraft ? 'whole' : 'local'" aria-label="改稿范围" @change="session.wholeDraft = ($event.target as HTMLSelectElement).value === 'whole'">
+        <option value="local">局部修改</option>
+        <option value="whole">全文改写</option>
+      </select>
+      <span v-else>{{ sourceLabel }}</span>
+      <button v-if="hasSelection && !busy && preview === null" type="button" @click="emit('clearRange')">取消选段</button>
       <button v-if="busy && !following" type="button" @click="scrollToEnd">回到最新</button>
     </div>
     <template v-if="preview === null">
@@ -20,7 +26,7 @@
           <strong>本集正文</strong>
           <span v-if="scriptReady">{{ scriptLength.toLocaleString() }} 字</span>
           <button type="button" :disabled="!canConvert" :title="conversionHint" @click="generate(undefined, true)">
-            <icon-movie :size="15" />{{ session.text.trim() ? '重新转换' : '生成拍摄剧本' }}
+            <icon-movie :size="15" />{{ session.text.trim() ? '重新转换整集' : '生成拍摄剧本' }}
           </button>
         </div>
         <small>{{ conversionHint }}</small>
@@ -56,7 +62,8 @@
           </template>
           <p v-else-if="turn.discussion">{{ turn.discussion }}</p>
           <details v-if="turn.draft" class="pastDraft">
-            <summary>编剧稿 · {{ turn.draft.length.toLocaleString() }} 字</summary>
+            <summary>{{ turn.quote ? '局部改稿' : '编剧稿' }} · {{ turn.draft.length.toLocaleString() }} 字</summary>
+            <p v-if="turn.quote">原文 · {{ turn.quote }}</p>
             <p>{{ turn.draft }}</p>
           </details>
           <div class="turnActions">
@@ -64,7 +71,7 @@
               <icon-copy :size="14" />复制{{ turn.draft ? '稿件' : '' }}
             </button>
             <button v-if="!turn.directions" type="button" :disabled="locked || busy || stale"
-              title="预览对照后再决定是否采用" @click="review(turn.draft || turn.discussion)">
+              title="预览对照后再决定是否采用" @click="review(turn.draft || turn.discussion, turn.quote)">
               <icon-pencil :size="14" />转为预览
             </button>
           </div>
@@ -146,7 +153,8 @@
     </template>
     <div v-else class="comparison">
       <div class="previewHeader">
-        <strong>{{ mode === "对话" ? "编剧稿" : mode }}预览</strong>
+        <strong>{{ hasSelection ? "局部修改" : mode === "对话" ? "编剧稿" : mode }}预览</strong>
+        <button v-if="hasSelection && !stale" type="button" @click="emit('locate', { start, end })">定位原文</button>
         <button type="button" @click="copy(preview)"><icon-copy :size="15" />复制</button>
       </div>
       <div v-if="session.variants?.length" class="variants" role="group" aria-label="切换改写方案">
@@ -156,7 +164,8 @@
       </div>
       <details v-if="source" class="original" open>
         <summary>原稿 · {{ sourceLabel }}</summary>
-        <p>{{ source }}</p>
+        <p v-if="hasSelection"><span>{{ session.text.slice(Math.max(0, start - 45), start) }}</span><mark>{{ source }}</mark><span>{{ session.text.slice(end, end + 45) }}</span></p>
+        <p v-else>{{ source }}</p>
       </details>
       <label class="revision">
         <span>修改稿 · 可编辑</span>
@@ -186,7 +195,7 @@ import {
 } from "@tabler/icons-vue";
 import type { NodeAiModel, useNodeAi } from "@lum/nodes-scaffold/nodeAi";
 import { thinkingLevelLabels, useTextModel } from "@lum/node-shared/useTextModel";
-import { actions, conversionMode, directionRequest, discussionOnly, preserveSpacing, readReply, recentTurns, visibleReply, writingSystem, type ChatTurn, type WritingRecovery, type WritingSession, type WritingStage } from "./writingAi";
+import { actions, conversionMode, directionRequest, discussionOnly, localChat, manuscriptOffset, preserveSpacing, readReply, recentTurns, visibleReply, writingSystem, type ChatTurn, type WritingRecovery, type WritingSession, type WritingStage } from "./writingAi";
 
 export type { WritingSession, WritingMode, WritingStage } from "./writingAi";
 
@@ -197,7 +206,10 @@ const props = defineProps<{
   onChat?: (turn: ChatTurn & { key: string }) => void;
   onRecovery?: (key: string, id: string, data?: WritingRecovery) => void;
 }>();
-const emit = defineEmits<{ apply: [change: { start: number; end: number; text: string }]; close: [] }>();
+const emit = defineEmits<{
+  apply: [change: { start: number; end: number; text: string }];
+  locate: [range: { start: number; end: number }]; clearRange: []; close: [];
+}>();
 
 // 每个创作目标保留独立会话。切换目标后，后台响应仍归发起者。
 const session = props.session;
@@ -216,7 +228,8 @@ const hasSelection = computed(() => mode.value !== conversionMode && session.end
 const start = computed(() => hasSelection.value ? session.start : 0);
 const end = computed(() => hasSelection.value ? session.end : session.text.length);
 const source = computed(() => session.text.slice(start.value, end.value));
-const sourceLabel = computed(() => hasSelection.value ? "选段 · " + source.value.length.toLocaleString() + " 字" : "全文");
+const locating = computed(() => localChat(session) && !hasSelection.value);
+const sourceLabel = computed(() => hasSelection.value ? "选段 · " + source.value.length.toLocaleString() + " 字" : locating.value ? "局部修改" : "全文");
 const busy = computed(() => !!session.task);
 const confirmingRecovery = ref(false);
 const { models, loading, selected, choose, reasoningLevels, thinkingLevel, chooseThinking } = useTextModel(config, busy);
@@ -233,8 +246,9 @@ const canWrite = computed(() => mode.value === conversionMode ? scriptReady.valu
 const readyToSend = computed(() => preview.value === null && !busy.value && !confirmingRecovery.value &&
   !!selected.value && !loading.value && !props.locked && !props.stale);
 const canSubmit = computed(() => canWrite.value && readyToSend.value);
-const canConvert = computed(() => readyToSend.value && scriptReady.value && !chosen.value.length);
+const canConvert = computed(() => readyToSend.value && scriptReady.value && !chosen.value.length && !hasSelection.value);
 const conversionHint = computed(() => !scriptReady.value ? "请先在「正文剧本」写好本集正文。"
+  : hasSelection.value ? "在下方输入要求，只改选段。取消选段后可转换整集。"
   : !selected.value ? "请在下方选择语言模型，再生成拍摄剧本。"
   : chosen.value.length ? "请先发送或清空已选方向。"
   : "转换整集正文，可在下方补充要求。先预览，采用后只更新拍摄剧本。");
@@ -250,10 +264,13 @@ const append = computed(() => mode.value === "续写" || mode.value === "对话"
 const applyLabel = computed(() => mode.value === conversionMode ? "采用拍摄剧本" : !source.value ? "写入稿件"
   : append.value ? (hasSelection.value ? "插入选段后" : "追加到末尾") : (hasSelection.value ? "替换选段" : "替换全文"));
 const previewHint = computed(() => mode.value !== "对话" ? "生成预览，采用后写入"
-  : props.onDraft && props.autoWrite ? "讨论保留在此，改稿会写入" + (hasSelection.value ? "选段" : "全文") : "先预览再写入");
+  : hasSelection.value ? "只改选段，采用后写入" : locating.value ? "AI 定位一处，核对后替换"
+  : props.onDraft && props.autoWrite ? "讨论保留在此，改稿会写入全文" : "先预览再写入");
 const contextHint = computed(() => mode.value === "对话" && turns.value.length ? " · 附带近 " + Math.min(turns.value.length, 6) + " 轮" : "");
 const shortcutHint = computed(() => (chosen.value.length ? "回车按所选方向写" : mode.value === "对话" ? "回车发送" : "回车生成预览") + " · Shift + 回车换行");
-const placeholder = computed(() => actions[mode.value].hint || (stage.value === "outline" ? "说说故事的想法，或让我直接改写大纲…"
+const placeholder = computed(() => actions[mode.value].hint || (hasSelection.value ? "想怎么改选中的文字？"
+  : locating.value ? "说说想改哪里，例如只改开场，直接从雨夜开始…"
+  : stage.value === "outline" ? "说说故事的想法，或让我直接改写大纲…"
   : stage.value === "setting" ? "一起推敲这项设定，或让我写入修改…"
   : stage.value === "shooting" ? "例如，开场用长镜头，人物转身时切近景…" : "聊聊这场戏，或说说想改哪一段…"));
 const starter = computed(() => {
@@ -281,6 +298,7 @@ const starter = computed(() => {
 
 function useTip(value: string) {
   mode.value = "对话";
+  if (value === "按我们确认的方向写一版整剧大纲" && !hasSelection.value) session.wholeDraft = true;
   instruction.value = [instruction.value.trim(), value].filter(Boolean).join("\n");
   input.value?.focus();
 }
@@ -339,6 +357,7 @@ async function resume() {
   instruction.value = row.question;
   session.start = row.start;
   session.end = row.end;
+  session.wholeDraft = row.mode === "对话" && !row.locateOriginal && row.start === row.end;
   void generate(row);
 }
 function stop() {
@@ -364,17 +383,19 @@ async function generate(recovery?: WritingRecovery, convert = false) {
   const converting = action === conversionMode;
   const chat = action === "对话";
   const original = source.value;
-  const question = !recovery && chat && chosen.value.length ? directionRequest(chosen.value, instruction.value) : instruction.value.trim();
+  const scope = hasSelection.value ? "选段" : locating.value ? "局部修改" : "全文";
+  const locateOriginal = scope === "局部修改";
+  const question = !recovery && chat && chosen.value.length ? directionRequest(chosen.value, instruction.value, locateOriginal) : instruction.value.trim();
   const discussing = chat && (discussionOnly(question) || stage.value === "shooting" && !scriptReady.value);
   // 即使模型把其他阶段的内容误标为成稿，也留在预览中供作者确认。
   const asksForOutline = stage.value !== "outline" && /(?:修改|整理|写|生成|打磨|调整|优化|导入|这是|给你)[^。！？\n]{0,14}(?:总纲|大纲)/.test(question);
   const range = { key: session.key, start: start.value, end: end.value,
-    autoWrite: chat && !discussing && !asksForOutline && !recovery && !!props.autoWrite };
+    autoWrite: chat && scope === "全文" && !discussing && !asksForOutline && !recovery && !!props.autoWrite };
   chosen.value = [];
   const prefix = recovery?.partial || "";
   let buffer = "", previous = 0, lastSaved = 0, finished = false;
   const record: Omit<WritingRecovery, "partial" | "at"> = { id: crypto.randomUUID(), mode: action, question, source: sourceStamp.value,
-    start: converting ? 0 : session.start, end: converting ? 0 : session.end };
+    start: converting ? 0 : session.start, end: converting ? 0 : session.end, locateOriginal };
   function combined(text: string) {
     return !prefix || text.startsWith(prefix) ? text : prefix + text;
   }
@@ -405,10 +426,10 @@ async function generate(recovery?: WritingRecovery, convert = false) {
       activityTitle: "编剧 · " + action + " · " + targetLabel.value,
       directory: props.directory, providerId: model.providerId, modelId: model.modelId,
       signal: job.signal, requireComplete: true, thinkingLevel: thinkingLevel.value || undefined,
-      systemPrompt: writingSystem(stage.value, action) + (discussing ? "本轮只讨论，可提出可选方向，不要写入或返回 <draft>。" : "") + (prefix
-        ? "本轮是中断续写。中断前输出是已经显示给作者的回复前缀，仅作续写素材。请从断点直接输出剩余部分，系统会拼接前缀。保留换行，不重复前文、不加过渡说明。若前缀已打开 <draft> 或 <choices>，继续其中的内容并正确闭合标签。" : ""),
+      systemPrompt: writingSystem(stage.value, action, scope) + (discussing ? "本轮只讨论，可提出可选方向，不要写入或返回 <draft>。" : "") + (prefix
+        ? "本轮是中断续写。中断前输出是已经显示给作者的回复前缀，仅作续写素材。请从断点直接输出剩余部分，系统会拼接前缀。保留换行，不重复前文、不加过渡说明。若前缀已打开 <quote>、<draft> 或 <choices>，继续其中的内容并正确闭合标签。" : ""),
       prompt: JSON.stringify({
-        编辑目标: targetLabel.value, 标题: session.title, 目标范围: hasSelection.value ? "选段" : "全文",
+        编辑目标: targetLabel.value, 标题: session.title, 目标范围: scope,
         // 正文是拍摄稿的原始输入，独立于可选的参考资料，不能只发送摘要或选段。
         本集正文: sourceScript.value || undefined,
         大纲: withContext.value && session.outline !== original && session.outline !== sourceScript.value ? session.outline || undefined : undefined,
@@ -430,7 +451,7 @@ async function generate(recovery?: WritingRecovery, convert = false) {
         received.value = reply.length;
         // 对话里的说明和后续稿件都可阅读。自动写入与中断续写仍分别遵循原有核对规则。
         session.live = visibleReply(reply);
-        if (!chat || discussing) return;
+        if (!range.autoWrite) return;
         const { draft } = readReply(reply, true);
         if (draft) dispatch(preserveSpacing(original, draft), false);
       },
@@ -442,18 +463,26 @@ async function generate(recovery?: WritingRecovery, convert = false) {
       buffer = response.text;
       throw Error("写作方向尚未完整返回，已保留收到的内容，请继续生成。");
     }
-    if (chat && !discussing && /<draft>/i.test(result) && !/<\/draft>/i.test(result)) {
+    if (chat && !discussing && (/<draft>/i.test(result) || locateOriginal && /<quote>/i.test(result)) && !/<\/draft>/i.test(result)) {
       buffer = response.text;
       throw Error("编剧稿未完整返回，已保留收到的内容，请继续生成。");
     }
     if (chat) {
-      const turn = { question, answer: discussing ? result.replace(/<\/?draft>/gi, "").trim() : result };
+      const turn = { question, answer: discussing ? result.replace(/<\/?(?:draft|quote)>/gi, "").trim() : result };
+      const { draft, quote, discussion } = readReply(turn.answer);
+      if (draft && !quote && scope === "选段" && original.trim() && !/<\/?(?:choices|quote|draft)\b/i.test(original)) {
+        turn.answer = discussion + "\n<quote>" + original.trim() + "</quote><draft>" + draft + "</draft>";
+      }
       session.history = [...(session.history ?? []), turn].slice(-30);
       instruction.value = "";
-      const { draft } = readReply(turn.answer);
       onChat?.({ key: session.key, ...turn });
-      if (draft) preview.value = preserveSpacing(original, draft);
-      dispatch(preview.value ?? "", true);
+      if (locateOriginal && !discussing) {
+        if (quote && draft) previewLocal(quote, draft);
+        else if (/<\/?(?:quote|draft)\b/i.test(result)) message.value = "未收到可定位的局部改稿。原稿未变，请选中文字后重试。";
+      } else if (!discussing && draft && !quote) {
+        preview.value = preserveSpacing(original, draft);
+        dispatch(preview.value, true);
+      }
     } else if (converting) {
       preview.value = result;
       instruction.value = "";
@@ -490,9 +519,33 @@ async function generate(recovery?: WritingRecovery, convert = false) {
   }
 }
 
-function review(value: string) {
+function previewLocal(quote: string, draft: string) {
+  // 只接受稿内唯一命中，不能因缺少锚点而退回替换全文。
+  const text = session.text.replace(/\r\n?/g, "\n");
+  const offset = text.indexOf(quote);
+  if (offset < 0 || text.indexOf(quote, offset + 1) !== -1 || quote === text.trim()) {
+    message.value = "原文没有唯一匹配的局部位置，未改稿。请选中目标文字后再预览。";
+    return;
+  }
+  session.start = manuscriptOffset(session.text, offset);
+  session.end = manuscriptOffset(session.text, offset + quote.length);
+  session.wholeDraft = false;
+  session.append = false;
+  message.value = "";
+  preview.value = draft;
+}
+function review(value: string, quote?: string) {
   if (busy.value || props.locked || props.stale) return;
   mode.value = "对话";
+  if (!hasSelection.value && quote) return previewLocal(quote, value);
+  if (quote && source.value.trim().replace(/\r\n?/g, "\n") !== quote.replace(/\r\n?/g, "\n")) {
+    message.value = "当前选段与这次改稿的原文不同。请选中对应原文，或取消选段后重新定位。";
+    return;
+  }
+  if (locating.value) {
+    message.value = "请先在稿件中选中要替换的文字，再点「转为预览」。";
+    return;
+  }
   session.append = !!source.value && !hasSelection.value;
   message.value = "";
   preview.value = preserveSpacing(source.value, value.trim());
@@ -508,6 +561,7 @@ function discard() {
   message.value = "";
   session.variants = undefined;
   session.append = false;
+  session.wholeDraft = false;
   preview.value = null;
 }
 function apply() {
@@ -591,6 +645,7 @@ function apply() {
     font-size: 12px;
     strong { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); }
     span { flex: none; margin-left: auto; color: var(--accent); }
+    .scopePicker { margin-left: auto; flex: none; color: var(--accent); font-weight: 600; }
     button { flex: none; font-size: 12px; color: var(--accent); }
   }
   .conversion {
@@ -787,7 +842,11 @@ function apply() {
         &[aria-pressed=true] { color: var(--accent); background: var(--tint); }
       }
     }
-    .original p { max-height: 20dvh; line-height: 1.8; }
+    .original p {
+      max-height: 20dvh; line-height: 1.8; overflow-wrap: anywhere;
+      span { color: var(--sub); }
+      mark { color: var(--accent); background: var(--tint); }
+    }
     .revision {
       flex: 1;
       display: flex;

@@ -78,5 +78,5 @@ export function useDirectionProject(directory: string, visible: Ref<boolean>) {
   void reload();
   return { saved, personal, reload, write, writePersonal, failure, personalFailure,
     art: (target?: string) => directionArt(saved.value, target),
-    prompt: (target?: string, limit?: number, skipArt?: boolean) => directionText(saved.value, target, personal.value, limit, skipArt) };
+    prompt: (target?: string, limit?: number, skipArt?: boolean, assetOnly?: "scene" | "character") => directionText(saved.value, target, personal.value, limit, skipArt, assetOnly) };
 }

@@ -1,9 +1,10 @@
 import { concatImagePrompt, concatVideoPrompt, dialogueText, mentionedAssets, normalizeShotDocument, type ShotDocument } from "@lum/node-shot-script/shotData";
 import { resolveTracks, shotConstraint } from "@lum/node-shot-script/shotBlocking";
-import { directionError, directionText, promptSource, type ShotDirection } from "@lum/node-shot-script/shotDirection";
+import { directionError, directionText, promptSource, shotStamp, type ShotDirection } from "@lum/node-shot-script/shotDirection";
+import type { SceneDirecting } from "@lum/node-shared/sceneDirector";
 import type { BoardFrame } from "./boardTimelineModel";
 import { gridFrameBlocking, gridFrames, gridShotDuration, gridTransitionLabel, gridViewLabel } from "@lum/node-shot-script/storyboardGrid";
-import { prepareScriptAssets, type AssetEntry } from "./boardAssetCatalog";
+import { createAssetFamily, prepareScriptAssets, type AssetEntry, type AssetRecord } from "./boardAssetCatalog";
 import { createBoardShot, isBoardAssetPath, type BoardAsset, type BoardProject, type BoardScene } from "./boardProject";
 import { originalBoardFrames, originalClipIdentity, originalShotTemplates } from "./boardOriginalFrames";
 import { makeScriptSource } from "./boardScriptSync";
@@ -127,8 +128,8 @@ export function importShotDocument(raw: unknown, project: BoardProject, label: s
   const used = new Set([...inUse.values()].flat());
   const catalog = doc.writingSync ? doc.assets.filter(asset => used.has(asset.name)) : doc.assets;
   const { assets, assetCatalog, references, names, addedCount } = prepareScriptAssets(project, catalog);
-  const result: BoardImport = { scenes: [], assets, assetCatalog,
-    script: { assetCount: catalog.length, addedAssets: addedCount, imageAssets: references.size } };
+  const script = { assetCount: catalog.length, addedAssets: addedCount, imageAssets: references.size };
+  const result: BoardImport = { scenes: [], assets, assetCatalog, script };
   const scriptNames = new Map<string, string>();
   for (const asset of doc.assets) {
     const name = names.get(asset);
@@ -143,6 +144,36 @@ export function importShotDocument(raw: unknown, project: BoardProject, label: s
   const knownAssets = [...project.assets, ...assets];
   const canonicalNames = [...new Set(names.values())].sort((a, b) => b.length - a.length);
   const referencesByName = new Map([...references.values()].map(asset => [asset.name, asset.id]));
+  const sceneNames = new Set(catalog.filter(asset => asset.kind === "scene").map(asset => names.get(asset)!));
+  const countedImages = new Set(referencesByName.keys());
+
+  // 调度按来源镜头独立存版。即使两个镜头共用底图，也不能相互改写人物走位。
+  function importDirecting(plan: SceneDirecting, shotKey: string, name: string) {
+    if (!isBoardAssetPath(plan.image.path)) throw Error("脚本调度原图路径无效：" + name);
+    const key = JSON.stringify([origin?.canvasPath, origin?.nodeId ?? label, shotKey]);
+    const stamp = shotStamp([plan]);
+    if (!sceneNames.has(name)) { sceneNames.add(name); script.assetCount++; }
+    if (!countedImages.has(name)) { countedImages.add(name); script.imageAssets++; }
+    let entry = assetCatalog.find(item => item.kind === "scene" && item.name === name);
+    if (!entry) {
+      const family = createAssetFamily("scene", name);
+      entry = family[0]!;
+      assetCatalog.push(...family);
+      script.addedAssets++;
+    }
+    const existing = entry.records.find(record => record.scriptDirecting?.key === key && record.scriptDirecting.stamp === stamp &&
+      record.directing && record.image?.path === plan.image.path && record.image.mimeType === plan.image.mimeType);
+    const prior = existing && knownAssets.find(asset => asset.id === existing.ids[0]);
+    if (prior) return prior;
+    const asset: BoardAsset = { ...plan.image, id: crypto.randomUUID(), name, kind: "scene" };
+    const record: AssetRecord = { id: crypto.randomUUID(), at: "", state: "ready", prompt: entry.prompt,
+      image: { ...plan.image }, ids: [asset.id], directing: plan, scriptDirecting: { key, stamp } };
+    // 预览时不能改写原项目的记录或切换用户已采用的版本。
+    assetCatalog[assetCatalog.indexOf(entry)] = { ...entry, records: [record, ...entry.records], adopted: entry.adopted ?? record.id };
+    assets.push(asset);
+    knownAssets.push(asset);
+    return asset;
+  }
 
   function importKeyframe(name: string, path: string, mimeType: string) {
     if (!isBoardAssetPath(path) || !/^image\/[a-z0-9.+-]+$/i.test(mimeType)) throw Error("脚本关键帧图片路径或格式无效：" + name);
@@ -164,6 +195,8 @@ export function importShotDocument(raw: unknown, project: BoardProject, label: s
     const stage = doc.blocking?.shots[source.id];
     const stageScene = doc.blocking?.scenes.find(scene => scene.id === stage?.sceneId);
     const clip = doc.mode === "original" ? originalClipIdentity(source) : undefined;
+    // 旧稿沿用首次绑定的来源键。新稿用节点的稳定 ID，避免插镜后仅按 CLIP 编号套用素材。
+    const key = doc.writingSync ? doc.writingSync.legacyKeys?.[source.id] ?? source.id : clip?.key ?? source.id;
     const template = doc.writingSync ? templates.get(source.id) : clip && templates.get(clip.key);
     const sourceScene = source.originalScene || template?.originalScene;
     const sceneKey = stageScene?.id ?? sourceScene;
@@ -176,7 +209,9 @@ export function importShotDocument(raw: unknown, project: BoardProject, label: s
     const originalFrames = doc.mode === "original" && !doc.grid ? originalBoardFrames(source, template, rewrite, doc.style) : undefined;
     const shot = createBoardShot(clip?.header ?? "镜头 " + (index + 1));
     shot.duration = gridShotDuration(source);
-    const blocking = doc.blocking && shotConstraint(doc.blocking, doc.shots, source.id);
+    // 原图调度由分镜、视频按当前版本和时间读取。静态文本只保留旧俯视走位或反打规则。
+    const plan = stage?.directing ? undefined : doc.blocking;
+    const blocking = plan && shotConstraint(plan, doc.shots, source.id);
     const videoPrompt = originalFrames && template?.videoPrompt === source.videoPrompt ? doc.style
       : source.videoPrompt.trim() || concatVideoPrompt(source, doc);
     const imagePrompt = originalFrames && template?.imagePrompt === source.imagePrompt ? doc.style
@@ -194,7 +229,7 @@ export function importShotDocument(raw: unknown, project: BoardProject, label: s
         shotSize: frame.shotSize, camera: [frame.camera || (frame.view !== "main" ? gridViewLabel(frame.view) : ""), frame.movement].filter(Boolean).join(" · "),
         dialogue: i === 0 ? dialogue : "", cut: gridTransitionLabel(frame.transition),
         note: rewrite([frame.focalLength && "焦距 " + frame.focalLength, frame.aperture && "光圈 " + frame.aperture,
-          gridFrameBlocking(doc.blocking, doc.shots, source, frame)].filter(Boolean).join(" · ")),
+          gridFrameBlocking(plan, doc.shots, source, frame)].filter(Boolean).join(" · ")),
       }));
     } else if (originalFrames) {
       shot.segments = originalFrames;
@@ -213,17 +248,24 @@ export function importShotDocument(raw: unknown, project: BoardProject, label: s
       const name = canonicalNames.find(candidate => part.startsWith(candidate));
       if (name) linkedNames.add(name);
     }
+    let plate: BoardAsset | undefined;
+    if (stage?.directing) {
+      const scene = [sourceScene, stageScene?.name].map(name => name && (scriptNames.get(name) ?? name))
+        .find(name => name && sceneNames.has(name)) ?? [...linkedNames].find(name => sceneNames.has(name));
+      const name = scene || (stageScene?.name || sourceScene || shot.name + " 调度").replaceAll("@", "").trim() || "场景调度";
+      plate = importDirecting(stage.directing, key, name);
+      shot.directedAsset = plate.id;
+      linkedNames.add(plate.name);
+    }
     if (linkedNames.size) shot.scriptAssets = [...linkedNames];
     shot.refs = [...new Set([...linkedNames].flatMap(name => {
-      const id = referencesByName.get(name);
+      const id = plate?.name === name ? plate.id : referencesByName.get(name);
       return id ? [id] : [];
     }))];
     if (shot.refs.length > 64) throw Error(shot.name + "超过 64 个引用素材，请先精简脚本引用。");
     if (stage?.startFrame) shot.frames.first = importKeyframe(shot.name + "首帧", stage.startFrame.url, stage.startFrame.mimeType);
     if (stage?.endFrame) shot.frames.last = importKeyframe(shot.name + "尾帧", stage.endFrame.url, stage.endFrame.mimeType);
     if (origin) {
-      // 旧稿沿用首次绑定的来源键。新稿用节点的稳定 ID，避免插镜后仅按 CLIP 编号套用素材。
-      const key = doc.writingSync ? doc.writingSync.legacyKeys?.[source.id] ?? source.id : clip?.key ?? source.id;
       shot.scriptSource = makeScriptSource({ canvasPath: origin.canvasPath, nodeId: origin.nodeId }, key, shot);
     }
     result.scenes.at(-1)!.shots.push(shot);
@@ -236,7 +278,7 @@ function importedOpeningBlocking(doc: ShotDocument, shotId: string) {
   // 镜头节点仅在「确认并同步」后将走位写入脚本文档。
   const plan = doc.blocking;
   const scene = plan?.scenes.find(item => item.id === plan.shots[shotId]?.sceneId);
-  if (!plan || !scene) return;
+  if (!plan || !scene || plan.shots[shotId]?.directing) return;
   const visible = resolveTracks(plan, doc.shots, shotId).filter(track => track.route.visible);
   if (!visible.length) return;
   const coordinate = ({ x, y }: { x: number; y: number }) => `（${Math.round(x * 10) / 10}，${Math.round(y * 10) / 10}）`;

@@ -15,6 +15,7 @@
     <template #topActions>
       <mediaUpgrade kind="图片" :disabled="!!replacementBusy" />
       <el-button text title="图像工具" aria-label="图像工具" :disabled="workbenchUnavailable" @click.stop="openWorkbench">{{ workbenchPanel?.busy ? '图像工具 · 处理中' : '图像工具' }}</el-button>
+      <imageDirector :src="previewUrl" :aspect="imageWidth / 240" :disabled="workbenchUnavailable" />
       <el-button class="panoramaButton" :icon="IconPanoramaHorizontal" :disabled="uploading || editor?.busy || lighting?.generating || multiAngle?.generating || gridSplit?.splitting || inpaintPrompt?.creating || panorama?.busy || !previewUrl" text title="全景图" aria-label="全景图" @click.stop="panorama?.open($event)">全景图<icon-chevron-down class="menuChevron" :size="14" /></el-button>
       <el-button :icon="IconBrush" :disabled="uploading || lighting?.generating || multiAngle?.generating || panorama?.busy || !previewUrl || gridSplit?.splitting" text title="局部重绘" aria-label="局部重绘" @click.stop="startEditor('inpaint')">局部重绘</el-button>
       <el-button :icon="IconSun" :disabled="uploading || lighting?.generating || multiAngle?.generating || panorama?.busy || !previewUrl || gridSplit?.splitting" text title="打光" aria-label="打光" @click.stop="openLighting">打光</el-button>
@@ -70,6 +71,7 @@ import { IconPhoto, IconTransfer, IconLayoutGrid, IconBrush, IconPencil, IconSun
 import { ElButton, ElImageViewer, ElMessage } from "element-plus";
 import { nodeSkeleton, useNode, type NodeHandle } from "@lum/nodes-scaffold/runtime";
 import mediaUpgrade from "@lum/node-shared/mediaUpgrade";
+import imageDirector from "@lum/node-shared/imageDirector.vue";
 import { useImageReplacement } from "./useImageReplacement";
 import imageGridSplit from "./components/imageGridSplit.vue";
 import imageEditor from "./components/imageEditor.vue";

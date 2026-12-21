@@ -57,7 +57,7 @@
         </div>
       </div>
     </section>
-    <canvasRevisionReview v-if="reviewRows.length" :rows="reviewRows" :codexChat="!!codexCanvasId" :disabled="busy || remoteRunning || !active || disabled" @applied="onApplied" @running="applyingRevision = $event" @close="reviewRows = []" />
+    <canvasRevisionReview v-if="reviewRows.length" :rows="reviewRows" :codexChat="!!codexCanvasId" :disabled="busy || remoteRunning || !active || disabled || !activeCanvas" @applied="onApplied" @running="applyingRevision = $event" @close="reviewRows = []" />
     <div v-if="visualProgress" class="revisionScope" role="status">{{ visualProgress }}</div>
     <div v-else-if="frozenScopeLabel" class="revisionScope" role="status">本轮范围 · {{ frozenScopeLabel }}</div>
     <messageInput
@@ -156,7 +156,7 @@ import messageInput from "./conversation/messageInput.vue";
 import directorCarousel from "./conversation/directorCarousel.vue";
 import projectProgressCard from "./conversation/projectProgressCard.vue";
 
-const props = defineProps<{ active: boolean; initialSession: AgentConversation | null; initialModel?: string; preferredModel?: string; canvasCodex?: boolean; codexCanvasId?: string; sessionFile?: string; disabled: boolean; historyFailed?: boolean; branchingId?: string }>();
+const props = defineProps<{ active: boolean; currentConversation: boolean; initialSession: AgentConversation | null; initialModel?: string; preferredModel?: string; canvasCodex?: boolean; codexCanvasId?: string; sessionFile?: string; disabled: boolean; historyFailed?: boolean; branchingId?: string }>();
 const emit = defineEmits<{ selectModel: [value: string]; session: [file: string]; sent: [prompt: string]; event: [event: AgentEvent]; branch: [message: AgentMessage] }>();
 const workspaceStore = useWorkspaceStore();
 const directory = workspaceStore.project?.directory;
@@ -179,9 +179,9 @@ if (savedDraft && draftKey && props.codexCanvasId) {
     }
   }
 }
-const createCanvasContext = inject<(() => CanvasContext | undefined) | undefined>("canvas", undefined);
+const createCanvasContext = inject<((boundCanvasId?: string) => CanvasContext | undefined) | undefined>("canvas", undefined);
 const activeCanvas = computed(() => {
-  const canvas = createCanvasContext?.() as RevisionCanvas | undefined;
+  const canvas = createCanvasContext?.(props.codexCanvasId) as RevisionCanvas | undefined;
   return canvas?.id && typeof canvas.revisionGraph === "function" ? canvas : undefined;
 });
 const canvasSelection = computed(() => activeCanvas.value ? revisionSelection(activeCanvas.value) : undefined);
@@ -722,7 +722,7 @@ async function sendCanvasResult(event: Extract<AgentEvent, { type: "canvasCall" 
   }
 }
 
-async function sendMessage(source?: AgentMessage, nodeRequest?: { prompt: string; signal: AbortSignal; attachments?: AgentAttachment[] }, feedback?: RevisionFeedback, acknowledgeFeedback?: () => void) {
+async function sendMessage(source?: AgentMessage, nodeRequest?: { prompt: string; canvasId: string; signal: AbortSignal; attachments?: AgentAttachment[] }, feedback?: RevisionFeedback, acknowledgeFeedback?: () => void) {
   const instance = input.value;
   const sessionFile = props.sessionFile;
   const draft = instance?.getDraft();
@@ -769,7 +769,8 @@ async function sendMessage(source?: AgentMessage, nodeRequest?: { prompt: string
   }
   const directorBrief = !source && !nodeRequest && !feedback && prompt ? instance.getDirectorBrief(prompt) : undefined;
 
-  let canvasContext = createCanvasContext?.();
+  let canvasContext = createCanvasContext?.(nodeRequest?.canvasId);
+  if (nodeRequest && canvasContext?.id !== nodeRequest.canvasId) throw new Error("原画布已切换，请重新提交片场请求");
   const canvasId = canvasContext?.id;
   const contextCanvas = props.codexCanvasId && !nodeRequest ? activeCanvas.value : undefined;
   const key = taskKey();
@@ -792,7 +793,7 @@ async function sendMessage(source?: AgentMessage, nodeRequest?: { prompt: string
       : feedback?.nodeIds ?? (kind === "scene" ? selection.sceneNodes : kind === "selection" ? selection.selected : selection.nodes).map(node => node.id);
     try {
       revisionScope = canvasRevisionScope.parse({ kind, nodeIds: ids, groupId: kind === "scene" || (review && scopeKind.value === "scene") ? selection.scene?.id : undefined, textRange: feedback?.textRange });
-      canvasContext = createRevision(activeCanvas.value, revisionScope, rows => { revisionKey = key; reviewRows.value = rows; }, () => activeCanvas.value?.id, review);
+      canvasContext = createRevision(activeCanvas.value, revisionScope, rows => { revisionKey = key; reviewRows.value = rows; }, () => createCanvasContext?.(canvasId)?.id, review);
       frozenScopeLabel.value = feedback?.textRange ? "所选文字" : kind === "selection" ? "已选节点 · " + ids.length + " 个" : kind === "scene" && selection.scene ? "当前场次 · " + nodeTitle(selection.scene) : "当前画布 · " + canvasLabel.value;
     } catch (error) { const message = error instanceof Error ? error.message : "画布范围已变化"; if (feedback) feedback.error = message; return ElMessage.warning(message); }
   }
@@ -1069,7 +1070,10 @@ function handleNodeRequest(event: Event) {
     return;
   }
   if (!selectedModelChoice.value) { detail.error = "请在片场的 AI 模型栏选择已配置的模型"; return; }
-  if (!createCanvasContext?.()) { detail.error = "当前画布尚未就绪，请等待加载完成再重试"; return; }
+  const canvasId = createCanvasContext?.()?.id;
+  if (!canvasId) { detail.error = "当前画布尚未就绪，请等待加载完成再重试"; return; }
+  const model = selectedModel.value;
+  const sessionFile = props.sessionFile;
   if (editingId.value !== undefined) { detail.error = "总 Agent 正在编辑已有消息，请完成或取消该消息编辑后再重试"; return; }
   detail.accepted = true;
   const controller = new AbortController();
@@ -1088,10 +1092,14 @@ function handleNodeRequest(event: Event) {
       });
     }
     controller.signal.throwIfAborted();
-    if (!props.active || props.initialSession?.parentFile) throw new Error("总 Agent 对话已切换，请重新提交片场请求");
+    // 排队时可以切换面板，但不能把已接收的请求交给另一个项目、会话或模型。
+    if (!props.currentConversation || props.initialSession?.parentFile || directory !== workspaceStore.project?.directory ||
+      (sessionFile && sessionFile !== props.sessionFile) || model !== selectedModel.value) {
+      throw new Error("总 Agent 对话或模型已切换，请重新提交片场请求");
+    }
     pending.started = true;
     window.dispatchEvent(new CustomEvent("lum:agentNodeProgress",{detail:{scope:detail.scope,requestId:detail.requestId,message:"总 Agent 正在处理片场请求…"}}));
-    return sendMessage(undefined,{prompt:detail.prompt,signal:controller.signal,attachments});
+    return sendMessage(undefined, { prompt: detail.prompt, canvasId, signal: controller.signal, attachments });
   };
   void run().then(result => {
     const outcome = result && "reply" in result ? result : undefined;

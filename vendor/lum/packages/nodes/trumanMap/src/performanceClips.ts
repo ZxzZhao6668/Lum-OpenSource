@@ -59,6 +59,20 @@ export function getPerformanceClipDuration(clip: PerformanceClip) { return (clip
 export function getPerformanceClipSourceTime(clip: PerformanceClip, elapsed: number) {
   return Math.max(clip.sourceIn, Math.min(clip.sourceOut, clip.sourceIn + Math.max(0, elapsed) * clip.rate));
 }
+// 剪去的帧不参与回传和整镜复制。入点、倍速都相对于片段自身，返回镜头内秒数。
+export function transformTimes(track: PerformanceTrack, start: number, duration: number) {
+  const times: number[] = [];
+  if (track.controller !== "object" || track.enabled === false) return times;
+  for (const clip of track.clips ?? []) {
+    if (clip.kind !== "transform" || clip.enabled === false || clip.start >= start + duration || clip.start + getPerformanceClipDuration(clip) <= start) continue;
+    for (const key of clip.keyframes) {
+      if (key.time < clip.sourceIn || key.time > clip.sourceOut) continue;
+      const time = clip.start - start + (key.time - clip.sourceIn) / clip.rate;
+      if (time > 0 && time < duration) times.push(time);
+    }
+  }
+  return times;
+}
 export function splitPerformanceClip(clip: PerformanceClip, time: number): [PerformanceClip, PerformanceClip] {
   const duration = getPerformanceClipDuration(clip);
   if (!Number.isFinite(time) || time <= clip.start + 0.001 || time >= clip.start + duration - 0.001) throw new Error("切分点必须在片段内部");

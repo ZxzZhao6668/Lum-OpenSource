@@ -110,6 +110,8 @@
     <div class="workbenchBody">
       <shotTable v-if="shots.step === 1" ref="tableEditor" :document="shots" @change="changed" @direct="directorId = $event" @viewPrompt="viewPrompt" />
       <assetBoard v-else-if="shots.step === 2" :document="shots" :busy="assetBusy" :canvasImages="canvasImages" :assetPrompt="assetPrompt"
+        :canReadBoard="!!readBoardAssetSources" :canPlaceImages="!!placeScriptAssetImages" :locked="!file.ready.value || directorBusy || scriptInUse || applyingToBoard"
+        :transferring="assetTransfer" @pullImages="pullBoardImages()" @placeImages="placeAssetImages"
         :imageSettings="imageSettings" :imageModels="media.imageModels.value" :defaultImageModel="media.defaultImageModel.value"
         @change="changed" @generateAll="openGenerateAll" @generate="generateAsset" @upload="uploadAsset" @jump="jumpToAsset" @library="assetToLibrary" @remove="removeAsset" />
       <promptBoard v-else :document="shots" :busy="promptBusy" :running="synthesizing" :stale="shotIsStale" :focusShot="focusShot" :textModel="textModel" @confirm="confirmPrompt" @change="changed" @synthesize="synthesize" />
@@ -137,7 +139,7 @@
       <el-checkbox v-if="shots.step !== 2" v-model="withPictures" :disabled="directorBusy || singleJobs.size > 0" title="仅在点击 AI 设计或智能合成时，向所选语言模型发送本镜最多 3 张已绑定的资产图">AI 读资产图</el-checkbox>
       <el-button v-if="requestBoardImport" :disabled="!canApplyToBoard" :loading="applyingToBoard" @click="applyToBoard">应用到故事板</el-button>
       <el-button v-if="shots.step === 1" :disabled="!file.ready.value || !shots.shots.length || generating" @click="openBlocking">人物站位与走位</el-button>
-      <el-button v-if="shots.step === 1 && shots.blocking" :disabled="!!batching || savingBlocking" @click="createEndBoards">创建尾帧分镜</el-button>
+      <el-button v-if="shots.step === 1 && (shots.blocking || hasPlateDirection)" :disabled="!!batching || savingBlocking" @click="createEndBoards">创建尾帧分镜</el-button>
       <el-button :disabled="!shots.shots.length || (!gridStatus && (!canGenerate || !!batching))" @click="gridOpen = true">{{ gridStatus || '宫格分镜' }}</el-button>
       <el-button v-if="shots.step > 1" @click="setStep((shots.step - 1) as 1 | 2)">← 上一步</el-button>
       <span class="spacer" />
@@ -175,14 +177,25 @@
     </template>
   </el-dialog>
   <blockingEditor v-if="blockingDraft" :document="shots" :initial="blockingDraft" :saving="savingBlocking" :suggest="suggestBlocking"
+    :getPlate="sceneLink.plate" :readFrame="readBlockingFrame" :directory="blockingDirectory"
+    :model="textModel.selected.value" :thinking="textModel.thinkingLevel.value || undefined"
     :frameChoices="blockingFrames" @close="!savingBlocking && (blockingDraft = undefined)" @apply="saveBlocking" />
 
   <storyboardGridDialog v-if="gridOpen || gridAnalysis.running.length || gridAnalysis.drafts" v-model:visible="gridOpen" :shots="shots.shots" :grid="gridSettings"
+    :imageModels="media.imageModels.value" :defaultImageModel="media.defaultImageModel.value" :modelsLoading="media.loading.value" :projectRatio="projectRatio"
     :model="textModel.selected.value?.label || ''" :stale="shotIsStale" @analysis="gridAnalysis = $event"
     :busy="!!batching" :allowGenerate="file.ready.value && !savingBlocking && !generating && !importing" :available="gridAvailable" :readFrame="readGridImage" :suggest="suggestGrid"
     :chain="gridChain" :jobs="gridJobs" @confirmFirst="confirmGridFirst" @stop="stopGrid" @background="gridOpen = false; workbench = false"
     @save="saveGrid" @generate="batchGridImages" />
 
+  <el-dialog :modelValue="!!sourceChoices.length" title="选择故事板作品" width="min(480px, 94vw)" appendToBody @close="sourceChoices = []">
+    <p>选择一个作品，用已采用的同类同名图片补齐空缺。已有图片会保留。</p>
+    <div class="sourceChoices">
+      <el-button v-for="source in sourceChoices" :key="source.id" :disabled="!source.images.length || !!assetTransfer" @click="pullBoardImages(source.id)">
+        {{ source.title }}{{ sourceChoices.some(item => item.id !== source.id && item.title === source.title) ? ' · ' + source.id.slice(-6) : '' }} · {{ source.images.length }} 张图
+      </el-button>
+    </div>
+  </el-dialog>
   <el-dialog v-model="generateAll.visible" title="一键生成所有资产" width="min(960px, calc(100vw - 32px))" appendToBody>
     <div class="generateList">
       <label v-for="item in generateAll.items" :key="item.asset.id" class="generateItem">
@@ -241,13 +254,19 @@ import { syncWritingScript, type WritingSyncHandler } from "./writingSync";
 import { wordScriptText } from "./wordScriptText";
 import blockingEditor from "./blockingEditor.vue";
 import storyboardGridDialog from "./storyboardGridDialog.vue";
+import { gridImageOptions, gridOutputMatches, type GridOutput } from "./gridImageSettings";
 import { frameTime, gridBatchLimit, gridFrameBlocking, gridFrames, gridHasContent, gridVideoTimeline, gridViewLabel, normalizeGrid, type GridFrame, type GridInterval, type GridSettings } from "./storyboardGrid";
 import { analysisSource, gridSuggestionPrompt, gridSuggestionSystem, parseGridSuggestion } from "./storyboardGridSuggestion";
 import { gridAction, gridDirectionPrompt, isFixedCamera } from "./gridDirection";
-import { draftBlocking, normalizeBlocking, shotConstraint } from "./shotBlocking";
+import { directingConstraint, draftBlocking, normalizeBlocking, shotConstraint } from "./shotBlocking";
+import { normalizeDirecting } from "@lum/node-shared/sceneDirector";
 import { applyBlockingSuggestion, blockingContext, blockingSystem } from "./blockingSuggestion";
 import type { BlockingPlan } from "./blockingTypes";
 import assetBoard from "./assetBoard.vue";
+import { planAssetFill } from "./assetFill";
+import { placeAssetNodes, staticAssetImages } from "./assetNodes";
+import { assetStyleText, characterViews, emptyPlateRule } from "@lum/node-shared/artStyle";
+import type { AssetPicture, AssetSource, PlaceAssetImages, ReadAssetSources, RegisterAssetHandler, ScriptAssetHandler } from "./assetTransfer";
 import promptBoard from "./promptBoard.vue";
 import imageSettingsBar from "./imageSettingsBar.vue";
 import { createImageSettings, imageNodeSettings, type ImageSettings } from "./imageSettings";
@@ -301,8 +320,9 @@ function shotBatchStamp(shot: Shot, singleGridFrame = false) {
   const grid = singleGridFrame ? undefined : doc.grid?.shots[shot.id];
   const assets = sceneLink.assets(shot, shotAssets(shot, doc.assets, grid ? gridFrames(shot, doc.grid!) : []));
   const version = sceneLink.stamp(shot);
+  const layout = !singleGridFrame && doc.blocking?.shots[shot.id]?.directing;
   return shotStamp([promptSource(shot, doc), shot.imagePrompt, shot.videoPrompt, grid ? [doc.grid?.interval, grid] : null,
-    assets.map(asset => [asset.id, asset.name, asset.kind, asset.image?.path ?? ""]), ...(version ? [version] : [])]);
+    assets.map(asset => [asset.id, asset.name, asset.kind, asset.image?.path ?? ""]), ...(version ? [version] : []), ...(layout ? [layout] : [])]);
 }
 function checkShotBatch(shot: Shot, nodeId: string) {
   const source = flow.findNode(nodeId)?.data;
@@ -354,7 +374,8 @@ const assetBusy = computed(() => {
 });
 const promptBusy = reactive(new Set<string>());
 const synthesizing = ref(false);
-const batching = ref<"" | "image" | "video" | "grid">("");
+const batching = ref<"" | "image" | "video" | "grid" | "pull" | "place">("");
+const assetTransfer = computed(() => batching.value === "pull" || batching.value === "place" ? batching.value : "");
 type GridJob = { controller: AbortController; progress: string; camera: GridCamera; interval: GridInterval; counts?: { completed: number; total: number } };
 const gridJobs = reactive(new Map<string, GridJob>());
 const gridAnalysis = ref<{ running: string[]; drafts: number }>({ running: [], drafts: 0 });
@@ -370,7 +391,7 @@ const gridStatus = computed(() => {
   return `宫格分镜 · ${count} 镜处理中` + (total ? ` · 连戏 ${completed}/${total} 格` : "");
 });
 const singleJobs = reactive(new Map<string, { controller: AbortController; notes: string; draft: ShotDirection; locks: DirectionKey[] }>());
-const scriptInUse = computed(() => !!gridStatus.value || !!designProgress.value || !!singleJobs.size || adopting.value);
+const scriptInUse = computed(() => !!gridStatus.value || !!designProgress.value || !!singleJobs.size || adopting.value || !!assetTransfer.value);
 function guardBackgroundWork() {
   if (directorStatus.value || gridJobs.size || gridAnalysis.value.running.length || adopting.value || generating.value || importing.value
     || attaching.value || synthesizing.value || batching.value || startingAssets.size || savingBlocking.value || applyingToBoard.value || sceneLink.busy.value) {
@@ -977,6 +998,7 @@ async function createPrevis(ids?: string[]) {
   previsBusy.value = true;
   try {
     if (previs.linked.value && !await ElMessageBox.confirm("将关联新预演，已有白模节点仍留在画布。预演只读取已采用的设计。","新建白模预演").then(()=>true,()=>false)) return;
+    for (const shot of shots.value.shots) if (!ids || ids.includes(shot.id)) sceneLink.check(shot);
     const result = await previs.create(ids);
     directorId.value="";
     workbench.value=false;
@@ -1050,7 +1072,7 @@ async function applyToBoard() {
 let originalBlocking = "";
 function blockingRevision() {
   return JSON.stringify([shots.value.episodeId, shots.value.shots.map(({id, description, camera, dialogues, duration, shotSize}) =>
-    [id, description, camera, dialogues, duration, shotSize]), shots.value.blocking]);
+    [id, description, camera, dialogues, duration, shotSize]), shots.value.blocking, shots.value.shots.map(sceneLink.stamp)]);
 }
 function openBlocking() {
   if (blockingDraft.value || !file.ready.value) return;
@@ -1059,14 +1081,26 @@ function openBlocking() {
     blockingDraft.value = draftBlocking(shots.value, shots.value.blocking);
   } catch (error) { ElMessage.error(error instanceof Error ? error.message : "无法读取镜头走位"); }
 }
+async function readBlockingFrame(path: string) {
+  const content = await files.getWorkspaceFiles().read(path);
+  const mime = blockingFrames.value.find(frame => frame.url === path)?.mimeType
+    ?? shots.value.assets.find(asset => asset.image?.path === path)?.image?.mimeType;
+  return new Blob([content], { type: mime || "application/octet-stream" });
+}
+async function blockingDirectory() {
+  return (await files.getWorkspaceFiles().list()).directory;
+}
 const blockingFrames = computed(() => {
   if (!blockingDraft.value) return [];
   const seen = new Set<string>();
   return flow.getNodes.value.flatMap(source => {
     const image = nodeImage(source.id);
-    if (!image || seen.has(image.path)) return [];
+    if (!image) return [];
+    const saved = normalizeDirecting(source.data.sceneDirecting);
+    const directing = saved?.image.path === image.path ? saved : undefined;
+    if (seen.has(image.path) && !directing) return [];
     seen.add(image.path);
-    return [{label: String(source.data.label || "画布图片"), url: image.path, mimeType: image.mimeType}];
+    return [{label: String(source.data.label || "画布图片"), url: image.path, mimeType: image.mimeType, directing}];
   });
 });
 async function suggestBlocking(plan: BlockingPlan, shotId: string, signal: AbortSignal, useImage = true) {
@@ -1088,27 +1122,32 @@ async function suggestBlocking(plan: BlockingPlan, shotId: string, signal: Abort
   if (!blockingDraft.value || shots.value !== doc || originalBlocking !== blockingRevision()) throw Error("镜头表已变化，请关闭后重新打开走位编辑器");
   return applyBlockingSuggestion(plan, doc, shotId, result.text);
 }
+const hasPlateDirection = computed(() => !!sceneLink.count.value && shots.value.shots.some(shot => sceneLink.plate(shot)?.directing));
+function layoutFor(shot: Shot) {
+  const layout = sceneLink.directing(shot);
+  if (layout) return directingConstraint(layout, shot.duration);
+  const doc = shots.value;
+  return doc.blocking && shotConstraint(doc.blocking, doc.shots, shot.id);
+}
 function boundBlocking(shotId: string) {
   const plan = shots.value.blocking, stage = plan?.shots[shotId];
-  if (!plan || !stage) return;
-  const constraint = shotConstraint(plan, shots.value.shots, shotId);
+  const shot = shots.value.shots.find(item => item.id === shotId);
+  const constraint = shot && layoutFor(shot);
   if (!constraint) return;
   const first = shots.value.batch.imageNodes[shotId], last = shots.value.batch.endFrameNodes?.[shotId];
-  const shot = shots.value.shots.find(item => item.id === shotId);
   const validFirst = first && shot && checkShotBatch(shot, first) && bindingMatches(first);
   const lastSource = last ? flow.findNode(last)?.data.shotEndSource : undefined;
   const firstImage = validFirst ? nodeImage(first) : undefined;
   const lastImage = last && shot && lastSource?.ownerId === id && lastSource.shotId === shotId && lastSource.layout === constraint.endImage
     && checkShotBatch(shot, last) && bindingMatches(last) ? nodeImage(last) : undefined;
-  const startFrame = stage.startFrame ?? (firstImage && {url:firstImage.path, mimeType:firstImage.mimeType});
-  const endFrame = stage.endFrame ?? (lastImage && {url:lastImage.path, mimeType:lastImage.mimeType});
+  const startFrame = stage?.startFrame ?? (firstImage && {url:firstImage.path, mimeType:firstImage.mimeType});
+  const endFrame = stage?.endFrame ?? (lastImage && {url:lastImage.path, mimeType:lastImage.mimeType});
   return { image: constraint.image, video: constraint.video,
     ...(validFirst ? {storyboardNodeId:first} : {}),
     ...(startFrame ? {startFrame} : {}), ...(endFrame ? {endFrame} : {}) };
 }
 function syncBlocking() {
   const doc = shots.value;
-  if (!doc.blocking) return;
   const active = new Set(doc.shots.map(shot => shot.id));
   const cache = new Map<string, ReturnType<typeof boundBlocking>>();
   for (const child of flow.getNodes.value) {
@@ -1120,8 +1159,8 @@ function syncBlocking() {
     if (JSON.stringify(child.data.shotBlocking) !== JSON.stringify(binding)) child.data.shotBlocking = binding;
   }
 }
-watch([() => file.ready.value, () => flow.getNodes.value.length, () => shots.value.blocking &&
-  JSON.stringify(Object.keys(shots.value.blocking.shots).map(shotId => boundBlocking(shotId)))],
+watch([() => file.ready.value, () => flow.getNodes.value.length, () => (shots.value.blocking || hasPlateDirection.value) &&
+  JSON.stringify(shots.value.shots.map(shot => boundBlocking(shot.id)))],
 ([ready]) => { if (ready && !savingBlocking.value) syncBlocking(); }, {flush: "post"});
 async function saveBlocking(draft: BlockingPlan) {
   if (savingBlocking.value || !blockingDraft.value) return;
@@ -1129,6 +1168,7 @@ async function saveBlocking(draft: BlockingPlan) {
   const doc = shots.value;
   try {
     const plan = normalizeBlocking(draft);
+    if (doc.shots.some(shot => draft.shots[shot.id]?.directing && !plan?.shots[shot.id]?.directing)) throw Error("本镜调度中有无效位置或关键帧，请先核对。");
     if (!plan || doc.shots.some(shot => !plan.shots[shot.id])) throw Error("走位草稿中缺少镜头或场景，请核对后再同步");
     if (originalBlocking !== blockingRevision()) throw Error("镜头表或走位已变化，请关闭后重新打开编辑器");
     const old = doc.blocking;
@@ -1339,10 +1379,148 @@ const canvasImages = computed(() => flow.getNodes.value.flatMap(item => {
   return image ? [{ nodeId: item.id, label: String(item.data?.label ?? "图片"), image,
     assetId: origin?.ownerId === id ? origin.assetId : undefined }] : [];
 }));
+
+const readBoardAssetSources = inject<ReadAssetSources | undefined>("readBoardAssetSources", undefined);
+const placeScriptAssetImages = inject<PlaceAssetImages | undefined>("placeScriptAssetImages", undefined);
+const registerScriptAssetHandler = inject<RegisterAssetHandler | undefined>("registerScriptAssetHandler", undefined);
+const canvasActive = inject("nodeCanvasActive", () => true);
+const sourceChoices = shallowRef<AssetSource[]>([]);
+watch([workbench, () => shots.value.step, canvasActive], () => { sourceChoices.value = []; });
+
+// 仅复用带明确来源且没有上游输入的静态图片。
+const boardImages = computed(() => staticAssetImages(flow, id));
+function boardImageNode(image: ImageValue) {
+  const loaded = boardImages.value.get(image.path);
+  return loaded?.mimeType === image.mimeType ? loaded.nodeId : null;
+}
+
+async function transferAssets(mode: "pull" | "place", signal: AbortSignal, action: (check: () => void) => Promise<string>) {
+  guardBackgroundWork();
+  if (!persistence?.() || !file.ready.value) throw Error(file.state.error || "请先打开脚本所在的画布并等待加载完成。");
+  if (previsBusy.value || gridOpen.value || blockingDraft.value || stageOpen.value || directorId.value || tableEditor.value?.editing) {
+    throw Error("请先完成脚本中正在进行的编辑。");
+  }
+  const verify = gridGuard();
+  const check = () => { signal.throwIfAborted(); verify(); };
+  batching.value = mode;
+  try {
+    return await gridWrite(async () => {
+      check();
+      await file.verifyRevision();
+      check();
+      return action(check);
+    });
+  } finally { batching.value = ""; }
+}
+
+type AssetBinding = { asset: ShotAsset; image: ImageValue; nodeId: string | null };
+async function saveAssetBindings(bindings: AssetBinding[], check: () => void) {
+  check();
+  if (!bindings.length) return;
+  const previous = bindings.map(({ asset }) => ({ image: asset.image, nodeId: asset.nodeId }));
+  for (const { asset, image, nodeId } of bindings) {
+    asset.image = image;
+    asset.nodeId = nodeId;
+  }
+  try { await file.touch(true); }
+  catch (error) {
+    bindings.forEach(({ asset, image, nodeId }, index) => {
+      if (asset.nodeId === nodeId && asset.image?.path === image.path) Object.assign(asset, previous[index]);
+    });
+    throw error;
+  }
+  check();
+}
+
+async function fillBoardImages(images: AssetPicture[], check: () => void) {
+  const assets = shots.value.assets;
+  if (!assets.length) throw Error("脚本还没有资产，请先在「准备资产」中新增或提取角色、场景、道具。");
+  const plan = planAssetFill(assets, images, assetBusy.value);
+  const bindings = plan.matches.map(({ asset, image: { path, mimeType } }) => {
+    const image = { path, mimeType };
+    return { asset, image, nodeId: boardImageNode(image) };
+  });
+  await saveAssetBindings(bindings, check);
+  return [`脚本已补图 ${bindings.length} 项`, plan.existing && `保留已有图 ${plan.existing} 项`, plan.processing && `处理中 ${plan.processing} 项`,
+    plan.conflicts && `同名冲突 ${plan.conflicts} 项`, plan.invalid && `图片失效 ${plan.invalid} 项`, plan.missing && `未匹配 ${plan.missing} 项`].filter(Boolean).join("，");
+}
+const receiveBoardImages: ScriptAssetHandler = (images, signal) => transferAssets("pull", signal, check => fillBoardImages(images, check));
+if (registerScriptAssetHandler) onScopeDispose(registerScriptAssetHandler(id, receiveBoardImages));
+
+async function pullBoardImages(sourceId?: string) {
+  const read = readBoardAssetSources, context = persistence?.();
+  if (!read || batching.value) return;
+  if (!context) return ElMessage.warning("请先打开脚本所在的画布。");
+  sourceChoices.value = [];
+  const signal = compileController.signal;
+  try {
+    const summary = await transferAssets("pull", signal, async check => {
+      const sources = await read(context.directory, signal, sourceId);
+      check();
+      if (!canvasActive() || !workbench.value || shots.value.step !== 2) return "";
+      if (!sources.length) throw Error("当前项目还没有可用的故事板作品。");
+      if (sourceId === undefined && sources.length > 1) {
+        sourceChoices.value = sources;
+        return "";
+      }
+      const source = sourceId === undefined ? sources[0] : sources.find(item => item.id === sourceId);
+      if (!source) throw Error("故事板作品已变化，请重新选择。");
+      if (!source.images.length) throw Error("该作品暂无可用的已采用图片。");
+      return fillBoardImages(source.images, check);
+    });
+    if (summary) ElMessage.info(summary);
+  } catch (error) { if (!signal.aborted) reportError(error); }
+}
+
+async function placeAssetImages() {
+  const place = placeScriptAssetImages, signal = compileController.signal;
+  if (!place || batching.value) return;
+  let focus: string[] = [];
+  try {
+    const summary = await transferAssets("place", signal, async check => {
+      const doc = shots.value;
+      if (!canvasActive() || !workbench.value || doc.step !== 2) return "";
+      const existing: string[] = [];
+      const targets = doc.assets.flatMap(asset => {
+        if (!asset.image || assetBusy.value.has(asset.id)) return [];
+        if (asset.nodeId && nodeImage(asset.nodeId)) { existing.push(asset.nodeId); return []; }
+        const image = { ...asset.image, name: asset.name, kind: asset.kind, assetId: asset.id };
+        return [{ asset, image, nodeId: asset.nodeId }];
+      });
+      if (!targets.length) {
+        focus = [...new Set(existing)];
+        return existing.length ? `${existing.length} 项资产图已在画布中，无需重复放入。` : "当前没有可放入画布的资产图。";
+      }
+      const result = await place(targets.map(item => item.image), id, doc.episodeTitle || nodeProps.value.label || "脚本");
+      check();
+      const bindings: AssetBinding[] = [];
+      for (const { asset, image, nodeId: previousId } of targets) {
+        const nodeId = result.nodes.get(image.path);
+        if (!nodeId) continue;
+        const output = nodeImage(nodeId);
+        if (!doc.assets.includes(asset) || assetBusy.value.has(asset.id) || asset.nodeId !== previousId || asset.name !== image.name || asset.kind !== image.kind ||
+          asset.image?.path !== image.path || asset.image.mimeType !== image.mimeType || output?.path !== image.path || output.mimeType !== image.mimeType) {
+          throw Error("资产图或节点已变化，图片节点已保留在画布中，请核对后重试。");
+        }
+        bindings.push({ asset, image: asset.image, nodeId });
+      }
+      await saveAssetBindings(bindings, check);
+      focus = [...result.nodes.values()];
+      return [`画布新增 ${result.added} 个图片节点`, `复用 ${result.nodes.size - result.added} 个`, existing.length && `保留原绑定 ${existing.length} 项`,
+        result.skipped && `跳过无效或丢失的图片 ${result.skipped} 张`].filter(Boolean).join("，");
+    });
+    if (focus.length && canvasActive() && workbench.value && shots.value.step === 2) focusNodes(focus);
+    if (summary) ElMessage.info(summary);
+  } catch (error) { if (!signal.aborted) reportError(error); }
+}
+
 function assetPrompt(asset: ShotAsset) {
-  const style = shots.value.style ? `${shots.value.style}。` : "";
-  if (asset.kind === "character") return `${style}角色设定图：${asset.name}。${asset.description}。角色三视图（正面、侧面、背面）加面部特写，全身站姿，纯白背景，无文字。`;
-  if (asset.kind === "scene") return `${style}场景概念图：${asset.name}。${asset.description}。不出现人物，广角全景，交代空间结构与光线，无文字。`;
+  if (asset.customImagePrompt?.trim()) return asset.customImagePrompt;
+  const art = asset.kind === "scene" || (asset.kind === "character" && asset.characterForm !== "human")
+    ? assetStyleText(shots.value.style || "") : shots.value.style;
+  const style = art ? `${art}。` : "";
+  if (asset.kind === "character") return `${style}角色设定图：${asset.name}。${asset.description}。${characterViews(asset.characterForm)}`;
+  if (asset.kind === "scene") return `${style}场景概念图：${asset.name}。${asset.description}。广角全景，交代空间结构与光线。${emptyPlateRule}`;
   return `${style}道具设定图：${asset.name}。${asset.description}。单个道具多角度展示，纯白背景，材质细节清晰，无文字。`;
 }
 function imageNodeData(prompt: string, ratio: string, extra: Record<string, unknown> = {}) {
@@ -1350,7 +1528,7 @@ function imageNodeData(prompt: string, ratio: string, extra: Record<string, unkn
 }
 // 资产图按「准备资产」里选的生图模型、比例和分辨率建节点；比例选自动时道具 1:1，其余 16:9。
 function assetNodeData(asset: ShotAsset, prompt: string) {
-  return imageNodeData(prompt, "", { ...imageNodeSettings(imageSettings.value, media.imageModels.value, media.defaultImageModel.value, asset.kind === "prop" ? "1:1" : "16:9"), shotAsset: { ownerId: id, assetId: asset.id } });
+  return imageNodeData(prompt, "", { ...imageNodeSettings(imageSettings.value, media.imageModels.value, media.defaultImageModel.value, asset.kind === "prop" ? "1:1" : "16:9"), shotAsset: { ownerId: id, assetId: asset.id, kind: asset.kind, characterForm: asset.characterForm } });
 }
 async function generateAsset(asset: ShotAsset, prompt: string) {
   if (assetBusy.value.has(asset.id) || !shots.value.assets.includes(asset)) return;
@@ -1399,6 +1577,7 @@ async function persistReview() {
 }
 function assetToLibrary(asset: ShotAsset) {
   if (asset.nodeId && flow.findNode(asset.nodeId)) { jumpToAsset(asset); ElMessage.info("已跳到对应图片节点，在节点上方工具条点「添加到素材库」即可保存到共用资产库"); return; }
+  if (placeScriptAssetImages) { ElMessage.info("请先点「一键放入画布」，再从图片节点添加到共用资产库。"); return; }
   ElMessage.info("请先用「批量生成分镜」或「AI 生成」把这张图放到画布上，再从图片节点保存到共用资产库");
 }
 function removeAsset(asset: ShotAsset, stripMentions: boolean) {
@@ -1420,6 +1599,8 @@ async function confirmGenerateAll() {
     generateAll.visible = false;
     return ElMessage.info("所选资产已有图片、任务或已移除，未重复提交。");
   }
+  const blank = items.find(item => !item.prompt.trim());
+  if (blank) return ElMessage.warning(`请填写「${blank.asset.name}」的生图提示词`);
   generateAll.busy = true;
   items.forEach(item => startingAssets.add(item.asset.id));
   try {
@@ -1429,7 +1610,10 @@ async function confirmGenerateAll() {
       type: "remote-imageGenerationNode", label: `${assetKindLabels[item.asset.kind]} · ${item.asset.name}`, width: 360, height: 300,
       data: assetNodeData(item.asset, item.prompt),
     })), { columns: 5 });
-    items.forEach((item, index) => { item.asset.nodeId = ids[index]!; });
+    items.forEach(({asset, prompt}, index) => {
+      asset.nodeId = ids[index]!;
+      asset.customImagePrompt = prompt === assetPrompt({...asset, customImagePrompt: undefined}) ? undefined : prompt;
+    });
     shots.value.batch.assetGroupId = groupId;
     changed();
     generateAll.visible = false;
@@ -1502,17 +1686,22 @@ async function synthesize(shotIds: string[], mode: "smart" | "concat") {
 }
 
 // —— 批量生成分镜 / 视频 ——
+function needsAssetNode(asset: ShotAsset) {
+  // 撤销资产组后原图仍在脚本里，失效的节点可补建；定版机位不能自动换源。
+  return !asset.nodeId || (!asset.scenePlate && !flow.findNode(asset.nodeId));
+}
+function assetUnavailable(asset: ShotAsset) {
+  return !asset.image?.path || !needsAssetNode(asset) && nodeImage(asset.nodeId!)?.path !== asset.image.path;
+}
 async function ensureAssetNodes(assets: ShotAsset[]) {
-  // 上传的图片还没有画布节点：放进一个图片节点，便于连线引用。
-  const loose = [...new Set(assets)].filter(asset => asset.image && !asset.nodeId);
+  const loose = [...new Set(assets)].filter(asset => asset.image && needsAssetNode(asset));
   if (!loose.length) return;
-  const self = flow.findNode(id)!;
-  const { groupId, ids } = addGroupedNodes(flow, self, `资产组 · ${shots.value.episodeTitle || nodeProps.value.label}`, loose.map(asset => ({
-    type: "remote-imageNode", label: `${assetKindLabels[asset.kind]} · ${asset.name}`, width: 300, height: 260,
-    data: { outputs: { image: { dataType: "IMAGE", value: { url: asset.image!.path, mimeType: asset.image!.mimeType } } }, shotAsset: { ownerId: id, assetId: asset.id } },
-  })), { columns: 5 });
-  loose.forEach((asset, index) => { asset.nodeId = ids[index]!; });
-  shots.value.batch.assetGroupId ??= groupId;
+  const self = flow.findNode(id);
+  if (!self) throw Error("脚本节点已不在画布上");
+  const images = loose.map(asset => ({ ...asset.image!, assetId: asset.id, kind: asset.kind, name: asset.name }));
+  const { nodes, groupId } = placeAssetNodes(flow, images, shots.value.episodeTitle || nodeProps.value.label || "脚本", self);
+  for (const asset of loose) asset.nodeId = nodes.get(asset.image!.path)!;
+  if (groupId) shots.value.batch.assetGroupId ??= groupId;
 }
 function sourceHandle(nodeId: string) {
   const handles = (flow.findNode(nodeId)?.data as { handles?: { id: string; type: string; dataType: unknown }[] } | undefined)?.handles;
@@ -1521,10 +1710,10 @@ function sourceHandle(nodeId: string) {
 
 function availableAssets(list: ShotAsset[], limit: number, label: string, notes: string[], shot: Shot, frames: GridFrame[] = [], singleFrame = false, video = false) {
   if (limit < 1 && list.some(asset => asset.scenePlate) && !video) {
-    throw Error(label + " 已应用定版机位，请切换到支持参考图的图片模型，或在 AI 片场解除引用。");
+    throw Error(label + " 已应用机位或调度底图，请切换到支持参考图的图片模型，或解除该引用。");
   }
   const includeShot = !singleFrame || !frames[0]?.action.trim();
-  const known = [...shots.value.assets, ...list.filter(asset => asset.scenePlate)].map(asset => asset.name);
+  const known = [...shots.value.assets, ...list].map(asset => asset.name);
   const missingNames = new Set((includeShot ? shot.originalAssets ?? [] : []).filter(name => !known.includes(name)));
   const text = [...(includeShot ? [shot.description, shot.imagePrompt, shot.videoPrompt] : []), ...frames.map(frame => frame.action)].join("\n");
   for (const match of text.matchAll(/@([^\s@，。！？、；：,.!?;:（）()「」\[\]]{1,80})/g)) {
@@ -1536,7 +1725,7 @@ function availableAssets(list: ShotAsset[], limit: number, label: string, notes:
   const missing: string[] = [], excess: string[] = [];
   for (const asset of list) {
     const path = asset.image?.path;
-    if (!path || asset.nodeId && nodeImage(asset.nodeId)?.path !== path) {
+    if (!path || assetUnavailable(asset)) {
       missing.push(asset.name);
       continue;
     }
@@ -1612,6 +1801,10 @@ function validateShot(shot: Shot) {
 
 const gridSettings = computed(() => normalizeGrid(shots.value.grid, shots.value.shots));
 
+function gridOptions(grid: GridSettings) {
+  return gridImageOptions(grid, media.imageModels.value, media.defaultImageModel.value, projectRatio.value);
+}
+
 async function suggestGrid(shotId: string, interval: GridInterval | "ai", signal: AbortSignal) {
   const doc = shots.value, verify = gridGuard();
   const shot = doc.shots.find(item => item.id === shotId);
@@ -1642,12 +1835,11 @@ type GridCamera = "auto" | "locked" | "moving";
 type GridRequest = { grid: GridSettings; keys: string[]; run: boolean; replace?: boolean; camera?: GridCamera; standalone?: boolean; correction?: string };
 
 function gridAssets(shot: Shot, frame: GridFrame, camera?: GridCamera) {
-  return sceneLink.assets(shot, frameAssets(shot, shots.value.assets, camera ? { ...frame, action: gridAction(shot, frame) } : frame));
+  return sceneLink.assets(shot, frameAssets(shot, shots.value.assets, camera ? { ...frame, action: gridAction(shot, frame) } : frame), frame.from);
 }
 
-function gridImageInput(shot: Shot, assets: ShotAsset[], camera?: GridCamera) {
-  // 旧节点记录了模型容量。连戏结果与原图绑定，切换模型不应丢失定场。
-  return JSON.stringify([shotBatchStamp(shot, !!camera), camera ?? pictureLimit(media.defaultImageModel.value), assets.map(asset => [asset.id, asset.nodeId, asset.nodeId ? nodeImage(asset.nodeId)?.path : asset.image?.path])]);
+function gridImageInput(shot: Shot, assets: ShotAsset[], mode: GridCamera | number) {
+  return JSON.stringify([shotBatchStamp(shot, typeof mode === "string"), mode, assets.map(asset => [asset.id, asset.nodeId, asset.nodeId ? nodeImage(asset.nodeId)?.path : asset.image?.path])]);
 }
 
 function gridNode(shot: Shot, frame: GridFrame) {
@@ -1655,9 +1847,15 @@ function gridNode(shot: Shot, frame: GridFrame) {
   const mapped = doc.batch.gridImageNodes?.[frame.key];
   const source = mapped ? flow.findNode(mapped) : undefined;
   const marker = source?.data.shotGridSource;
-  if (source?.type === "remote-imageGenerationNode" && marker?.ownerId === id && marker.shotId === shot.id
-    && marker.frame === JSON.stringify(frame) && marker.input === gridImageInput(shot, gridAssets(shot, frame, marker.camera), marker.camera)
-    && marker.layout === gridFrameBlocking(doc.blocking, doc.shots, shot, frame)) return source;
+  if (source?.type !== "remote-imageGenerationNode" || marker?.ownerId !== id || marker.shotId !== shot.id || marker.frame !== JSON.stringify(frame)) return;
+  let mode = marker.camera ?? marker.referenceLimit;
+  if (mode === undefined) {
+    // 旧独立画格仅在输入快照中记录了当时的上限，切换默认模型后仍按原值核对。
+    try { mode = JSON.parse(marker.input)?.[1]; } catch { return; }
+    if (!Number.isInteger(mode) || mode < 0 || mode > 10) return;
+  }
+  if (marker.input === gridImageInput(shot, gridAssets(shot, frame, marker.camera), mode)
+    && marker.layout === gridFrameBlocking(doc.blocking, doc.shots, shot, frame, sceneLink.directing(shot))) return source;
 }
 
 function gridTaskPending(nodeId?: string) {
@@ -1685,7 +1883,11 @@ function gridSequence(shot: Shot, settings = gridSettings.value) {
     const confirmed = !index && !!stamp && !pending && stamp === shots.value.batch.gridAnchors?.[shot.id] && bindingMatches(nodeId!);
     if (confirmed) anchor = stamp;
     previous = (confirmed || index && linked) && !pending ? stamp : "";
-    return { frame, nodeId, image, imagePath: image?.path, stamp, parents, confirmed, linked, pending, issue, camera: marker?.camera as GridCamera | undefined };
+    const output = source && !image ? {
+      model: source.data.model, followDefaultModel: source.data.followDefaultModel, size: source.data.size,
+      ratio: source.data.ratio, imageCount: source.data.imageCount,
+    } : undefined;
+    return { frame, nodeId, image, imagePath: image?.path, stamp, parents, confirmed, linked, pending, issue, output, camera: marker?.camera as GridCamera | undefined };
   });
 }
 
@@ -1735,7 +1937,8 @@ async function redoSceneImage(row: SceneReviewRow) {
     const suggestion = saved?.report.correction?.replace(/\{\{\s*ref\s+\d+\s*\}\}/gi, "参考图").replaceAll("@", "");
     const correction = suggestion ? "\n场景修正要求：" + suggestion : "";
     const grid = source.data.shotGridSource;
-    const note = grid ? "使用默认图片模型。连戏画格重做后，需重新核对后续画格。" : "沿用原节点的模型设置。";
+    const gridImage = grid && gridOptions(gridSettings.value);
+    const note = grid ? `使用宫格设置「${gridImage.label}」。连戏画格重做后，需重新核对后续画格。` : "沿用原节点的模型设置。";
     const ok = await ElMessageBox.confirm(row.label + " 将创建新节点并生成 1 张，可能产生费用。旧图留在画布上。" + note + correction,
       "重做本张", { confirmButtonText: "创建并生成", cancelButtonText: "取消" }).then(() => true, () => false);
     if (!ok) return;
@@ -1743,6 +1946,7 @@ async function redoSceneImage(row: SceneReviewRow) {
     if (batching.value || gridJobs.has(shot.id) || !reviewRows.value.some(item => item.key === row.key) || flow.findNode(row.nodeId) !== source)
       throw Error("分镜、引用或任务状态已变化，请重新核对。");
     if (grid) {
+      if (JSON.stringify(gridImage.output) !== JSON.stringify(gridOptions(gridSettings.value).output)) throw Error("宫格生图设置已变化，请重新核对。");
       const sequence = gridSequence(shot), pos = sequence.findIndex(item => item.nodeId === row.nodeId);
       const entry = sequence[pos], prior = sequence[pos - 1];
       if (!entry) throw Error("本格已变化，请重新核对。");
@@ -1887,6 +2091,12 @@ if (registerWritingSync) onScopeDispose(registerWritingSync(id, (input, signal) 
 function mergeGridSettings(base: GridSettings, draft: GridSettings, owner?: string) {
   const current = normalizeGrid(shots.value.grid, shots.value.shots);
   const same = (left: unknown, right: unknown) => JSON.stringify(left) === JSON.stringify(right);
+  if (draft.imageModel !== base.imageModel || draft.imageSize !== base.imageSize) {
+    if ((current.imageModel !== base.imageModel || current.imageSize !== base.imageSize) &&
+      (current.imageModel !== draft.imageModel || current.imageSize !== draft.imageSize)) throw Error("宫格生图设置已变化，请重新核对。");
+    current.imageModel = draft.imageModel;
+    current.imageSize = draft.imageSize;
+  }
   if (draft.adaptive !== current.adaptive) {
     if (base.adaptive !== current.adaptive) throw Error("取帧方式已变化，请重新核对。");
     if (draft.adaptive) current.adaptive = true;
@@ -1921,6 +2131,13 @@ onScopeDispose(() => { for (const job of gridJobs.values()) job.controller.abort
 type GridTarget = { shot: Shot; index: number; frame: GridFrame };
 type GridPlan = GridTarget & { references: BatchReference[]; prompt: string; camera?: GridCamera; parents?: string; appearance?: Record<string, unknown> };
 
+function gridAppearance(nodeId?: string) {
+  const saved = nodeId ? flow.findNode(nodeId)?.data.writingProduction : undefined;
+  if (saved && Object.hasOwn(saved, "projectStyle")) {
+    return { projectStyle: saved.projectStyle, projectStyleImage: saved.projectStyleImage };
+  }
+}
+
 function gridReferences(assets: ShotAsset[], anchor?: string, previous?: string) {
   const refs = assets.map(asset => {
     const ref = assetReference(asset);
@@ -1939,7 +2156,7 @@ function gridReferences(assets: ShotAsset[], anchor?: string, previous?: string)
   return refs;
 }
 
-async function saveGridPlans(settings: GridSettings | undefined, ratio: string, plans: GridPlan[]) {
+async function saveGridPlans(settings: GridSettings | undefined, image: ReturnType<typeof gridOptions>, plans: GridPlan[]) {
   const doc = shots.value, previous = doc.grid, previousNodes = doc.batch.gridImageNodes;
   const self = flow.findNode(id);
   if (!self || self !== node) throw Error("已离开当前画布。");
@@ -1948,15 +2165,17 @@ async function saveGridPlans(settings: GridSettings | undefined, ratio: string, 
     if (settings) doc.grid = settings;
     const targets: string[] = [];
     if (plans.length) {
+      const referenceLimit = pictureLimit(image.selected);
       const items = plans.map(({ frame, shot, index, prompt, references, camera, parents, appearance }) => {
-        const layout = gridFrameBlocking(doc.blocking, doc.shots, shot, frame);
+        const layout = gridFrameBlocking(doc.blocking, doc.shots, shot, frame, sceneLink.directing(shot));
         return {
           type: "remote-imageGenerationNode", label: `分镜 ${String(index + 1).padStart(2, "0")} · ${frameTime(frame.from, frame.to)}`, width: 360, height: 300,
           data: {
-            ...batchPrompt(prompt, references, doc.assets), ratio,
+            ...batchPrompt(prompt, references, doc.assets), ...image.output, imageCount: 1,
             shotSource: { ownerId: id, shotId: shot.id, number: index + 1 }, shotBatchStamp: shotBatchStamp(shot, !!camera),
             shotGridSource: { ownerId: id, shotId: shot.id, frame: JSON.stringify(frame), layout,
-              input: gridImageInput(shot, gridAssets(shot, frame, camera), camera), ...(camera && { camera, parents }) },
+              input: gridImageInput(shot, gridAssets(shot, frame, camera), camera ?? referenceLimit),
+              ...(camera ? { camera, parents } : { referenceLimit }) },
             ...(appearance && { writingProduction: appearance }),
             ...(layout ? { shotBlocking: { image: layout, video: "" } } : {}),
           },
@@ -1984,13 +2203,24 @@ async function saveGridPlans(settings: GridSettings | undefined, ratio: string, 
   }
 }
 
-async function runGridFrame(nodeId: string, verify: () => void, checkInputs: () => void) {
+function canReuseGrid(nodeId: string, output: GridOutput, references: BatchReference[]) {
+  const data = flow.findNode(nodeId)?.data;
+  const previous = data?.shotBatchReferences as BatchReference[] | undefined;
+  return !!data && canStart(nodeId) && gridOutputMatches(output, data) && previous?.length === references.length &&
+    references.every(({ source, handle, path }, index) => {
+      const saved = previous[index];
+      return saved?.source === source && saved.handle === handle && saved.path === path;
+    });
+}
+
+async function verifyGridFrame(nodeId: string, image: ReturnType<typeof gridOptions>) {
   const child = flow.findNode(nodeId);
   if (!child) throw Error("画格节点已移除。");
-  const { config } = await callNode(nodeId, "node:getConfig") as { config: { count: number; modelId: string; providerId: string } };
-  const model = media.defaultImageModel.value;
-  if (!model || config.count !== 1 || config.modelId !== model.modelId || config.providerId !== model.providerId) {
-    throw Error("请核对画格节点是否使用当前默认图片模型、单次生成 1 张。");
+  const { config } = await callNode(nodeId, "node:getConfig") as { config: { count: number; modelId: string; providerId: string; size: string; ratio: string } };
+  const model = image.selected;
+  if (!model || config.count !== 1 || config.modelId !== model.modelId || config.providerId !== model.providerId ||
+    config.size !== image.output.size || config.ratio !== image.output.ratio) {
+    throw Error("画格节点的模型、分辨率、比例或张数已变化，请核对宫格生图设置。");
   }
   const preview = await callNode(nodeId, "node:getGenerationPreview", { quote: false }) as { available: boolean; references?: string[] };
   const expected = child.data.shotBatchReferences as BatchReference[];
@@ -1998,10 +2228,15 @@ async function runGridFrame(nodeId: string, verify: () => void, checkInputs: () 
     throw Error("画格的实际参考图或顺序已变化，请核对图片节点。");
   }
   if (preview.references.length > pictureLimit(model)) throw Error("含项目画风和定妆图的参考总数超过上限，请调整素材或模型。");
+  return child;
+}
+
+async function runGridFrame(nodeId: string, image: ReturnType<typeof gridOptions>, verify: () => void, checkInputs: () => void) {
+  const child = await verifyGridFrame(nodeId, image);
   await gridWrite(() => file.verifyRevision());
   verify();
   checkInputs();
-  if (!eligible(nodeId, "images")) throw Error("画格已出图、任务待确认或引用已变化，请核对后继续。");
+  if (!eligible(nodeId, "images") || !gridOutputMatches(image.output, child.data)) throw Error("画格已出图、任务待确认或配置已变化，请核对后继续。");
   const before = child.data.mediaTask?.taskId;
   await callNode(nodeId, "node:generateImage");
   // 图片工具仅返回启动状态，须等节点保存画布成功后再将图片交给下格。
@@ -2024,7 +2259,7 @@ async function runGridFrame(nodeId: string, verify: () => void, checkInputs: () 
   throw Error("等待本格超过 30 分钟，请在图片节点复查原任务。");
 }
 
-async function sequenceGridImages(targets: GridTarget[], base: GridSettings, settings: GridSettings, ratio: string, request: GridRequest, job: GridJob, readInputs: () => string, verifyCanvas: () => void) {
+async function sequenceGridImages(targets: GridTarget[], base: GridSettings, settings: GridSettings, image: ReturnType<typeof gridOptions>, request: GridRequest, job: GridJob, readInputs: () => string, verifyCanvas: () => void) {
   const signal = job.controller.signal;
   const { camera, replace, run, standalone = false } = request;
   const shot = targets[0]!.shot, doc = shots.value;
@@ -2047,7 +2282,6 @@ async function sequenceGridImages(targets: GridTarget[], base: GridSettings, set
     || targets.some(({ frame }, index) => sequence[start + index]?.frame.key !== frame.key)) {
     throw Error("请先核对首格和前面的画格，再按顺序继续。");
   }
-  if (run && !media.defaultImageModel.value) throw Error("请先配置默认图片模型。");
   const verify = () => {
     signal.throwIfAborted();
     verifyCanvas();
@@ -2055,21 +2289,18 @@ async function sequenceGridImages(targets: GridTarget[], base: GridSettings, set
   };
   verify();
   const notes: string[] = [];
-  const limit = pictureLimit(media.defaultImageModel.value);
+  const limit = pictureLimit(image.selected);
   const chosen = targets.map(({ frame }) => {
     const assets = gridAssets(shot, frame, camera);
     const label = frameTime(frame.from, frame.to);
-    const missing = assets.filter(asset => !asset.image?.path || asset.nodeId && nodeImage(asset.nodeId)?.path !== asset.image.path);
+    const missing = assets.filter(assetUnavailable);
     if (missing.length) throw Error(`${label} 缺少参考图「${missing.map(asset => asset.name).join("、")}」，请先补图或切到独立生成。`);
     return availableAssets(assets, Infinity, label, notes, shot, [{ ...frame, action: gridAction(shot, frame) }], true);
   });
   const original = readInputs();
   if (!await approveBatch("连戏素材核对", notes, readInputs)) return;
   const styleSource = standalone ? sequence[start]!.nodeId : start ? first.nodeId : !replace && first.linked && first.camera === camera ? first.nodeId : undefined;
-  const savedStyle = styleSource ? flow.findNode(styleSource)?.data.writingProduction : undefined;
-  const appearance = savedStyle && Object.hasOwn(savedStyle, "projectStyle")
-    ? { projectStyle: savedStyle.projectStyle, projectStyleImage: savedStyle.projectStyleImage }
-    : start ? { projectStyle: null } : run && canReadProjectSetup() ? await previewProjectStyle() : undefined;
+  const appearance = gridAppearance(styleSource) ?? (start ? { projectStyle: null } : run && canReadProjectSetup() ? await previewProjectStyle() : undefined);
   verify();
   if (readInputs() !== original) throw Error("本镜脚本、资产或模型已变化，请重新核对。");
   await ensureAssetNodes(chosen.flat());
@@ -2106,14 +2337,14 @@ async function sequenceGridImages(targets: GridTarget[], base: GridSettings, set
     if (references.length + styleCount > limit) throw Error("参考图数量已超过模型上限。");
     const fixed = camera === "locked" || camera === "auto" && isFixedCamera(shot, frame);
     const prompt = gridDirectionPrompt(shot, frame, doc.style, fixed, !!anchor) + (request.correction || "");
-    const reuse = !replace && entry.linked && entry.camera === camera && entry.nodeId && canStart(entry.nodeId);
+    const reuse = !replace && entry.linked && entry.camera === camera && entry.nodeId && canReuseGrid(entry.nodeId, image.output, references);
     // 前序未就绪时保留逐格提示和本格资产，按独立图片保存，不计入连戏进度。
     const plan = { ...target, prompt, references, camera: standalone ? undefined : camera, parents: entry.parents, appearance };
     const [created] = await gridWrite(() => {
       verify();
       checkInputs();
       // 只有首次提交才保存本次设置，后面每格都保留其他镜头最新的编辑。
-      return saveGridPlans(index ? undefined : mergeGridSettings(base, settings, shot.id), ratio, reuse ? [] : [plan]);
+      return saveGridPlans(index ? undefined : mergeGridSettings(base, settings, shot.id), image, reuse ? [] : [plan]);
     });
     const childId = created ?? entry.nodeId!;
     verify();
@@ -2121,7 +2352,7 @@ async function sequenceGridImages(targets: GridTarget[], base: GridSettings, set
     const child = flow.findNode(childId);
     if (!child) throw Error("画格节点已移除。");
     if (reuse && appearance) child.data.writingProduction = appearance;
-    await runGridFrame(childId, verify, checkInputs);
+    await runGridFrame(childId, image, verify, checkInputs);
     verify();
     checkInputs();
     const completed = gridSequence(shot)[position];
@@ -2163,33 +2394,52 @@ async function batchGridImages(request: GridRequest) {
   else batching.value = "grid";
   // 其他镜头的出图、草稿和页面切换不会改变本次提交的内容。
   const readInputs = () => JSON.stringify([
-    projectRatio.value, media.defaultImageModel.value,
+    projectRatio.value, gridOptions(settings).selected,
     [...new Set(targets.map(item => item.shot))].map(shot => [
       shot.id, doc.shots.indexOf(shot), shotBatchStamp(shot, true), shot.promptSource, doc.batch.gridAnchors?.[shot.id],
     ]),
     targets.map(({ shot, frame }) => [
-      gridFrameBlocking(doc.blocking, doc.shots, shot, frame),
+      gridFrameBlocking(doc.blocking, doc.shots, shot, frame, sceneLink.directing(shot)),
       gridAssets(shot, frame, camera).map(asset => [asset.id, asset.name, asset.kind, asset.image?.path, asset.nodeId, asset.nodeId && nodeImage(asset.nodeId)?.path]),
     ]),
   ]);
   try {
     if (!media.models.value.length) await media.load();
     verifyCanvas();
-    const notes: string[] = [], ratio = plannedRatio("image", notes);
-    const limit = pictureLimit(media.defaultImageModel.value);
+    const image = gridOptions(settings);
+    if (!image.selected && (run || settings.imageModel !== "auto")) throw Error("请先选择可用的宫格生图模型。");
+    if (image.invalidSize) throw Error("当前模型不支持已选分辨率，请在宫格分镜中重新选择。");
+    const notes: string[] = [], limit = pictureLimit(image.selected);
+    if (image.output.ratio !== projectRatio.value) notes.push(`「${image.selected?.label}」不支持 ${projectRatio.value}，将使用${image.output.ratio || "模型默认画幅"}。`);
+    if (image.sizeRatioMismatch) notes.push(`固定分辨率 ${image.output.size} 与画幅 ${image.output.ratio || projectRatio.value} 不一致，实际出图可能以像素尺寸为准。`);
     for (const { shot } of targets) validateShot(shot);
     if (job) {
       if (await approveBatch("宫格分镜画幅核对", notes, readInputs)) {
         verifyCanvas();
-        await sequenceGridImages(targets, base, settings, ratio, request, job, readInputs, verifyCanvas);
+        await sequenceGridImages(targets, base, settings, image, request, job, readInputs, verifyCanvas);
       }
       return;
     }
-    const chosen = targets.map(({ shot, index, frame }) =>
-      availableAssets(gridAssets(shot, frame), limit, `第 ${index + 1} 镜 ${frameTime(frame.from, frame.to)}`, notes, shot, [frame], true));
+    // 独立出图也要在核对引用之前确认画风，避免图片节点在核对后再追加一张画风图。
+    const appearances = targets.map(({ shot, frame }) => {
+      const source = !replace && gridNode(shot, frame);
+      if (source && !source.data.shotGridSource.camera && canStart(source.id) && bindingMatches(source.id)
+        && gridOutputMatches(image.output, source.data)) return gridAppearance(source.id);
+    });
+    const original = readInputs();
+    const projectStyle = run && appearances.some(style => !style) && canReadProjectSetup() ? await previewProjectStyle() : undefined;
+    verifyCanvas();
+    if (readInputs() !== original) throw Error("脚本、素材或图片模型已变更，请重新核对。");
+    const chosen = targets.map(({ shot, index, frame }, position) => {
+      const appearance = appearances[position] ?? projectStyle;
+      const slots = limit - Number(!!appearance?.projectStyleImage);
+      if (slots < 0) throw Error("当前模型不支持项目画风参考图，请调整画风或更换模型。");
+      const assets = availableAssets(gridAssets(shot, frame), slots, `第 ${index + 1} 镜 ${frameTime(frame.from, frame.to)}`, notes, shot, [frame], true);
+      return { assets, appearance };
+    });
     if (!await approveBatch("宫格分镜引用核对", notes, readInputs)) return;
     verifyCanvas();
-    await ensureAssetNodes(chosen.flat());
+    await ensureAssetNodes(chosen.flatMap(item => item.assets));
     verifyCanvas();
     const startIds: string[] = [];
     const plans: GridPlan[] = [];
@@ -2197,9 +2447,14 @@ async function batchGridImages(request: GridRequest) {
       const { shot, frame } = target;
       if (gridTaskPending(doc.batch.gridImageNodes?.[frame.key])) continue;
       const existing = replace ? undefined : gridNode(shot, frame);
+      const { assets, appearance } = chosen[index]!;
+      const references = assets.map(assetReference);
       if (existing && !existing.data.shotGridSource.camera && bindingMatches(existing.id)) {
-        if (canStart(existing.id)) startIds.push(existing.id);
-        continue;
+        if (!canStart(existing.id)) continue;
+        if (canReuseGrid(existing.id, image.output, references)) {
+          startIds.push(existing.id);
+          continue;
+        }
       }
       const lens = [frame.shotSize, frame.camera && `机位 ${frame.camera}`, frame.focalLength && `焦距 ${frame.focalLength}`, frame.aperture && `光圈 ${frame.aperture}`].filter(Boolean).join("，");
       const prompt = [
@@ -2210,7 +2465,7 @@ async function batchGridImages(request: GridRequest) {
         doc.style && `统一画风：${doc.style}`,
         `本格镜头为${gridViewLabel(frame.view)}${lens ? `，${lens}` : ""}。${frame.movement ? `构图取自运镜「${frame.movement}」的当前时刻。` : ""}`,
       ].filter(Boolean).join("\n\n");
-      plans.push({ ...target, prompt: prompt + (request.correction || ""), references: chosen[index]!.map(assetReference) });
+      plans.push({ ...target, prompt: prompt + (request.correction || ""), references, appearance });
     }
     startIds.push(...await gridWrite(() => {
       verifyCanvas();
@@ -2222,11 +2477,15 @@ async function batchGridImages(request: GridRequest) {
         if (entry) draft.shots[shotId] = entry;
         else delete draft.shots[shotId];
       }
-      return saveGridPlans(mergeGridSettings(base, draft), ratio, plans);
+      return saveGridPlans(mergeGridSettings(base, draft), image, plans);
     }));
     verifyCanvas();
     if (run && startIds.length) {
-      const failed = await startVerified(startIds, "images");
+      if (projectStyle) for (const nodeId of startIds) {
+        const child = flow.findNode(nodeId);
+        if (child && !gridAppearance(nodeId)) child.data.writingProduction = { ...child.data.writingProduction, ...projectStyle };
+      }
+      const failed = await startVerified(startIds, "images", image);
       if (failed) ElMessage.warning(`${failed} 张宫格分镜启动失败，可在画布上检查并重试`);
       else ElMessage.success(`已开始生成 ${startIds.length} 张宫格分镜`);
     } else if (plans.length) ElMessage.success(`已创建 ${plans.length} 个宫格分镜图节点`);
@@ -2264,7 +2523,7 @@ async function batchImages() {
     const notes: string[] = [], ratio = plannedRatio("image", notes);
     const chosen = doc.shots.map((shot, index) => {
       validateShot(shot);
-      return availableAssets(sceneLink.assets(shot, shotAssets(shot, doc.assets)), pictureLimit(media.defaultImageModel.value), `第 ${index + 1} 镜`, notes, shot);
+      return availableAssets(sceneLink.assets(shot, shotAssets(shot, doc.assets), 0), pictureLimit(media.defaultImageModel.value), `第 ${index + 1} 镜`, notes, shot);
     });
     if (!await approveBatch("分镜图引用核对", notes, imageBatchRevision)) return;
     await ensureAssetNodes(chosen.flat());
@@ -2291,10 +2550,10 @@ async function batchImages() {
 }
 async function createEndBoards() {
   const doc = shots.value, plan = doc.blocking, self = flow.findNode(id);
-  if (!plan || !self || batching.value) return;
+  if ((!plan && !hasPlateDirection.value) || !self || batching.value) return;
   const plans = doc.shots.flatMap((shot, index) => {
-    const stage = plan.shots[shot.id], layout = shotConstraint(plan, doc.shots, shot.id)?.endImage;
-    if (!layout || !stage || stage.endFrame) return [];
+    const stage = plan?.shots[shot.id], layout = layoutFor(shot)?.endImage;
+    if (!layout || stage?.endFrame) return [];
     const existingId = doc.batch.endFrameNodes?.[shot.id], existing = existingId ? flow.findNode(existingId) : undefined;
     if (existing?.data.shotEndSource?.ownerId === id && existing.data.shotEndSource.shotId === shot.id && existing.data.shotEndSource.layout === layout
       && checkShotBatch(shot, existing.id) && bindingMatches(existing.id)) return [];
@@ -2312,8 +2571,8 @@ async function createEndBoards() {
     const choices = plans.map(({shot,index,layout}) => {
       validateShot(shot);
       const firstId = doc.batch.imageNodes[shot.id], first = firstId && flow.findNode(firstId);
-      const start = limit > Number(!!sceneLink.plate(shot)) && first && checkShotBatch(shot, first.id) && bindingMatches(first.id) && nodeImage(first.id) ? first.id : undefined;
-      const used = availableAssets(sceneLink.assets(shot, shotAssets(shot, doc.assets)), limit - Number(!!start), `第 ${index + 1} 镜尾帧`, notes, shot);
+      const start = limit > Number(!!sceneLink.plate(shot) || !!sceneLink.directing(shot)) && first && checkShotBatch(shot, first.id) && bindingMatches(first.id) && nodeImage(first.id) ? first.id : undefined;
+      const used = availableAssets(sceneLink.assets(shot, shotAssets(shot, doc.assets), shot.duration), limit - Number(!!start), `第 ${index + 1} 镜尾帧`, notes, shot);
       return { shot, index, layout, used, start };
     });
     if (!await approveBatch("尾帧分镜引用核对", notes, imageBatchRevision)) return;
@@ -2469,12 +2728,18 @@ function eligible(nodeId: string, kind: BatchKind) {
   return mapped[shot.id] === nodeId && checkShotBatch(shot, nodeId);
 }
 
-async function startVerified(nodeIds: string[], kind: BatchKind) {
+async function startVerified(nodeIds: string[], kind: BatchKind, gridImage?: ReturnType<typeof gridOptions>) {
   const doc = shots.value;
   let skipped = 0;
   for (const nodeId of new Set(nodeIds)) {
     if (flow.findNode(id) !== node || shots.value !== doc) throw Error("脚本或画布已切换，已停止启动剩余节点。");
     if (!eligible(nodeId, kind)) { skipped++; continue; }
+    if (gridImage) {
+      const child = await verifyGridFrame(nodeId, gridImage);
+      if (shots.value !== doc || !eligible(nodeId, "images") || !gridOutputMatches(gridImage.output, child.data)) {
+        throw Error("画格或生成参数已变化，已停止提交剩余画格。");
+      }
+    }
     try { await callNode(nodeId, kind === "videos" ? "node:generateVideo" : "node:generateImage"); }
     catch { skipped++; }
   }
@@ -2751,6 +3016,13 @@ nodeTools.register({
   .batchHint { color: var(--el-text-color-secondary); font-size: 12px; }
 }
 
+.sourceChoices {
+  display: grid;
+  gap: 8px;
+  max-height: 56vh;
+  overflow: auto;
+  .el-button { height: auto; min-height: 34px; margin: 0; white-space: normal; overflow-wrap: anywhere; }
+}
 .generateList {
   display: flex;
   flex-direction: column;

@@ -31,6 +31,7 @@
         <input aria-label="预览时间" type="range" :value="time" min="0" :max="endTime" step="0.01" @input="seek(Number(($event.target as HTMLInputElement).value))" />
         <output>{{ time.toFixed(1) }} / {{ endTime }} s</output>
         <button type="button" @click="openFrame(active.id, true)">编辑本格</button>
+        <button type="button" :disabled="rewriteBusy" @click="openRewrite()">AI 局部改稿</button>
       </div>
       <details v-if="active && activeReferences" class="frameReferences">
         <summary>{{ boardCardNumber(activeIndex) }} 生图参考 · {{ activeReferences.references.length }} / {{ activeReferences.limit }} 张</summary>
@@ -51,7 +52,7 @@
         </template>
         <button v-if="candidates" type="button" @click="candidateOpen=true">核对分段 · {{ candidates.rows.length }} 格</button>
         <button v-if="promptDraft || assetDraft" type="button" @click="assistantOpen=true">查看分镜工具建议</button>
-        <button v-if="proposal" type="button" @click="openRewrite">查看改稿建议</button>
+        <button v-if="proposal" type="button" :disabled="!!writing" @click="openRewrite(proposal)">查看改稿建议</button>
       </div>
       <p v-if="jobs.errors.get('writing')" class="errorMessage" role="alert">{{ jobs.errors.get('writing') }}</p>
       <p v-if="jobs.errors.get('batch')" class="errorMessage" role="alert">{{ jobs.errors.get('batch') }}</p>
@@ -259,7 +260,7 @@
         <div class="writerActions">
           <el-button :disabled="!!writing || !scriptForAssets.trim()" @click="extractAssets">{{ writing === 'assets' ? '提取中…' : '提取资产' }}</el-button>
           <el-button :disabled="!!writing || !scriptForAssets.trim()" @click="writePrompt">{{ writing === 'prompt' ? '撰写中…' : '写视频提示词' }}</el-button>
-          <el-button :disabled="!!writing || !active" @click="rewriteOpen=true">改一个时间段</el-button>
+          <el-button :disabled="rewriteBusy || !active" @click="openRewrite()">改一个时间段</el-button>
         </div>
         <div v-if="writing" role="status">{{ writingLabel[writing] }} · 关闭面板后继续
           <button type="button" @click="stopWriting">停止分析</button>
@@ -284,21 +285,37 @@
       </section>
     </el-dialog>
     <el-drawer v-model="rewriteOpen" title="AI 局部改稿" appendToBody size="min(480px, 94vw)">
-      <section v-if="active" class="rewriteDrawer">
+      <section v-if="active && active.id === rewriteInput.id" class="rewriteDrawer">
         <strong>第 {{ activeIndex + 1 }} 格 · {{ active.from }}–{{ active.to }} 秒</strong>
-        <h4>当前版本</h4><p>{{ active.scene || shot.prompt }}</p>
-        <p>景别 {{ active.shotSize || '—' }} · 运镜 {{ active.camera || '—' }}</p>
-        <p>台词 {{ active.dialogue || '—' }} · 切换 {{ active.cut || '—' }}</p>
-        <label>修改要求<textarea v-model="direction" :disabled="!!writing" rows="3" placeholder="例如：改为肩后近景" /></label>
-        <el-button :disabled="!!writing || !direction.trim()" @click="rewrite">{{ writing === 'rewrite' ? '改稿中…' : '生成改稿' }}</el-button>
+        <label>修改范围
+          <select v-model="rewriteInput.field" :disabled="rewriteBusy">
+            <option value="all">本格全部文字</option>
+            <option v-for="key in frameFields" :key="key" :value="key">只改{{ fieldLabels[key] }}</option>
+          </select>
+        </label>
+        <h4>当前版本</h4>
+        <dl>
+          <template v-for="key in rewriteFields" :key="key">
+            <dt>{{ fieldLabels[key] }}</dt><dd>{{ active[key] || '—' }}</dd>
+          </template>
+        </dl>
+        <label>修改要求<textarea v-model="rewriteInput.instruction" :disabled="rewriteBusy" rows="3" placeholder="说明希望怎样修改所选内容" /></label>
+        <el-button :disabled="rewriteBusy || !rewriteInput.instruction.trim()" @click="rewrite">{{ writing === 'rewrite' ? '改稿中…' : '生成改稿' }}</el-button>
         <el-button v-if="writing === 'rewrite'" @click="stopWriting">停止分析</el-button>
         <p v-if="jobs.errors.get('writing')" role="alert">{{ jobs.errors.get('writing') }}</p>
-        <div v-if="proposal && proposal.id === active.id" class="proposal">
-          <h4>改稿建议</h4><p>{{ proposal.fields.scene }}</p>
-          <p>景别 {{ proposal.fields.shotSize || '—' }} · 运镜 {{ proposal.fields.camera || '—' }}</p>
-          <p>台词 {{ proposal.fields.dialogue || '—' }} · 切换 {{ proposal.fields.cut || '—' }}</p>
-          <el-button type="primary" :disabled="!!writing || frameRunning || batchRunning" @click="adoptRewrite">采用到本格</el-button>
-          <el-button @click="proposal = undefined">放弃</el-button>
+        <div v-if="currentProposal && !writing" class="proposal">
+          <h4>{{ jobs.errors.get('writing') ? '上次改稿建议' : '改稿建议' }}</h4>
+          <dl>
+            <template v-for="key in rewriteFields" :key="key">
+              <dt>{{ fieldLabels[key] }}</dt><dd>{{ currentProposal.fields[key] || '（空）' }}</dd>
+            </template>
+          </dl>
+          <p v-if="rewriteStale" role="alert">原稿已变化，请重新生成建议。</p>
+          <small v-else-if="active.directing">修改本格脚本后，已采用的导演设计会退回草稿。</small>
+          <div class="writerActions">
+            <el-button type="primary" :disabled="rewriteBusy || rewriteStale" @click="adoptRewrite">{{ currentProposal.field === 'all' ? '采用到本格' : '只采用' + fieldLabels[currentProposal.field] }}</el-button>
+            <el-button @click="proposal = undefined">放弃</el-button>
+          </div>
         </div>
         <p v-if="errorMessage" role="alert">{{ errorMessage }}</p>
       </section>
@@ -332,15 +349,15 @@ import saveFile from "@/lib/saveFile";
 import boardFrameCard from "./boardFrameCard.vue";
 import boardDirectingPanel from "./boardDirectingPanel.vue";
 import boardConsistency from "./boardConsistency.vue";
-import { useBoardTimelineDraft } from "./boardTimelineDraft";
+import { useBoardTimelineDraft, type RewriteInput } from "./boardTimelineDraft";
 import { useBoardAgent } from "./boardAgentContext";
 import { boardCardNumber, createBoardCardPng } from "./boardCard";
 import { boardArt, isBoardAssetPath, snapshotTimeline, type BoardArt, type BoardAsset, type BoardPreviewImageStyle, type BoardShot } from "./boardProject";
-import { availableAssets, shotAssetOptions, type AssetEntry } from "./boardAssetCatalog";
+import { availableAssets, directedScenes, shotAssetOptions, type AssetEntry } from "./boardAssetCatalog";
 import { formatFrameImagePrompt, frameImageReferenceLimit, prepareFrameReferences, type prepareShotVideoReferences } from "./boardFrameReferences";
 import { mentionedBoardAssetIds } from "./boardScriptSources";
 import { readBoardPrompt } from "./boardPromptLayout";
-import { boardImageRecords, directedFrameText, fixedBoardSegments, hasFrameDirection, hasFrameTask, refillFrame, updateFrameScript, suspendDirecting, parseBoardReply, readBoardSegments, readFrameFields, setFrameImage, type BoardFrame, type BoardPace, type FrameStylization } from "./boardTimelineModel";
+import { boardImageRecords, directedFrameText, fixedBoardSegments, frameFields, hasFrameDirection, hasFrameTask, refillFrame, updateFrameScript, suspendDirecting, parseBoardReply, readBoardSegments, readFrameFields, setFrameImage, type BoardFrame, type BoardPace, type FrameStylization } from "./boardTimelineModel";
 
 const props = defineProps<{ dramaticContext: string; frameJobs: BoardShotJobs; shot: BoardShot; videoReferences: ReturnType<typeof prepareShotVideoReferences>; directory: string; ratio: string; art: BoardArt; assets: BoardAsset[]; assetCatalog?: AssetEntry[]; mentionAssets: BoardAsset[]; bindAssets:(ids:string[])=>void; persist: () => Promise<void> }>();
 const directorOpen = ref(false);
@@ -438,7 +455,7 @@ function togglePromptView() {
   else promptView.value = "read";
 }
 const frameOpen = ref(false), editingFrame = ref(false), assistantOpen = ref(false), clearPreviewOpen = ref(false);
-const { promptDraft,assetDraft,candidates,proposal,direction } = useBoardTimelineDraft(props.shot);
+const { promptDraft,assetDraft,candidates,proposal,rewriteInput } = useBoardTimelineDraft(props.shot);
 const candidateOpen = ref(false);
 const changesTimeline = computed(() => !!candidates.value && JSON.stringify(props.shot.segments) !== JSON.stringify(candidates.value.rows));
 const replacesDirection = computed(() => props.shot.segments.some(frame => (hasFrameDirection(frame) || frame.imagePath || frame.imageResult || frame.imageHistory?.length) &&
@@ -560,6 +577,15 @@ function frameKey(frame: BoardFrame) {
   return `frame:${frame.id}` as const;
 }
 const frameRunning = computed(() => !!active.value && jobs.active.has(frameKey(active.value)));
+const rewriteBusy = computed(() => !!writing.value || !!busy.value || frameRunning.value || jobs.active.has("director"));
+const fieldLabels = { scene: "镜头描述", shotSize: "景别", camera: "运镜", dialogue: "台词", cut: "切换", note: "备注" };
+const rewriteFields = computed(() => rewriteInput.value.field === "all" ? frameFields : [rewriteInput.value.field]);
+const currentProposal = computed(() => {
+  const draft = proposal.value, input = rewriteInput.value;
+  if (draft && draft.id === active.value?.id && draft.id === input.id && draft.field === input.field &&
+    draft.instruction === input.instruction.trim()) return draft;
+});
+const rewriteStale = computed(() => !active.value || currentProposal.value?.baseline !== rewriteBaseline(active.value));
 const frameError = computed(() => active.value && jobs.errors.get(frameKey(active.value)));
 const styleBlocked = computed(() => frameRunning.value || (!!busy.value && busy.value !== "batch"));
 const savedStyle = computed(() => [props.art.prompt, film.visual?.("shot:" + props.shot.id)].filter(Boolean).join("\n"));
@@ -579,7 +605,8 @@ function toggleStylization() {
   stop();
   loadStyleSettings();
 }
-watch(() => active.value?.id, () => {
+watch(() => active.value?.id, id => {
+  if (id !== rewriteInput.value.id) rewriteOpen.value = false;
   if (stylingFrame.value && active.value?.imagePath) loadStyleSettings();
   else stylingFrame.value = false;
 });
@@ -643,7 +670,7 @@ async function restoreImage() {
 }
 const runningFrames = computed(() => props.shot.segments.filter(row => jobs.active.has(frameKey(row))));
 const hasTasks = computed(() => writing.value === "plan" || batchRunning.value || jobs.active.has("director") || runningFrames.value.length > 0 || props.shot.segments.some(hasFrameTask));
-function editField(field: "scene" | "shotSize" | "camera" | "cut" | "dialogue" | "note", value: string) {
+function editField(field: typeof frameFields[number], value: string) {
   if (active.value) updateFrameScript(active.value, { [field]: value });
 }
 const projectImages = computed(() => props.assets.filter(asset => asset.mimeType.startsWith("image/") && isBoardAssetPath(asset.path)));
@@ -744,7 +771,7 @@ function reset() {
   seek(0);
   proposal.value = undefined;
   candidates.value = undefined;
-  direction.value = "";
+  rewriteInput.value = { id: "", field: "all", instruction: "" };
   rewriteOpen.value = false;
   assetDraft.value = undefined;
   batchConfirm.value = false;
@@ -759,14 +786,22 @@ onScopeDispose(() => { lifetime.abort(); stop(); });
 function stopWriting() {
   jobs.active.get("writing")?.abort();
 }
-function openRewrite() {
-  const id = proposal.value?.id;
+function openRewrite(draft?: RewriteInput) {
+  if (writing.value) return;
+  const id = draft?.id ?? active.value?.id;
   if (!id || !props.shot.segments.some(frame => frame.id === id)) {
     errorMessage.value = "原时间段已移除，请重新选择时间段。";
     proposal.value = undefined;
     return;
   }
-  selectFrame(id);
+  stop();
+  if (draft) {
+    selectFrame(id);
+    rewriteInput.value = { id, field: draft.field, instruction: draft.instruction };
+  } else if (rewriteInput.value.id !== id) {
+    rewriteInput.value = { id, field: "all", instruction: "" };
+  }
+  errorMessage.value = "";
   rewriteOpen.value = true;
 }
 async function runWriting(action: WritingAction, work: (signal: AbortSignal) => Promise<void>) {
@@ -912,31 +947,47 @@ async function applyPrompt() {
   await saveMentions(props.shot.prompt);
   assistantOpen.value=false;
 }
+function rewriteBaseline(frame: BoardFrame) {
+  return JSON.stringify([frame, props.shot.duration, planningPrompt.value, props.art.prompt]);
+}
+function readRewriteFields(reply: string, field: RewriteInput["field"]) {
+  const raw = parseBoardReply(reply);
+  if (field === "all") return readFrameFields(raw);
+  const value = raw && typeof raw === "object" ? (raw as Record<string, unknown>)[field] : undefined;
+  if (typeof value !== "string" || (field === "scene" && !value.trim())) {
+    throw new Error("模型没有返回有效的" + fieldLabels[field] + "，请重新生成建议。");
+  }
+  // 单项改稿只保留指定字段，即使模型还返回了本格其他内容。
+  return { [field]: value.trim() };
+}
 async function rewrite() {
+  const frame = active.value;
+  const { id, field } = rewriteInput.value;
+  const instruction = rewriteInput.value.instruction.trim();
+  if (rewriteBusy.value || !instruction || !frame || frame.id !== id) return;
   await runWriting("rewrite", async signal => {
-    const frame = active.value;
-    if (!frame) return;
-    const baseline = JSON.stringify(frame);
+    const baseline = rewriteBaseline(frame);
     const { from, to, scene, shotSize, camera, dialogue, cut, note } = frame;
+    const format = field === "all"
+      ? fieldsInstruction + "只返回包含上述字段的单个 JSON 对象。"
+      : "只修改 frame 的" + fieldLabels[field] + "，其他内容仅供参考。保留原有 @素材名。只返回一个 JSON 对象 " +
+        JSON.stringify({ [field]: "修改后的" + fieldLabels[field] }) + "，不要返回其他字段。";
     const reply = await generateText(JSON.stringify({
-      script: planningPrompt.value, style: props.art.prompt, frame: { from, to, scene, shotSize, camera, dialogue, cut, note }, instruction: direction.value,
-    }), "仅修改输入 frame 的内容，保持该段时间和其他分镜不变。" + fieldsInstruction + "只返回包含上述字段的单个 JSON 对象。", signal);
+      script: planningPrompt.value, style: props.art.prompt, frame: { from, to, scene, shotSize, camera, dialogue, cut, note }, instruction,
+    }), "仅修改输入 frame 的内容，保持该段时间和其他分镜不变。" + format, signal);
     signal.throwIfAborted();
-    if (!props.shot.segments.includes(frame) || JSON.stringify(frame) !== baseline) throw new Error("本格已有新修改，请重新生成建议");
-    proposal.value = { id: frame.id, fields: readFrameFields(parseBoardReply(reply)), baseline };
+    if (!props.shot.segments.includes(frame) || rewriteBaseline(frame) !== baseline) throw new Error("原稿已变化，请重新生成建议。");
+    proposal.value = { id, field, instruction, fields: readRewriteFields(reply, field), baseline };
   });
 }
 async function adoptRewrite() {
   const frame = active.value;
-  const draft = proposal.value;
-  if (!frame || !draft || frame.id !== draft.id) return;
-  if (JSON.stringify(frame) !== draft.baseline) {
-    errorMessage.value = "本格已有新修改，请重新生成建议";
-    return;
-  }
+  const draft = currentProposal.value;
+  if (!frame || !draft || rewriteBusy.value || rewriteStale.value) return;
   updateFrameScript(frame, draft.fields);
   proposal.value = undefined;
   rewriteOpen.value = false;
+  rewriteInput.value.instruction = "";
   await save();
 }
 function assetsBaseline() {
@@ -1072,7 +1123,8 @@ function prepareFrameImage(frame: BoardFrame, style: BoardPreviewImageStyle) {
   const art = boardArt(jobs.work, film.art("shot:" + shot.id));
   const model = imageModel.value;
   if (!model) throw new Error("请先选择图片模型");
-  const { references, context } = prepareFrameReferences(shot, frame, assets, jobs.work.assetCatalog ?? [], model);
+  const { references, context, directingOverflow } = prepareFrameReferences(shot, frame, assets, jobs.work.assetCatalog ?? [], model);
+  if (directingOverflow) throw new Error("场景调度所需的原图和角色图超过模型上限，请切换模型或在素材引用栏关闭本镜调度。");
   if (!frame.directing && !frame.scene.trim() && !context) throw new Error("请填写本格镜头描述，或先使用 AI 按间隔填格");
   if (!supportsImageInputs(model, references.length) && !(frame.direction?.guide && supportsCameraGuide(model, references.length))) {
     throw new Error("当前模型需要参考图，请在本格镜头描述中用 @ 选择图片，或更换图片模型");
@@ -1118,7 +1170,8 @@ async function generateFrameImage(frame: BoardFrame, style: BoardPreviewImageSty
     const assets = availableAssets(jobs.work, shot).filter(asset => metadata.referenceIds?.includes(asset.id));
     return JSON.stringify([shot.prompt, shot.imagePrompt, shot.refs, jobs.work.ratio, row.from, row.to, row.scene,
       row.shotSize, row.camera, row.note, row.direction, row.referenceUses, row.directing, row.imagePath,
-      assets.map(asset => [asset.id, asset.name, asset.path])]);
+      assets.map(asset => [asset.id, asset.name, asset.path]),
+      shot.directedAsset && directedScenes(shot, jobs.work.assetCatalog ?? []).find(item => item.id === shot.directedAsset)]);
   }
   let baseline = resumeId ? material(frame) : "";
   // Agent 编辑分镜时会保留任务 ID，但可能替换时间段对象。
@@ -1306,6 +1359,18 @@ async function generateFrameImage(frame: BoardFrame, style: BoardPreviewImageSty
   box-shadow:var(--studio-shadow);border:1px solid var(--studio-edge);border-radius:16px;
 }
 .candidateList,.writerPanel,.frameDetail,.rewriteDrawer {display:grid;grid-template-columns:minmax(0,1fr);gap:10px;color:var(--studio-ink);min-width:0;overflow-wrap:anywhere;}
+.rewriteDrawer {
+  h4,p,dl,dd {margin:0;}
+  label {grid-template-columns:minmax(0,1fr);}
+  select,textarea {width:100%;}
+  dl {display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px 12px;padding:10px;background:var(--studio-soft);border-radius:8px;line-height:1.6;}
+  dt,small {color:var(--studio-muted);}
+  dd {white-space:pre-wrap;}
+  .proposal {display:grid;grid-template-columns:minmax(0,1fr);gap:10px;}
+  .proposal dl {background:var(--studio-tint);}
+  p[role="alert"] {color:var(--el-color-danger);}
+  .el-button {margin:0;}
+}
 .candidateList {max-height:58vh;overflow:auto;} .candidateList p {display:grid;gap:4px;margin:0;padding:7px;border-bottom:1px solid var(--studio-line);}
 .frameDetail {max-height:72vh;overflow:auto;overscroll-behavior:contain;} .frameToolbar {display:flex;align-items:center;gap:6px;flex-wrap:wrap;position:sticky;top:0;z-index:1;background:var(--studio-solid);padding:8px;border-bottom:1px solid var(--studio-line);}
 .frameToolbar .el-button,.writerActions .el-button {margin:0;} .writerActions,.imageTools,.writerPanel .assetMatches {display:flex;align-items:center;gap:7px;flex-wrap:wrap;}
@@ -1313,7 +1378,7 @@ async function generateFrameImage(frame: BoardFrame, style: BoardPreviewImageSty
 .frameEditor {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;padding:12px;margin:0 0 8px;border:1px solid var(--studio-line);border-radius:8px;}
 .frameEditor .wideField {grid-column:1/-1;} .frameEditor label,.writerPanel .assetMatches {font-size:12px;}
  .frameReferenceNames {flex-basis:100%;overflow-wrap:anywhere;color:var(--studio-muted);font-size:12px;}
-.frameEditor input,.frameEditor textarea,.writerPanel textarea,.rewriteDrawer textarea,.writerPanel select,.imageTools select,.imageTools button {box-sizing:border-box;min-width:0;max-width:100%;color:var(--studio-ink);background:var(--studio-paper);font:inherit;border:1px solid var(--studio-line);border-radius:6px;padding:5px 9px;}
+.frameEditor input,.frameEditor textarea,.writerPanel textarea,.rewriteDrawer textarea,.rewriteDrawer select,.writerPanel select,.imageTools select,.imageTools button {box-sizing:border-box;min-width:0;max-width:100%;color:var(--studio-ink);background:var(--studio-paper);font:inherit;border:1px solid var(--studio-line);border-radius:6px;padding:5px 9px;}
 .stylePanel {display:grid;grid-template-columns:minmax(0,1fr);gap:10px;}
 .stylePanel label {display:grid;grid-template-columns:minmax(0,1fr);gap:4px;}
 .imageTools label,.stylePanel select,.stylePanel textarea {min-width:0;max-width:100%;}

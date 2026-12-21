@@ -47,6 +47,7 @@ import { useFilmMemory } from "@lum/node-shared/useFilmMemory";
 import { stageCharactersKey, type StageCharacter } from "@lum/node-shared/stageCharacters";
 import { adoptedRecord, assetReferenceName, characterReferenceAsset, importLegacyEntries } from "../storyboard/boardAssetCatalog";
 import { isBoardAssetPath, readBoardProjects } from "../storyboard/boardProject";
+import type { BoardAssetBridge } from "../storyboard/boardAssetTransfer";
 
 const boardImagePicker = defineAsyncComponent(() => import("../storyboard/boardImagePicker.vue"));
 provide("lumShotReview", defineAsyncComponent(() => import("../storyboard/boardVideoReview.vue")));
@@ -244,6 +245,27 @@ provide<PublishVirtualStageOutput>(virtualStageOutputKey, async (output, prepare
     return await panel.addStageOutput(output, prepare);
   } finally { fileActionBusy = false; }
 });
+const boardAssetTarget: BoardAssetBridge["target"] = () => {
+  const panel = activeInstance.value, canvasPath = canvasId.value;
+  if (!panel?.canvasReady || !canvasPath || /^virtualStages\//i.test(canvasPath)) return;
+  const scripts = panel.getMentionNodes().flatMap(node => node.type === "remote-shotScriptNode"
+    ? [{ id: node.id, label: String(node.data.label || "脚本") }] : []);
+  return { canvasPath, name: canvasName(canvasPath), scripts };
+};
+const sendBoardAssets: BoardAssetBridge["send"] = async (directory, canvasPath, source, scriptId) => {
+  checkDirectory(directory);
+  const panel = activeInstance.value, target = boardAssetTarget();
+  if (!panel || !target || target.canvasPath !== canvasPath) throw Error("请在工作流打开目标画布后重试。");
+  if (fileActionBusy) throw Error("画布正在处理文件，请稍后重试。");
+  fileActionBusy = true;
+  try {
+    const summary = await panel.receiveBoardAssets(source, scriptId, () => {
+      checkDirectory(directory);
+      if (activeInstance.value !== panel || canvasId.value !== canvasPath) throw Error("目标画布已切换，请返回原画布核对。");
+    });
+    return "「" + target.name + "」" + summary;
+  } finally { fileActionBusy = false; }
+};
 async function addBoardImage(directory: string, image: { path: string; mimeType: string }, label: string) {
   checkDirectory(directory);
   const panel = activeInstance.value, target = canvasId.value;
@@ -258,7 +280,7 @@ async function addBoardImage(directory: string, image: { path: string; mimeType:
     if (!entries.some(entry => entry.type === "file" && entry.name === image.path.slice(slash + 1))) throw new Error("资产原图已移动或删除");
     checkDirectory(directory);
     if (panel !== activeInstance.value || target !== canvasId.value) throw new Error("目标画布已切换，请重新放入图片");
-    await panel.addMediaOutput({ kind: "image", url: image.path, mimeType: image.mimeType, label });
+    await panel.addMediaOutput({ kind: "image", url: image.path, mimeType: image.mimeType, label, boardAssetImage: true });
     return canvasName(target);
   } finally { fileActionBusy = false; }
 }
@@ -485,8 +507,10 @@ function resolveCanvasContext(fileName: string): CanvasContext | undefined {
   return [...instances.values()].find(instance => instance.canvasId === fileName)?.getCanvasContext();
 }
 
-function getCanvasContext() {
-  return props.active ? activeInstance.value?.getCanvasContext() : undefined;
+function getCanvasContext(boundCanvasId?: string) {
+  // 只有已绑定到同一画布的任务可在工作流隐藏时继续使用它。
+  if (boundCanvasId ? boundCanvasId !== canvasId.value : !props.active) return;
+  return activeInstance.value?.getCanvasContext();
 }
 
 async function flushSave(action?: () => Promise<void>, reason?: "leave") {
@@ -796,7 +820,7 @@ defineExpose({
     if (activeInstance.value !== instance) throw new Error('来源画布已切换');
     return result;
   }, canvasId, canvasReady, canvasListReady, getCanvasContext, readDocumentNode, readDocumentNodes, focusDocumentNode, saveDocumentNode, mountDocumentNode, observeDocumentNode, resolveDocumentNodeFile, performFileAction, flushSave, cancelSave,
-  adoptBoardVideo, addBoardImage, addBoardRetake, openProductionCanvas, openSceneCanvas, closeEditors,
+  adoptBoardVideo, addBoardImage, boardAssetTarget, sendBoardAssets, addBoardRetake, openProductionCanvas, openSceneCanvas, closeEditors,
   importWritingMaterials: (value: unknown, production?: unknown, scene?: WritingScene) => { if (!activeInstance.value) throw new Error("请先打开制片画布"); return activeInstance.value.importWritingMaterials(value, production, false, scene); },
   importStorySources: (value: unknown, context: { directory: string; canvasPath: string }) => {
     if (!activeInstance.value) throw new Error("请先打开来源画布");

@@ -43,7 +43,7 @@ import { stageCharactersKey, type StageCharacter } from "@lum/node-shared/stageC
 import { appearanceFields, stageCastList } from "@lum/node-shared/filmMemory";
 import { useFilmMemory } from "@lum/node-shared/useFilmMemory";
 import { useNodeFiles, type WorkspaceFiles } from "@lum/nodes-scaffold/runtime";
-import { isPerson, nextActorColor, type SceneObject } from "./sceneDocument";
+import { isCastAsset, nextActorColor, type SceneObject } from "./sceneDocument";
 import { actorBindingSchema } from "./sceneValidation";
 import { sameJson } from "./sameJson";
 
@@ -139,7 +139,7 @@ function bind() {
   const { object, objects } = props;
   const patch: Partial<SceneObject> = { actorBinding: { ...item } };
   if (object.name === object.asset.name || object.name === binding.value?.name.slice(0, 160)) patch.name = item.name.slice(0, 160);
-  const duplicate = objects.some(other => other.id !== object.id && isPerson(other.asset) && other.color.toLowerCase() === object.color.toLowerCase());
+  const duplicate = objects.some(other => other.id !== object.id && isCastAsset(other.asset) && other.color.toLowerCase() === object.color.toLowerCase());
   if (duplicate || (!binding.value && object.color.toLowerCase() === "#bac5d3")) patch.color = nextActorColor(objects, object.id);
   emit("change", patch);
   opened.value = false;

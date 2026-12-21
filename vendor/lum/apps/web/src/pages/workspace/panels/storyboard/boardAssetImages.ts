@@ -1,6 +1,7 @@
 import useWorkspaceFiles from "@/lib/workspaceFiles";
 import type { NodeImageRequest } from "@lum/nodes-scaffold/nodeAi";
 import { drawCameraGuide, type CameraDirection } from "./boardCameraDirection";
+import { automaticCameraBox, cameraFrustum, restoredManualCameraBox } from "./boardCameraFraming";
 import type { AssetMedia, AssetRecord, CameraCapture } from "./boardAssetCatalog";
 
 export type PickedReference = { label: string; sourceKey: string; image: AssetMedia | File };
@@ -29,8 +30,7 @@ async function renderImage<T>(files: Files, media: AssetMedia, render: (image: I
   const source = await createImageBitmap(new Blob([await files.read(media.path)], { type: media.mimeType }));
   try { return await render(source); } finally { source.close(); }
 }
-function surface(width: number, height: number) {
-  const canvas = document.createElement("canvas");
+function surface(width: number, height: number, canvas = document.createElement("canvas")) {
   canvas.width = Math.max(1, Math.round(width)); canvas.height = Math.max(1, Math.round(height));
   const ctx = canvas.getContext("2d");
   if (!ctx) throw new Error("无法创建图像画布");
@@ -62,7 +62,7 @@ function validateStudioSheet(image: ImageBitmap, count: number) {
         const r = data[offset]!, g = data[offset + 1]!, b = data[offset + 2]!, alpha = data[offset + 3]!;
         const low = Math.min(r, g, b);
         const white = alpha >= 245 && low >= 240 && Math.max(r, g, b) - low <= 12;
-        // 头像两肩可贴边，全身图则需在两侧留白，防止把一张大图切成几张假视图。
+        // 特征近景下半部可贴边，全貌图则需在两侧留白，防止把一张大图切成几张假视图。
         if (row < 9 || (count !== 4 || panel !== 0 || row < size * .55) && (col < 6 || col >= size - 6)) {
           margin++;
           if (white) whiteMargin++;
@@ -70,8 +70,8 @@ function validateStudioSheet(image: ImageBitmap, count: number) {
         if (alpha >= 245 && low < 215 && col >= 20 && col < size - 20 && row >= 10) subject++;
       }
     }
-    if (whiteMargin < margin * .76) throw new Error("生成图的背景或画格不合格：每格需要纯白底，人物四周需留白。请再次生成或更换模型。");
-    if (subject < 70) throw new Error("生成图缺少人物画格，请重新生成完整的角色定妆表。");
+    if (whiteMargin < margin * .76) throw new Error("生成图的背景或画格不合格。每格需要纯白底，主体四周需留白。请再次生成或更换模型。");
+    if (subject < 70) throw new Error("生成图中有画格缺少主体，请重新生成完整的角色定妆表。");
   }
 }
 export function validateLookSheet(files: Files, sheet: AssetMedia, checkStudio = false) {
@@ -88,7 +88,7 @@ function validatePortraitPanels(image: ImageBitmap) {
   ctx.fillRect(0, 0, size, size);
   ctx.drawImage(image, 0, 0, size, size);
   const { data } = ctx.getImageData(0, 0, size, size);
-  const labels = ["左上正脸", "右上侧脸", "左下正面全身", "右下背面全身"];
+  const labels = ["左上正面近景", "右上侧面近景", "左下正面全貌", "右下背面全貌"];
   for (const [index, label] of labels.entries()) {
     const left = (index % 2) * cellSize;
     const top = Math.floor(index / 2) * cellSize;
@@ -130,22 +130,82 @@ export function splitCharacterSheet(files: Files, sheet: AssetMedia, checkStudio
     return { portrait, look };
   });
 }
+// 两张图都从无标记总览取样。定位图留出箭头和边距，细节图只取框内像素。
+export function cameraRegion(image: ImageBitmap | HTMLImageElement, view: CameraDraft, marked: boolean, preview?: HTMLCanvasElement) {
+  const width = "naturalWidth" in image ? image.naturalWidth : image.width;
+  const height = "naturalHeight" in image ? image.naturalHeight : image.height;
+  const [x, y, bw, bh] = view.box;
+  const [px, py] = view.point, [tx, ty] = view.target;
+  const left = (marked ? Math.min(x, px, tx) : x) * width;
+  const top = (marked ? Math.min(y, py, ty) : y) * height;
+  const right = (marked ? Math.max(x + bw, px, tx) : x + bw) * width;
+  const bottom = (marked ? Math.max(y + bh, py, ty) : y + bh) * height;
+  const span = Math.max(right - left, bottom - top, 1);
+  const margin = marked ? span * .065 : 0;
+  // 长条选区两侧留出中性底色，避免拉伸或把框外的建筑带进细节图。
+  const w = Math.max(right - left, span / 3) + margin * 2;
+  const h = Math.max(bottom - top, span / 3) + margin * 2;
+  const scale = Math.min(1800 / Math.max(w, h), Math.max(1, 768 / span));
+  const { canvas, ctx } = surface(w * scale, h * scale, preview);
+  const ox = (canvas.width - (left + right) * scale) / 2;
+  const oy = (canvas.height - (top + bottom) * scale) / 2;
+  ctx.fillStyle = "#373a3e";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.imageSmoothingQuality = "high";
+  const box: [number, number, number, number] = [ox + x * width * scale, oy + y * height * scale, bw * width * scale, bh * height * scale];
+  if (marked) {
+    ctx.globalAlpha = .35;
+    ctx.drawImage(image, ox, oy, width * scale, height * scale);
+    ctx.globalAlpha = 1;
+  }
+  ctx.drawImage(image, x * width, y * height, bw * width, bh * height, ...box);
+  if (!marked) return canvas;
+
+  const line = Math.max(2, span * scale / 360);
+  ctx.strokeStyle = "#b7f45a";
+  ctx.lineWidth = line;
+  ctx.strokeRect(...box);
+  const dx = (tx - px) * width * scale, dy = (ty - py) * height * scale;
+  const length = Math.hypot(dx, dy), head = Math.min(line * 5, length * .4);
+  ctx.translate(ox + px * width * scale, oy + py * height * scale);
+  ctx.rotate(Math.atan2(dy, dx));
+  ctx.strokeStyle = ctx.fillStyle = "#ffaf40";
+  ctx.beginPath();
+  ctx.moveTo(0, 0);
+  ctx.lineTo(length - head / 2, 0);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(length, 0);
+  ctx.lineTo(length - head, -head / 2);
+  ctx.lineTo(length - head, head / 2);
+  ctx.closePath();
+  ctx.fill();
+  ctx.beginPath();
+  ctx.arc(0, 0, head * .55, 0, 2 * Math.PI);
+  ctx.fill();
+  return canvas;
+}
+
+async function saveCameraRegions(files: Files, image: ImageBitmap, view: CameraDraft) {
+  return {
+    overviewAspect: image.width / image.height,
+    marked: await saveCanvas(files, cameraRegion(image, view, true)),
+    crop: await saveCanvas(files, cameraRegion(image, view, false)),
+  };
+}
+
 export function markCameraImage(files: Files, media: AssetMedia, view: CameraDraft) {
+  return renderImage(files, media, image => saveCameraRegions(files, image, view));
+}
+
+export function changeCameraLens(files: Files, media: AssetMedia, capture: CameraCapture, lens: number) {
   return renderImage(files, media, async image => {
-    const scale = Math.min(1, 1800 / Math.max(image.width, image.height));
-    const { canvas, ctx } = surface(image.width * scale, image.height * scale);
-    const w = canvas.width, h = canvas.height;
-    ctx.drawImage(image, 0, 0, w, h);
-    const [x,y,bw,bh] = view.box;
-    ctx.strokeStyle = "#b7f45a"; ctx.lineWidth = Math.max(3, w / 350);
-    ctx.strokeRect(x*w, y*h, bw*w, bh*h);
-    const [px,py] = view.point, [tx,ty] = view.target;
-    const angle = Math.atan2((ty-py)*h,(tx-px)*w), head = Math.max(10, w/70);
-    ctx.strokeStyle = "#ffaf40"; ctx.fillStyle = "#ffaf40"; ctx.beginPath();
-    ctx.moveTo(px*w,py*h); ctx.lineTo(tx*w,ty*h); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(tx*w,ty*h); ctx.lineTo(tx*w-head*Math.cos(angle-.5),ty*h-head*Math.sin(angle-.5));
-    ctx.lineTo(tx*w-head*Math.cos(angle+.5),ty*h-head*Math.sin(angle+.5)); ctx.closePath(); ctx.fill();
-    ctx.beginPath(); ctx.arc(px*w,py*h,head*.55,0,2*Math.PI); ctx.fill();
-    return { marked: await saveCanvas(files, canvas) };
+    const overviewAspect = image.width / image.height;
+    const manual = restoredManualCameraBox(capture, overviewAspect);
+    const view: CameraDraft = {
+      point: capture.point, target: capture.target, overviewAspect, lens, boxMode: manual ? "manual" : "auto",
+      box: manual ?? automaticCameraBox(cameraFrustum(capture.point, capture.target, lens, overviewAspect)),
+    };
+    return { ...view, source: capture.source, ...await saveCameraRegions(files, image, view) };
   });
 }
